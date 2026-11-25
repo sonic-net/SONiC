@@ -48,6 +48,10 @@
 | 1.0 | 2026-09-29 | Patrice Brissette | Initial FRR HLD |
 | 1.1 | 2026-10-08 | Patrice Brissette | Address review comments: Binding export independent of carrier state; drop Member VNI; flush and rebuild on every new FPM session (warm reboot and reconciliation out of scope); shared Group peer-set intersection; add SAI, warmboot/fastboot, and memory sections; fix links |
 | 1.2 | 2026-10-14 | Patrice Brissette | Re-align the FRR architecture: one Group per ES, eligibility and RMAC decided in bgpd, new BPP_PEER ZAPI |
+| 1.3 | 2026-10-26 | Patrice Brissette | Add the Group ESI and `REPLAY_DONE` for stable SONiC IDs and replay reconciliation, as described in the companion SONiC HLD |
+| 1.4 | 2026-10-27 | Patrice Brissette | Bridge port follows the L2 EVPN-MH model: the ES bond plus its VLANs; protection entry per (bond, VLAN) with a set of not-ready reasons; one Binding per ES on the bond; VLAN sub-interfaces not supported |
+| 1.5 | 2026-11-25 | Patrice Brissette | Align FPM ABI with the shared native-layout contract; define SONiC replay staging and marker-committed reconciliation |
+| 1.6 | 2026-12-15 | Patrice Brissette | Define retirement retries and replacement ordering during FPM replay |
 
 ---
 
@@ -83,7 +87,7 @@ bridge port. The FRR and SONiC responsibilities are therefore:
 - **FRR:** discover eligible peers, track their EVPN reachability, resolve the
   peer tunnel context, maintain stable object identifiers, and export updates.
 - **SONiC:** create the backup forwarding objects and attach the Group to the
-  protected bridge ports. `bpProtOrch` owns the bridge-port protection
+  protected bridge port (the ES bond). `bpProtOrch` owns the bridge-port protection
   attribute; FRR only supplies the backup forwarding objects.
 
 This document covers the FRR side of that contract. The SONiC and SAI behavior
@@ -99,9 +103,10 @@ is specified by the separate [L3MH Neighbor Synchronization HLD](https://github.
 - EVPN peer discovery and eligibility for the backup group.
 - Peer VTEP tunnel resolution, including L3VNI and RMAC dependencies.
 - In-memory Member and Group identifier continuity across peer churn while
-  zebra stays alive. Warm reboot, reconciliation, and identifier persistence
-  across a restart are out of scope; every new FPM session starts from empty
-  and is rebuilt from zebra's full replay.
+  zebra stays alive. Across a zebra restart, FRR identifiers change; each
+  Group carries its ESI and each Member its `(type, family, VTEP)` so SONiC
+  can keep its own stable identifiers ([Section 11](#11-restart-and-replay)).
+  Warm reboot is out of scope.
 - FPM emission of Member, Group, and bridge-port Binding objects.
 - Peer changes, tunnel resolution changes, restart, and replay behavior.
 - Interaction with existing EVPN MAC and neighbor state.
@@ -133,11 +138,11 @@ is specified by the separate [L3MH Neighbor Synchronization HLD](https://github.
 | **L3VNI** | VXLAN identifier for an IP-VRF. |
 | **Tunnel map** | SONiC/SAI VRF-to-VNI mapping that selects the VXLAN encapsulation VNI from the routed packet's VRF. A SONiC data-plane construct; FRR does not create or program it. |
 | **RMAC** | Router MAC used as the inner destination MAC for routed VXLAN traffic. |
-| **Bridge port** | The local access (sub-)interface where host MACs are learned; the protected object. In routed L3MH it is typically a VLAN sub-interface (e.g. `BE1.10`) whose SVI sits in one IP-VRF. |
+| **Bridge port** | The ES interface (bond / PortChannel) on the VLAN-aware bridge, where host MACs are learned; the protected object. Each VLAN of the bond is an access BD whose SVI sits in one IP-VRF. Same model as L2 EVPN-MH: the IOS-XR `BE1.10` is bond `BE1`, VLAN 10. |
 | **SVI** | Switched Virtual Interface; the routed interface for a VLAN, placed in an IP-VRF. |
 | **Member** | One peer-VTEP protection next hop. |
-| **Group** | The ECMP set of Members (peer tunnels) inherited by the protected bridge ports under one parent interface. |
-| **Binding** | Association between a local bridge-port (sub-)interface and its Group. |
+| **Group** | The ECMP set of Members (peer tunnels) of one ES, used as the backup of its bond. |
+| **Binding** | Association between an ES bond and its Group; one per protected ES. |
 | **FPM** | Forwarding Plane Manager protocol used to send forwarding objects from FRR to SONiC. |
 | **ZAPI** | FRR's internal bgpd-to-zebra protocol. |
 | **Ext-learn** | FRR-controlled kernel forwarding state that is not ordinary data-plane learning. |
@@ -150,6 +155,7 @@ is specified by the separate [L3MH Neighbor Synchronization HLD](https://github.
 |---|---|
 | [EVPN L3MH Neighbor Synchronization HLD](https://github.com/sonic-net/SONiC/pull/2543) | Neighbor synchronization for routed-only multihoming. |
 | [Bridge-Port Protection Group SONiC HLD](https://github.com/sonic-net/SONiC/pull/2556) | SONiC, FPM consumer, orchagent, and SAI design. |
+| [SONiC HLD §8.2, fpmsyncd changes](https://github.com/sonic-net/SONiC/blob/master/doc/vxlan/EVPN/BridgePort_Protection_HLD.md#82-fpmsyncd-changes) | Stable `fpmsyncd` identifier allocation and replay reconciliation. |
 | [RFC 7432](https://datatracker.ietf.org/doc/html/rfc7432) | Base EVPN procedures. |
 | [RFC 8365](https://datatracker.ietf.org/doc/html/rfc8365) | EVPN overlay operation over VXLAN. |
 | [EVPN IP Aliasing draft -04](https://datatracker.ietf.org/doc/html/draft-ietf-bess-evpn-ip-aliasing-04) | EVPN aliasing and backup-path procedures in Sections 2–4. |
@@ -188,7 +194,7 @@ Group: peer Member 1, peer Member 2, ...
   +-- Member: peer VTEP tunnel + L3 context + tunnel attributes
 ```
 
-SONiC attaches the Group to each inherited bridge port before traffic is
+SONiC attaches the Group to the protected bridge port (the ES bond) before traffic is
 affected. When a port loses carrier, SONiC selects the backup Group according
 to its configured protection mode. FRR does not perform a route-by-route
 switchover; it only keeps the protection objects current as peer reachability
@@ -211,14 +217,15 @@ FRR and SONiC divide the work as follows:
 |---|---|
 | R1 | FRR must derive the protection peer set from IP A-D per-EVI (RT-1) aliasing AND valid IP A-D per-ES (RT-1) coverage for the same ESI/IP-VRF/L3VNI. ES / RT-4 provides ES peer discovery and an operational cross-check for debugging; it does not gate eligibility. |
 | R2 | The initial protection path must use VXLAN L3 Members for all-active L3MH only. Single-active operation is out of scope. |
-| R3 | Protection is enabled on a parent interface. Every eligible bridge port/sub-interface under that interface inherits the same protection Group and receives a Binding. |
+| R3 | Protection is enabled on the ES interface (bond). It covers every VLAN of the bond with one Group and one Binding on the bond. |
 | R4 | Each L3 Member must identify its peer VTEP tunnel and its required tunnel attributes, including RMAC. |
-| R5 | FRR must send a Binding that associates the protected bridge-port sub-interface with the Group. |
+| R5 | FRR must send one Binding per protected ES that associates the ES bond with the Group. |
 | R6 | Protection or ES teardown must publish deletes for the Binding, Group, and unreferenced Members; SONiC owns their dependency ordering. Peer churn updates the Group in place while at least one eligible Member remains; an empty Group withdraws the Binding and Group. |
 | R7 | Membership changes must update the existing Group in place when possible. |
-| R8 | Member and Group identifiers must remain stable across replay for an unchanged topology. |
+| R8 | Member and Group identifiers must remain stable across replay while zebra is alive. Every Group must carry its ESI and every Member its `(type, family, VTEP)`, so that SONiC can map new identifiers after a zebra restart back to its own. |
 | R9 | FPM updates must be idempotent and safe when duplicate or replayed messages are processed independently by SONiC. |
 | R10 | The protection feature must not alter ordinary EVPN-MH route advertisement policy unless explicitly enabled. |
+| R11 | Every replay must end with one `REPLAY_DONE` message, sent after the last Member, Group, and Binding, even when there is nothing to replay. |
 
 ### 6.2 Configuration requirements
 
@@ -226,7 +233,7 @@ FRR and SONiC divide the work as follows:
 |---|---|
 | Feature not configured | Protection is disabled; no objects are exported. |
 | Protection command configured before dependencies exist | Retain the intent in `PENDING`; export no partial Binding. |
-| Local ES, bridge port, IP-VRF, and L3VNI become valid | Build and export the Group and Binding when at least one eligible Member exists. |
+| Local ES and at least one VLAN of the bond with a valid IP-VRF/L3VNI | Build and export the Group and Binding when at least one eligible Member exists. |
 | Matching RT-1 context is unavailable | Keep the intent pending; export no backup objects. |
 | Protection command removed | Delete the Binding, Group, and unreferenced Members. |
 
@@ -247,24 +254,26 @@ interface PortChannel10
 ```
 
 `evpn mh es-id` and `evpn mh bridge-port-protection` are configured on the
-parent interface that owns the ESI. Every bridge port or sub-interface below
-that interface inherits the protection configuration. Zebra creates one
-Binding per inherited bridge port; all Bindings reference the Group built from
-the eligible peer set for the parent ES/VLAN. A bridge port becomes eligible when
-its local IP-VRF/L3VNI context is valid. No separate protection command is
-required on each sub-interface.
+ES interface (the bond). As in L2 EVPN-MH, the bond is the bridge port and
+each of its VLANs is an access BD. Zebra keeps one protection entry per VLAN
+of the bond, and sends one Binding for the ES on the bond, referencing the
+Group built from the eligible peer set of the ES. A VLAN is ready when its
+local IP-VRF/L3VNI context is valid. No per-VLAN or per-sub-interface
+protection command exists.
 
 ### 6.3 Scale and restart requirements
 
-- Protection state is proportional to the number of protected parent interfaces,
-  inherited bridge-port Bindings, and peer tunnel identities, not the number of
+- Protection state is proportional to the number of protected ESes (one
+  Binding each), their VLANs, and peer tunnel identities, not the number of
   hosts, MACs, or routes behind an ES.
-- Warm reboot and reconciliation are out of scope. Every new FPM session starts
-  from empty: SONiC flushes the protection objects and zebra's full replay
-  rebuilds them.
-- A flush and rebuild must never cause a primary-path flap. Protection is
-  unavailable until the replay completes.
-- Identifier persistence across a zebra restart is out of scope.
+- Warm reboot is out of scope. On each new FPM session, Zebra retries pending
+  retirements, sends the live snapshot, and ends with `REPLAY_DONE`. SONiC
+  commits the staged snapshot at the marker and removes protection objects
+  absent from the final staged state.
+- A replay must never cause a primary-path flap. A replay of unchanged
+  objects causes no change in SONiC.
+- FRR allocates identifiers for each Zebra lifetime. Stable SONiC identifiers
+  across a Zebra restart are a follow-up ([Section 11](#11-restart-and-replay)).
 
 ---
 
@@ -276,7 +285,7 @@ FRR builds protection state from existing EVPN control-plane and zebra state:
 
 | Input | Owner | Use |
 |---|---|---|
-| Local interface and ESI | zebra | Identifies the protected parent interface, its inherited bridge ports, and the local ES. |
+| Local interface and ESI | zebra | Identifies the protected ES bond, its VLANs, and the local ES. |
 | Local ES operational state | zebra | Drives IP A-D per-ES TX only. Never an input to Binding export: a local link down leaves the Binding, Group, and Members installed. |
 | Remote IP A-D per-EVI (RT-1) routes | bgpd | Provides the aliasing candidate PE set for a specific ESI and IP-VRF/L3VNI; imported by the IP-VRF Route Target. |
 | Remote IP A-D per-ES (RT-1) routes | bgpd | Provides fast-convergence eligibility and withdrawal for the same ESI/IP-VRF. A route withdrawal invalidates the corresponding peer, following the existing MAC-aliasing route handling. |
@@ -298,7 +307,7 @@ zebra/local-interface control; it is not inferred from a BGP route.
 | **bgpd** | Receives IP A-D per-EVI (RT-1) aliasing, IP A-D per-ES (RT-1), and ES / RT-4 routes, computes the eligible IP-VRF/L3VNI-scoped peer set, and sends the resulting peer-set changes to zebra through ZAPI. |
 | **zebra** | Owns local interface state, peer VTEP tunnel objects, protection objects, identifiers, and dplane updates. |
 | **EVPN data plane** | Maintains normal EVPN-MH MAC and neighbor state. Protection does not replace that state. |
-| **dplane FPM provider** | Extends the existing dplane operation path to serialize Member, Group, and Binding changes. |
+| **SONiC FPM provider (`dplane_fpm_sonic`)** | Serializes Member, Group, and Binding changes and the replay marker for SONiC. |
 | **SONiC** | Translates FPM objects into APPL_DB and SAI objects. `bpProtOrch` owns the bridge-port protection attachment. |
 
 The control-plane split is intentional. bgpd owns BGP route selection; zebra
@@ -332,39 +341,40 @@ by their FRR-owned identifiers.
 ### 7.4 BGP extension
 
 bgpd owns the EVPN route join. Protection is **ESI-based**: the ESI is
-configured on the parent interface, inherited by every bridge port below it,
-and matched against the ESI carried in the peers' RT-1 routes. bgpd therefore
+configured on the ES bond and matched against the ESI carried in the peers'
+RT-1 routes. bgpd therefore
 maintains route state per `(ESI, IP-VRF/L3VNI, peer VTEP)`, derives
-eligibility per `(ESI, peer VTEP)` over every IP-VRF of the ES, and
+eligibility per `(ESI, peer VTEP)` over every ready IP-VRF of the ES, and
 notifies zebra whenever that result changes. The new protection peer messages
-do not carry a bridge-port `ifindex`; zebra maps each ESI-scoped result to the
-bridge ports that inherit the ESI. Existing uses of `ifindex` in bgpd, zebra,
-ZAPI, and the dplane are unchanged, and the bridge-port `ifindex` remains the
-key of the Binding (zebra protection entry, `DPLANE_OP_BR_PORT_UPDATE`, FPM
-`ebnm_ifindex`).
+do not carry an `ifindex`; zebra maps each ESI-scoped result to the ES bond
+(`es->zif`), the same mapping it already uses for L2 sync MACs
+(`mac->es->zif`). Existing uses of `ifindex` in bgpd, zebra, ZAPI, and the
+dplane are unchanged, and the bond `ifindex` remains the key of the Binding
+(`DPLANE_OP_BR_PORT_UPDATE`, FPM `ebnm_ifindex`), as for the L2 ES backup NHG.
 bgpd does not allocate `nh_id`/`nhg_id` and does not emit FPM messages.
 
-Zebra tells bgpd which local ESIs are protected by sending
-`ZEBRA_LOCAL_ES_EVI_ADD (esi, l3vni)` for each IP-VRF of the ES, only when
-the ES is in L3MH mode and has `bridge-port-protection`
-([Section 7.6](#76-ip-a-d-route-origination-and-import-bgpd)). bgpd
-evaluates protection eligibility only for local ESIs with at least one L3VNI
-ES-EVI.
+Zebra signals local ES-to-IP-VRF associations for bridge-port protection
+with `ZEBRA_LOCAL_ES_L3EVI_ADD` and `ZEBRA_LOCAL_ES_L3EVI_DEL`. Each command
+carries `(esi, l3vni)` ([Section 7.6](#76-ip-a-d-route-origination-and-import-bgpd)).
+bgpd evaluates protection eligibility only for local ESIs with at least one
+L3VNI ES-EVI.
 
 The eligibility rule is:
 
 ```text
 active(ESI, VRF, VTEP) = valid IP A-D per-EVI (RT-1) aliasing, with Router's MAC EC
                          AND valid IP A-D per-ES (RT-1) coverage
-eligible(ESI, VTEP)    = active in every IP-VRF of the local ES
+eligible(ESI, VTEP)    = the local ES has at least one ready IP-VRF
+                         AND the peer is active in every ready IP-VRF of that ES
 rmac(ESI, VTEP)        = latest RMAC received in the peer's per-EVI routes
 ```
 
-A single bgpd resolver, `bgp_evpn_es_l3_vtep_re_eval()`, computes
-`eligible` and is the only sender of protection peer updates. It follows the
-L2 pattern of `bgp_evpn_es_vtep_re_eval_active()` (an ES-VTEP is active when
-ANY EVI is active), with EVERY IP-VRF instead, because one Group per ES must
-be valid for every bridge port of the ES. zebra never re-checks eligibility.
+An IP-VRF enters the required set when its first VLAN on the ES is ready
+([Section 7.6](#76-ip-a-d-route-origination-and-import-bgpd)). The bgpd
+resolver `bgp_evpn_es_l3_vtep_re_eval()` computes eligibility and sends the
+protection peer updates. One Group serves the whole bond, so each Member
+must cover every ready IP-VRF. For L2, `bgp_evpn_es_vtep_re_eval_active()`
+considers an ES-VTEP active when any EVI is active.
 
 RT-4 provides ES peer discovery and an operational cross-check for debugging.
 Its presence does not gate protection eligibility, which is determined by the
@@ -397,12 +407,12 @@ one ESI-scoped eligible peer, one message per peer (not per VRF). `type`
 distinguishes L3 protection from future L2 protection for the same ESI and
 peer; `vtep_family` is a key field only because it qualifies how
 `vtep_address` is interpreted. No VRF or VNI is carried: bgpd has already
-checked every IP-VRF of the ES and rejected any per-EVI route whose label
+checked every ready IP-VRF of the ES and rejected any per-EVI route whose label
 does not match the VRF's L3VNI. ADD is re-sent when the peer's RMAC changes.
 Future L2 protection will define its own
-context fields when it is specified. These new messages carry no bridge-port
-`ifindex`: zebra resolves `esi → local ES → parent interface → inherited
-bridge ports` and uses each bridge port's `ifindex` for its Binding.
+context fields when it is specified. These new messages carry no
+`ifindex`: zebra resolves `esi → local ES → ES bond` and uses the bond's
+`ifindex` for the Binding.
 
 The ZAPI command code is the discriminator between the two scopes:
 
@@ -431,8 +441,8 @@ FPM-ready objects. It performs the following work:
 1. Accept and hold the protection command in a pending state when its ES or VRF
    dependencies are not yet available, and activate it automatically once they
    are.
-2. Add each ESI-scoped eligible peer to the ES Group, and create a
-   protection entry for each valid local bridge port that inherits the ESI.
+2. Add each ESI-scoped eligible peer to the ES Group, and keep a
+   protection entry for each VLAN of the protected ES bond.
 3. Build each Member from the peer VTEP and the RMAC received from bgpd.
 4. Allocate or restore Member and Group identifiers.
 5. Export the complete Member, Group, and Binding state through the dplane.
@@ -457,11 +467,11 @@ part of the identity so the same peer VTEP can hold two distinct Members — a
 separate `nh_id` for an L2 Member and for an L3 Member. `family` is identity
 only because it qualifies how `remote_vtep` is interpreted. The Member carries
 no VNI: it is VRF-independent, so SONiC obtains the encapsulation VNI from the
-VRF tunnel map at the bridge port's context.
+VRF tunnel map of the VLAN's IP-VRF.
 
 The Group contains a complete, sorted list of Member IDs. A Group update does
-not change the Binding. The Binding contains the protected bridge-port ifindex
-and the Group ID.
+not change the Binding. The Binding contains the ES bond ifindex and the
+Group ID.
 
 This section is the ownership boundary: BGP decides *which peers qualify*;
 zebra decides *whether the forwarding objects are ready* and *how they are
@@ -477,19 +487,25 @@ today. They are new bgpd work, and they are bound to L3MH.
 
 **L3MH binding**
 
-- IP-VRF scope applies only to an ES in **L3MH mode**: `advertise-all-vni
-  l3vni-neigh` is set and at least one bridge port's BD is `L3VNI_NEIGH`
-  (no L2VNI), as defined by
-  [FRRouting/frr PR #23304](https://github.com/FRRouting/frr/pull/23304).
-  `evpn mh bridge-port-protection` on an ES that is not in L3MH mode leaves
-  the entry `PENDING` with reason `not in L3MH mode`.
-- Zebra signals the ES's IP-VRF set by reusing
-  `ZEBRA_LOCAL_ES_EVI_ADD/DEL (esi, vni)` with the VRF's L3VNI, payload
-  unchanged. It is sent only for an L3MH ES with `bridge-port-protection`,
-  while at least one bridge port of the ES is configured in that VRF. bgpd
-  classifies the VNI (L2VNI → existing ES-EVI path; L3VNI → IP-VRF
-  reference on `bgp_evpn_es_vrf`). `ZEBRA_LOCAL_ES_ADD` is unchanged: no
-  new flag.
+- The initial release originates IP A-D routes for protected L3MH ESes whose
+  bond has no L2VNI on any VLAN. `advertise-all-vni l3vni-neigh` must be set,
+  and at least one VLAN of the ES bond must have a BD in `L3VNI_NEIGH` mode,
+  as defined by [FRRouting/frr PR #23304](https://github.com/FRRouting/frr/pull/23304).
+- If any VLAN on the bond has an L2VNI, Zebra leaves L3 protection entries
+  `PENDING` with `L2VNI on BD` or `ES has an L2VNI` and suppresses the local
+  IP-VRF associations for that ES. bgpd follows the MAC-VRF advertisement
+  rules for that ES, and EAD-per-ES has no IP-VRF RTs added by this feature.
+  L3 protection for a mixed ES is future work
+  ([Section 8.1](#81-protection-state)).
+- Zebra signals the ES's IP-VRF set with `ZEBRA_LOCAL_ES_L3EVI_ADD` and
+  `ZEBRA_LOCAL_ES_L3EVI_DEL` for an L3MH ES with `bridge-port-protection`.
+  Each message carries the 10-byte ESI and a 32-bit VNI field containing the
+  VRF's L3VNI. The existing L2 pair, `ZEBRA_LOCAL_ES_EVI_ADD` and
+  `ZEBRA_LOCAL_ES_EVI_DEL`, uses the same payload layout with an L2VNI.
+  bgpd uses the command code to select the L2 ES-EVI path or the L3 IP-VRF
+  reference on `bgp_evpn_es_vrf`. Zebra advertises the association while at
+  least one VLAN of the ES qualifies for it in that VRF. Zebra announces the
+  local ES itself with `ZEBRA_LOCAL_ES_ADD`.
 - An ES that is not in L3MH mode keeps today's MAC-VRF-only behavior,
   unchanged.
 
@@ -501,15 +517,13 @@ today. They are new bgpd work, and they are bound to L3MH.
 | IP A-D per-ES | the existing EAD-per-ES route (existing RD/fragment scheme) — no second per-ES route | MAX-ET | 0 | existing ECs, with the ES's IP-VRF export RTs **added** to its RT set (fragmented as today) |
 
 IP A-D per-EVI follows config only: it is advertised while at least one
-bridge port of the ES is configured in that VRF, and withdrawn when the last
-one is removed, the VRF leaves the ES, or the ES leaves L3MH mode. Its role
-is to give peers the VRF's reachability (L3VNI and RMAC); bridge-port and ES link
+VLAN of the ES is ready in that VRF, and withdrawn when the last one is
+removed, the VRF leaves the ES, or the ES leaves L3MH mode. Its role
+is to give peers the VRF's reachability (L3VNI and RMAC); SVI and ES link
 state are never inputs (same as L2, `ead_evi_adv_for_down_links`).
 IP A-D per-ES follows the existing EAD-per-ES activity rule and is the only
 route that carries link state, so a local ES failure mass-withdraws the leaf
-from every peer's protection Group. When the ES also has L2VNIs, the MAC-VRF
-EAD-per-EVI routes are still originated unchanged, and the single EAD-per-ES
-route carries both the L2VNI and the IP-VRF RTs.
+from every peer's protection Group.
 
 **RX classification (scope)**
 
@@ -539,48 +553,59 @@ A received RT-1 is classified by its import context:
 
 ### 8.1 Protection state
 
-Zebra keeps one protection entry per eligible **bridge port** — the access
-sub-interface where host MACs are learned (e.g. `BE1.10`). Each entry inherits
-the protection command and ESI from its parent interface and keeps its own
-IP-VRF/L3VNI context. The entry is keyed by the bridge-port `ifindex`:
+Zebra follows the L2 EVPN-MH bridge-port model: the protected bridge port is
+the ES bond (`es->zif`) on the VLAN-aware bridge, and each VLAN of the bond
+is an access BD. Local MAC learning, peer MAC sync (`mac->es->zif` + access
+VLAN), the L3MH sync-MAC pin, and the L2 ES backup NHG already use the bond
+`ifindex`; protection does the same.
+
+Zebra keeps one protection entry per **VLAN of the protected bond**, keyed
+by `(bond, VLAN)`. Each entry carries the IP-VRF/L3VNI of its VLAN's SVI and
+its readiness:
 
 ```text
-BridgePortProtection
-    ifindex            bridge-port sub-interface, e.g. BE1.10
-    interface name     human-readable name of that sub-interface
-    ESI                Ethernet Segment, inherited from the parent LAG (e.g. BE1)
-    IP-VRF / L3VNI     the VRF context of this bridge port; L3VNI is diagnostic
-    protection enabled inherited from the parent interface
-    Group ID           nhg_id of the backup Group for this bridge port
-    export state       DISABLED / PENDING / ACTIVE / WITHDRAWING
+BridgePortProtection (per bond VLAN)
+    interface          ES bond, e.g. PortChannel10 (IOS-XR BE1)
+    VLAN               access VLAN of the bond, e.g. 10 (IOS-XR BE1.10)
+    ESI                local ES of the bond
+    IP-VRF / L3VNI     from the VLAN's SVI; L3VNI is diagnostic
+    ready / reasons    set of missing dependencies, empty when ready
+    state              PENDING / ACTIVE / WITHDRAWING
 ```
 
-FRR exports the Binding when the local context exists — the bridge port and ES
-are configured, `evpn mh bridge-port-protection` is enabled, and the
-IP-VRF/L3VNI is known — and at least one eligible Member exists. Carrier or
+The Binding is one per protected ES, on the bond:
+`BR_PORT_UPDATE(bond ifindex, backup_nhg_id = es->l3_nhg_id)`. FRR exports
+it when the ES exists, `evpn mh bridge-port-protection` is enabled, at least
+one VLAN of the bond is ready (its IP-VRF/L3VNI is known and the BD is in
+L3MH mode), and at least one eligible Member exists. Carrier or
 operational-down state is not an export dependency; the Binding must remain
-installed so SONiC can select the backup. Before that
-point, zebra keeps the entry pending and exports nothing. If the Group becomes
-empty, FRR does not export/download an empty Group. It withdraws the Binding and
-Group, and SONiC then knows that the interface has no protection path. The local
-port remains the primary path while protection is available.
+installed so SONiC can select the backup. Before that point, zebra keeps the
+entries pending and exports nothing. If the Group becomes empty, FRR does not
+export/download an empty Group. It withdraws the Binding and Group, and SONiC
+then knows that the interface has no protection path. The local port remains
+the primary path while protection is available.
+
+The Binding covers the whole bond, like the L2 ES backup NHG. A VLAN that is
+not ready has no IP-VRF on this leaf and so no routed traffic to protect. An
+ES with both L2VNI and L3MH VLANs keeps its L2 Binding (`es->nhg_id`); L3
+protection on such an ES is future work. VLAN sub-interfaces as separate
+bridge ports are not supported, as in L2 EVPN-MH.
 
 A Member is a peer tunnel identified by `(peer VTEP, address family, type)`, with the RMAC as an attribute. The routed VXLAN
 encapsulation VNI comes from SONiC's VRF tunnel map; it is not encoded as a
-per-next-hop forwarding decision by FRR. Zebra creates one Binding for each
-eligible bridge port under the protected parent interface, and a Group may be
-referenced by the Bindings of multiple bridge ports. A shared Group contains
-only peers eligible for every IP-VRF of the ES; bgpd enforces this before
-sending the peer ([Section 7.4](#74-bgp-extension)). A failover on any
-bridge port therefore never selects a peer that is invalid for its VRF.
+per-next-hop forwarding decision by FRR. A Group contains only peers eligible
+across every ready IP-VRF of the ES; bgpd enforces this before sending the peer
+([Section 7.4](#74-bgp-extension)). A failover on the bond therefore never
+selects a peer that is invalid for the VRF of any of its VLANs.
 
 ### 8.2 BGP peer context in zebra
 
 Peer eligibility is calculated by bgpd per `(ESI, peer VTEP)` over every
-IP-VRF of the ES and delivered to zebra through ZAPI as described in
-[Section 7.4](#74-bgp-extension). Zebra adds each peer to the ES Group, which
-is bound to every bridge port that inherits the ESI, including bridge ports
-created after the peer was received. Each received peer becomes a Member
+ready IP-VRF of the ES and delivered to zebra through ZAPI as described in
+[Section 7.4](#74-bgp-extension). Zebra adds each peer to the ES Group and
+binds the Group to the ES bond. Adding the first ready VLAN in another
+IP-VRF can change Group membership ([Section 8.6](#86-failure-flows)).
+Each received peer becomes a Member
 with the RMAC bgpd sent; zebra adds no readiness check of its own.
 Underlay reachability of the peer VTEP is handled by bgpd nexthop tracking
 ([Section 8.6](#86-failure-flows)).
@@ -592,20 +617,24 @@ FRR owns two identifier spaces:
 - `nh_id` identifies one Member.
 - `nhg_id` identifies one Group.
 
-Both carry the existing EVPN-MH type bits in the FPM key and the SONiC APPL_DB
-key, so they cannot be confused with unrelated next-hop objects. They must not
-encode any route, MAC, or neighbor identity.
+Both carry the existing EVPN-MH type bits in the FPM key, so they cannot be
+confused with unrelated next-hop objects. They must not encode any route, MAC,
+or neighbor identity. They are valid only for the zebra lifetime; SONiC
+publishes its own identifiers in APPL_DB.
 
 Object identity:
 
 - One Member ID per `(peer VTEP, address family, type)` tunnel identity,
   which is VRF-independent. The RMAC is an attribute and does not change the
   ID. The same Member may be shared by multiple Groups.
-- One Group ID per protected ES (`es->l3_nhg_id`), shared by the Bindings of its
-  inherited bridge ports; its Members are the eligible peers defined in
+- One Group ID per protected ES (`es->l3_nhg_id`), bound to the ES bond by
+  one Binding; its Members are the eligible peers defined in
   [Section 8.1](#81-protection-state). A membership change
   updates the Group in place; it does not create a new Group for every
-  peer-set variation.
+  peer-set variation. Two ESes with the same peers have two Groups: churn is
+  per ES, and a shared Group would have to be split and merged with a rebind
+  each time. The ESI is the Group's stable identity and is carried in every
+  Group message.
 
 Retirement:
 
@@ -637,8 +666,9 @@ RMAC received in any of its per-EVI routes for the ES. When it changes, bgpd
 re-sends `ZEBRA_EVPN_BPP_PEER_ADD` with the new value; the peer never leaves
 the Group. A peer that updates its VRFs one at a time therefore causes one
 in-place Member update on the first update and nothing on the next ones.
-Different RMACs across VRFs are not rejected; the difference is logged
-under the protection debug flag.
+Different RMACs across VRFs are not rejected. bgpd emits an operator-visible
+warning identifying the ESI, peer VTEP, and differing VRFs/RMACs, while keeping
+the peer eligible and using the latest RMAC received.
 
 ### 8.5 Object consistency and safe deletion
 
@@ -691,12 +721,11 @@ any other order.
 
 ### 8.6 Failure flows
 
-The local link failure and remote peer failure have different owners:
-
 | Event | FRR action | Invariant / guarantee |
 |---|---|---|
 | Local bridge port loses carrier | No FRR route or host-state action. SONiC selects the programmed backup according to its protection mode. | Preserve host routes, neighbors, MACs, and EVPN routes unchanged. |
-| Peer withdraws IP A-D per-EVI (RT-1) | The peer no longer covers every IP-VRF of the ES: bgpd sends one DEL; zebra removes its Member from the ES Group. | Host reachability stays intact. |
+| First local VLAN in an additional IP-VRF becomes ready | Zebra signals the IP-VRF to bgpd. bgpd re-evaluates all peers using the expanded IP-VRF set and sends one `ZEBRA_EVPN_BPP_PEER_DEL` for each previously eligible peer that lacks valid per-EVI or per-ES coverage in the new IP-VRF. | The Binding stays in place if at least one peer still qualifies. If none qualify, Zebra withdraws the Binding before the Group, so the whole bond loses backup protection. Zebra restores the Group and Binding as soon as one peer qualifies across the full set. |
+| Peer withdraws IP A-D per-EVI (RT-1), for example by removing a VRF from its ES | If the withdrawal removes the peer's last valid per-EVI coverage for a required IP-VRF, bgpd sends one `ZEBRA_EVPN_BPP_PEER_DEL`. Zebra removes that Member from the ES Group. | Other eligible peers continue to protect the bond. If this was the last Member, Zebra withdraws the Binding before the Group. |
 | Peer withdraws IP A-D per-ES (RT-1) | Mass-withdrawal: bgpd sends one DEL for the peer; zebra removes its Member from the ES Group. Follows existing MAC-aliasing route handling. | Invalidate the peer immediately, even while a per-EVI or RT-4 route for it still remains. |
 | Peer withdraws RT-4 | Update only the RT-4 debugging cross-check; leave per-EVI/per-ES-derived eligibility unchanged. RT-4's DF-election and single-active roles do not apply to all-active L3MH. | Changes to RT-4 alone never add or remove a protection peer. |
 | Host RT-2 is withdrawn | Let normal EVPN processing handle the host. | Leave the protection Group unchanged. |
@@ -704,6 +733,12 @@ The local link failure and remote peer failure have different owners:
 | Peer VTEP becomes unreachable in the underlay | bgpd nexthop tracking invalidates the peer's RT-1 routes; bgpd sends `ZEBRA_EVPN_BPP_PEER_DEL` and zebra removes the Member from the Group. | No extra zebra state; the peer returns through the normal eligibility path when it is reachable again. |
 | Peer RMAC changes (in any VRF's per-EVI) | bgpd re-sends ADD with the latest RMAC. Zebra re-sends the same Member (`nh_id`) with the new RMAC and the Group with the refreshed copy. | The peer never leaves the Group; no Member delete; Bindings not resent. |
 | Group becomes empty | Delete the Binding and Group. SONiC reports that the interface has no protection path. | Keep the local primary path intact. |
+
+For example, if VLANs 10 and 20 are protected and VLAN 30 is the first
+ready VLAN in VRF C, peers with valid per-EVI and per-ES coverage for
+VRF C already in bgpd remain eligible. If no peer covers VRF C yet,
+VLANs 10 and 20 also lose backup protection until the first peer covers
+all required IP-VRFs.
 
 ### 8.7 Kernel MAC and neighbor lifecycle
 
@@ -755,7 +790,7 @@ The initial interface uses private raw-processed FPM messages.
 
 ```c
 /* Shared by FRR and fpmsyncd. Do not redefine these structures independently. */
-struct __attribute__((packed)) l2_nhg_member_msg {
+struct l2_nhg_member_msg {
   uint32_t l2nm_nh_id;
   uint8_t  l2nm_type;       /* 0 = L2, 1 = L3 */
   uint8_t  l2nm_family;     /* AF_INET or AF_INET6 */
@@ -766,25 +801,32 @@ struct __attribute__((packed)) l2_nhg_member_msg {
   uint8_t  l2nm_router_mac[6]; /* peer RMAC */
 };
 
-struct __attribute__((packed)) l2_nhg_group_msg {
+struct l2_nhg_group_msg {
   uint32_t l2ng_nhg_id;
   uint32_t l2ng_count;
+  uint8_t  l2ng_esi[10];    /* ES identity; stable across zebra restart */
   struct l2_nhg_member_msg l2ng_members[]; /* exactly l2ng_count, sorted by nh_id */
 };
 
-struct __attribute__((packed)) evpn_backup_nhg_msg {
-  uint32_t ebnm_ifindex;
+struct evpn_backup_nhg_msg {
+  int ebnm_ifindex;
   uint32_t ebnm_backup_nhg_id;
 };
 ```
 
-The layout is a fixed, packed wire format; the shared header enforces the exact
-size and field offsets with compile-time assertions so the FRR provider and
-SONiC fpmsyncd cannot drift out of wire compatibility.
+The wire format uses native C layout, not packed structures. On the supported
+ABI, `l2_nhg_member_msg` is 32 bytes (`remote_vtep` at offset 8 and `router_mac`
+at offset 24); the `l2_nhg_group_msg` header is 20 bytes (`nhg_id` at offset 0,
+`count` at offset 4, ESI at offset 8, and Members at offset 20), followed by
+exactly 32 bytes per Member. The existing Binding payload is 8 bytes (`int`
+ifindex and `uint32_t` Group ID). The shared header has compile-time size and
+offset assertions used by both the SONiC FPM encoder and fpmsyncd decoder.
 
-The Group carries each Member in full (same layout as `l2_nhg_member_msg`),
-not only its `nh_id`. Every Group message is therefore self-contained, which
-future reconciliation needs. The Member message is still sent on its own.
+The Group carries its ESI and each Member in full (same layout as
+`l2_nhg_member_msg`), not only its `nh_id`. Every Group message is therefore
+self-contained, and SONiC can map session-scoped FRR IDs to stable SONiC IDs
+using the Group ESI and Member identity `(type, family, VTEP)` after a zebra
+restart. The Member message is still sent on its own.
 
 The corresponding message types are:
 
@@ -795,25 +837,34 @@ RTM_FPM_ADD_L2_NEXTHOP_GROUP
 RTM_FPM_DEL_L2_NEXTHOP_GROUP
 RTM_FPM_ADD_EVPN_ES_BACKUP_NHG
 RTM_FPM_DEL_EVPN_ES_BACKUP_NHG
+RTM_FPM_EVPN_MH_REPLAY_DONE      /* no payload; ends a replay */
 ```
 
-The Binding structure already exists on the SONiC side. Zebra already creates
-`DPLANE_OP_BR_PORT_UPDATE` with `backup_nhg_id`; the FPM provider must add its
-encoder.
+SONiC's `dplane_fpm_sonic` in `sonic-buildimage` already encodes
+`DPLANE_OP_BR_PORT_UPDATE` with `backup_nhg_id` as
+`RTM_FPM_ADD_EVPN_ES_BACKUP_NHG` or `RTM_FPM_DEL_EVPN_ES_BACKUP_NHG`. It emits
+the Binding only for VLAN 0, which represents the whole port. L3 protection
+reuses that path with the L3 protection Group ID in `backup_nhg_id`.
+Upstream FRR's `dplane_fpm_nl` skips `DPLANE_OP_BR_PORT_UPDATE`.
 
-Member and Group messages use these dedicated queued dplane operations:
+The [SONiC FPM provider change](https://github.com/sonic-net/sonic-buildimage/pull/30439)
+adds encoders for Member and Group messages and the end-of-replay marker.
+These messages use dedicated queued dplane operations:
 
 ```text
 DPLANE_OP_EVPN_MH_NH_UPDATE
 DPLANE_OP_EVPN_MH_NHG_UPDATE
+DPLANE_OP_EVPN_MH_REPLAY_DONE
 ```
 
-Each operation carries the complete object and an add/update or delete action.
+Member and Group operations carry the complete object and an add/update or
+delete action. The replay marker has no payload.
 All three object types use the existing dplane provider queue. No direct
 zebra-to-fpmsyncd channel or SONiC-side FPM walk is introduced.
 
-At every FPM session start, zebra queues the complete Member, Group, and
-Binding set; see [Section 11](#11-restart-and-replay).
+At every FPM session start, Zebra queues pending retirements before the live
+Member, Group, and Binding set, then sends `REPLAY_DONE`
+([Section 11](#11-restart-and-replay)).
 
 ---
 
@@ -854,15 +905,22 @@ Operational states:
 | `ACTIVE` | Binding, Group, and every received peer's Member exported | all |
 | `WITHDRAWING` | delete sequence in progress | being removed |
 
-Each PENDING entry carries a reason so the cause is visible in show output
-without a packet capture:
+Each entry (ES bond, VLAN) carries the set of dependencies it is missing, all
+reported at once, so the cause is visible in show output without a packet
+capture. The entry is ready when the set is empty:
 
-| State | Reason | When |
-|---|---|---|
-| `PENDING` | `no local ES` | `es-id` missing on the parent interface |
-| `PENDING` | `IP-VRF or L3VNI unknown` | the bridge port's SVI has no VRF, or the VRF has no L3VNI |
-| `PENDING` | `not in L3MH mode` | the bridge port's BD is not in L3MH mode |
-| `PENDING` | `no eligible peer` | bgpd has sent no peer for the ES |
+| Reason | When |
+|---|---|
+| `no local ES` | `es-id` missing on the bond |
+| `L2VNI on BD` | the VLAN's BD has an L2VNI |
+| `ES has an L2VNI` | another VLAN of the bond has an L2VNI |
+| `no SVI or IP-VRF` | the VLAN has no SVI, or the SVI has no VRF |
+| `IP-VRF has no L3VNI` | the SVI's VRF has no L3VNI |
+| `L3VNI down` | the L3VNI is not operational |
+| `l3vni-neigh off` | `advertise-all-vni l3vni-neigh` is not set |
+
+A ready entry that is not `ACTIVE` shows `no eligible peer` (bgpd has sent
+no peer for the ES).
 
 These reasons are reported through show output and debug logs.
 
@@ -875,17 +933,29 @@ reported separately through its STATE_DB interface.
 
 ### FPM session start
 
-At every FPM session start, SONiC flushes the protection objects (see
-[below](#flush-on-every-new-fpm-session)) and zebra replays the complete current
-state in this order:
+At every FPM session start, Zebra queues replay in the following order.
 
-1. Member objects.
-2. Group objects.
-3. Binding objects.
+1. Retry pending retirements in Binding, Group, and Member order. A retired
+   protection Binding on a port that still exists is rebuilt using the port's
+   current L2 forwarding state. A successful local dataplane completion
+   clears the retirement. A successful replacement Binding can also supersede
+   a pending Binding retirement.
+2. Send the live snapshot in Member, Group, and Binding order.
+3. Send `REPLAY_DONE`, including when there are no retirements or live objects.
 
-The replay must be idempotent. SONiC may receive the Binding before the Group
-has been reconstructed; the SONiC consumer parks that Binding until the Group
-appears.
+The initial SONiC receiver keys Members and Groups by their FPM IDs. A retired
+Member and its replacement can share `(type, family, VTEP)`, and a retired Group
+and its replacement can share an ESI. Each replacement has its own FPM ID. The
+retry deletes the retired ID and the live add stages the replacement ID. A
+Binding is keyed by port. The later live update for a port becomes its desired
+Binding after an earlier retirement, and the receiver parks the update if its
+Group is still unresolved.
+
+SONiC stages both phases until `REPLAY_DONE`. At the marker, it publishes live
+additions and updates in Member, Group, and Binding order, then removes stale
+protection objects in Binding, Group, and Member order. A replay cut off before
+the marker leaves the last committed state in place. Replaying the same final
+snapshot leaves unchanged objects in place.
 
 The SONiC ownership contract is explicit:
 
@@ -903,42 +973,52 @@ The SONiC ownership contract is explicit:
 
 ### Restart behavior at a glance
 
-| Event | Behavior |
-|---|---|
-| FPM reconnect | Flush and rebuild. IDs are unchanged because zebra keeps them in memory. |
-| fpmsyncd restart | Flush and rebuild. |
-| SONiC reboot (warm or cold) | Treated as cold for protection: flush and rebuild. |
-| bgpd restart with zebra alive | No new FPM session. Objects are updated in place unless withdrawn and recreated. |
-| zebra or full FRR restart | Flush and rebuild. IDs may change. |
+| Event | FRR IDs | SONiC |
+|---|---|---|
+| FPM reconnect | Unchanged (zebra keeps them in memory) | Reconciles; unchanged objects are not touched |
+| fpmsyncd restart | Unchanged | Reconciles |
+| SONiC warm reboot | Unchanged | Reconciles |
+| SONiC cold reboot | Unchanged | Starts empty and rebuilds from the replay |
+| bgpd restart with zebra alive, with GR enabled or disabled | Recreated protection objects may receive new FRR IDs | Withdraws and rebuilds protection over the existing FPM session |
+| zebra or full FRR restart | May change | The initial implementation assumes a coordinated FRR and SWSS restart. Stable SONiC ID mapping is a follow-up. |
 
-### Flush on every new FPM session
+### bgpd restart with zebra alive
 
-Warm reboot and reconciliation are out of scope for this project, matching the
-companion SONiC HLD. zebra allocates `nh_id` and `nhg_id` from a runtime bitmap
-that is reinitialized after a restart, so creation order can change the IDs.
-Stale-kernel reservation prevents collisions with kernel objects during
-startup; it does not restore the previous FRR-to-object mapping.
+In the initial release, Zebra clears its bridge-port protection peers when
+bgpd's main asynchronous ZAPI connection closes, with BGP Graceful Restart
+(GR) enabled or disabled. For each affected ES, Zebra withdraws the Binding
+before the Group and deletes each Member once all Groups have dropped their
+references. This cleanup applies to bridge-port protection objects. The
+existing BGP GR procedures govern route and EVPN forwarding state.
 
-A restarted zebra may therefore assign a previously used `nhg_id` or `nh_id` to
-a different object. If SONiC applied that object over an old row, a Binding
-left from the previous zebra would point to a Group with a different meaning,
-and a failover on that port would send traffic to the wrong peers. Pruning
-stale rows after a replay does not prevent this, because the reused ID is
-republished, not stale.
+After bgpd reconnects, Zebra replays the local ES and L3 ES-EVI associations.
+Zebra rebuilds the Group and Binding over the existing FPM session when bgpd
+reports the first eligible peer with valid RT-1 coverage in every ready local
+IP-VRF. Bridge-port backup protection is unavailable between withdrawal and
+reinstallation. A peer whose routes never return stays out of the new Group.
 
-The design therefore guarantees one safety rule: **a Binding never outlives the
-Group meaning it was attached to.** It is enforced by starting every FPM
-session from empty:
+Retaining bridge-port protection across bgpd restart with GR enabled is a
+follow-up. It requires reconciling retained peers against the RT-1 coverage
+relearned by the restarted bgpd and removing peers whose coverage is absent
+when reconciliation completes or the restart window expires.
 
-- When an FPM session comes up, fpmsyncd deletes every FPM-produced protection
-  row in the order `Binding -> Group -> Member` before applying any object from
-  the session.
-- zebra then replays the complete Member, Group, and Binding set.
+### Stable identity across a zebra restart
 
-Every case is handled the same way, so no marker or stored state is needed to
-tell a zebra restart from a reconnect. The flush only detaches protection. It does not touch the primary path, host
-MACs, neighbors, or routes. Protection is unavailable from the flush until the
-replay completes, so a local port failure in that window is not protected.
+Zebra allocates `nh_id` and `nhg_id` from a runtime bitmap. A BPP ID stays
+reserved for the lifetime of the Zebra process, including after a delete
+completes. The bitmap resets when Zebra restarts, so the same FPM ID can
+then identify a different object. The initial SWSS receiver uses FPM IDs in
+APPL_DB and rejects a replay that would overwrite a committed ID with a
+different identity. See [sonic-swss#5070](https://github.com/sonic-net/sonic-swss/pull/5070).
+
+In the stable-ID design, `fpmsyncd` allocates independent SONiC identifiers
+keyed by ESI for Groups and by `(type, family, VTEP)` for Members. An FRR ID
+serves as a lookup key within an FPM session. The receiver stages the
+candidate mappings with the replay and commits them at `REPLAY_DONE`, so an
+unchanged object keeps its SONiC ID and stays attached across a Zebra restart.
+The companion SONiC HLD describes this in its
+[reconciliation model](https://github.com/sonic-net/SONiC/blob/master/doc/vxlan/EVPN/BridgePort_Protection_HLD.md#87-reconciliation-model).
+None of this touches the primary path, host MACs, neighbors, or routes.
 
 ### Configuration replay
 
@@ -966,7 +1046,7 @@ primary path or unrelated MAC, neighbor, or EVPN route state.
 | No eligible peer | Do not export/download a Group or Binding; withdraw any existing Binding and Group. SONiC knows that the interface has no protection path. |
 | Missing L3VNI/IP-VRF context | Keep protection pending and report the missing dependency. |
 | Invalid peer VTEP address | Reject the Member and log the peer and ESI. |
-| Peer RMAC differs across protected VRFs | Use the latest RMAC received; log the difference under the protection debug flag ([Section 8.4](#84-peer-vtep-tunnel-resolution)). |
+| Peer RMAC differs across protected VRFs | Use the latest RMAC received and emit an operator-visible warning identifying the ESI, peer VTEP, and differing VRFs/RMACs. Keep the peer eligible; do not remove it from the protected peer set. |
 | FPM connection failure | Retain state and replay the complete object set after reconnect. |
 | FPM serialization failure | Preserve the current object state, report the error, and retry. |
 | Unsupported forwarding object type | Do not silently fall back to a different FRR object model; report the capability mismatch. |
@@ -985,12 +1065,12 @@ protection attributes, are specified in the companion
 
 ## 14. Warmboot and fastboot design impact
 
-Warm reboot and reconciliation of protection objects are out of scope (see
-[Section 11](#11-restart-and-replay)). For protection, every restart is treated
-as cold: each new FPM session flushes the protection objects and zebra's full
-replay rebuilds them. Existing warmboot and fastboot behavior for routes, MACs,
-and neighbors is unchanged, because protection objects use separate FPM
-messages and APPL_DB tables.
+Warm reboot is out of scope. On every new FPM session zebra replays the
+protection objects and ends with `REPLAY_DONE`; SONiC reconciles against the
+objects it already holds ([Section 11](#11-restart-and-replay)), so protection
+stays attached when nothing changed. Existing warmboot and fastboot behavior
+for routes, MACs, and neighbors is unchanged, because protection objects use
+separate FPM messages and APPL_DB tables.
 
 During fastboot or warmboot, protection becomes available only after BGP EVPN
 converges and zebra exports the objects. Until then the primary path forwards
@@ -1021,10 +1101,10 @@ enabled, memory is bounded by topology, not by hosts, MACs, or routes:
 | Component | State | Scales with |
 |---|---|---|
 | bgpd | Route state per `(ESI, IP-VRF, peer VTEP)` and eligibility per `(ESI, type, peer VTEP)`, for protected local ESIs only | Protected ESIs × IP-VRFs × peers |
-| zebra | Protection entry per bridge port (Section 8.1) | Protected bridge ports |
+| zebra | Protection entry per VLAN of a protected ES bond (Section 8.1) | Protected ES bonds × VLANs |
 | zebra | Member per tunnel identity | Distinct `(peer VTEP, family, type)` |
-| zebra | Group with a sorted Member ID list | Protected parent interfaces × Members per Group |
-| dplane/FPM | Queued Member (28 bytes), Group (8 + 4×N bytes), and Binding (8 bytes) payloads | Pending updates; freed after encoding |
+| zebra | Group with a sorted Member ID list | Protected ESes × Members per Group |
+| dplane/FPM | Queued Member (32 bytes), Group (20 + 32×N bytes), Binding (8 bytes), and `REPLAY_DONE` (no payload) | Pending updates; freed after encoding |
 
 Identifiers are drawn from zebra's existing `nh_id`/`nhg_id` bitmap; no new
 allocator is added.
@@ -1054,27 +1134,34 @@ allocator is added.
   another protected object references the same tunnel identity. In bgpd,
   verify a per-EVI without the Router's MAC EC does not count and that a
   different RMAC in one VRF updates the Member without a DEL.
-- **Protected bridge-port scope:** Verify that every eligible bridge port under
-  the configured parent interface receives one Binding to the parent Group, and
-  that an interface outside the protected parent receives no protection
-  objects.
-- **ZAPI contract:** Verify the exact `ZEBRA_LOCAL_ES_EVI_ADD/DEL` (L3VNI)
-  and `ZEBRA_EVPN_BPP_PEER_ADD/DEL` payloads (ESI, type, VTEP address,
-  family, and RMAC on ADD); that bgpd sends a peer only once its IP A-D per-EVI (RT-1) and
-  IP A-D per-ES (RT-1) are valid in every IP-VRF of the ES; that losing one
+- **Protected bridge-port scope:** Verify that a protected ES bond receives
+  exactly one Binding to its ES Group, covering all its VLANs, and that a bond
+  without protection receives no protection objects.
+- **ZAPI contract:** Verify the `ZEBRA_LOCAL_ES_L3EVI_ADD/DEL` payload
+  (ESI and L3VNI) and the `ZEBRA_EVPN_BPP_PEER_ADD/DEL` payloads (ESI, type,
+  VTEP address, family, and RMAC on ADD); that bgpd sends a peer only once its
+  IP A-D per-EVI (RT-1) and IP A-D per-ES (RT-1) are valid in every IP-VRF of
+  the ES; that losing one
   VRF sends one `ZEBRA_EVPN_BPP_PEER_DEL`; and that
   `ZEBRA_REMOTE_ES_VTEP_DEL` removes only the ES-wide ES-VTEP entry, never
   protection state.
 - **Identifier lifecycle:** Reuse Member and Group IDs for unchanged state;
   preserve EVPN identifier type bits; do not reuse an ID before delete
   completion.
-- **FPM serialization:** Validate fixed-size Member and Binding payloads;
-  validate Group count and exact variable payload length; verify IPv4 and IPv6
-  peer encoding; verify add, update, and delete messages; verify shared-header
-  size/offset assertions and NHG type-bit preservation.
-- **Replay:** Replay the complete object set after FPM reconnect; replay with
-  unchanged identifiers while zebra remains alive; verify duplicate Adds are
-  harmless.
+- **FPM serialization:** Validate the native-layout 32-byte Member and 8-byte
+  Binding payloads; validate the 20-byte Group header, count, ESI, and exact
+  `20 + 32*N` payload length; verify IPv4 and IPv6 peer encoding; verify add,
+  update, and delete messages; verify shared-header size/offset assertions and
+  NHG type-bit preservation.
+- **Replay:** Stage retirement retries and live objects on FPM reconnect.
+  Verify retries precede live adds and that one `REPLAY_DONE` ends the replay,
+  including an empty replay. With an old Member ID and a replacement for the
+  same peer, verify the delete removes only the old ID at commit. With a
+  retirement and a live Binding for the same port, verify the live Binding is
+  committed. Verify the previous snapshot stays in place until the marker and
+  after an interrupted replay, and replaying the same snapshot is idempotent.
+- **Group identity:** Two ESes with the same peers get two Groups with their
+  own ESIs and shared Members; a peer leaving one ES updates only that Group.
 
 ### 16.2 Integration tests
 
@@ -1099,17 +1186,27 @@ allocator is added.
 9. **L2VNI coexistence**: verify existing L2 EVPN processing is unchanged.
 10. **Local link failure**: verify FRR does not withdraw valid host MAC or
    neighbor state solely because the primary link is down.
-11. **FPM reconnect**: verify SONiC flushes the protection objects in
-   `Binding -> Group -> Member` order and rebuilds them from the replay with
-   unchanged identifiers.
-12. **Primary path during flush**: verify the flush and rebuild cause no
-   primary-path flap and no host MAC, neighbor, or route change.
-13. **zebra restart:** verify the flush completes before the replay is applied,
-  and that no Binding ever references a Group rebuilt with a recycled ID.
+11. **FPM reconnect**: verify that pending retirements precede the live set
+   and that `REPLAY_DONE` commits the replacement objects. With no changes
+   to the committed set, verify the existing identifiers and objects are
+   preserved.
+12. **Primary path during replay**: verify the replay causes no primary-path
+   flap and no host MAC, neighbor, or route change.
+13. **Zebra restart with stable-ID mapping:** verify the replayed Groups carry
+  the same ESIs under new FRR identifiers, SONiC keeps protection attached,
+  and objects removed while Zebra was down are deleted after `REPLAY_DONE`.
 14. **Identifier reuse:** verify retired IDs are not reused within a zebra
   lifetime.
 15. **Scale:** verify many protected ESs, multiple L3VNIs, multiple RMACs, and
   multiple peer Members per Group.
+16. **bgpd restart with zebra alive:** run with GR enabled and disabled.
+  Start with an installed Binding and two eligible peers. Stop bgpd and
+  withdraw one peer's RT-1s while it is down. Verify Zebra queues the Binding
+  delete before the Group delete and releases unreferenced Members. Restart
+  bgpd and verify the existing FPM session carries the rebuilt Group and
+  Binding as soon as the first eligible peer is relearned. Verify the withdrawn
+  peer stays out of the Group and that ordinary GR route retention works in
+  the GR-enabled case.
 
 The FRR tests validate control-plane state and FPM output. SONiC system tests
 must additionally validate ASIC failover, route continuity, and protection
@@ -1122,20 +1219,17 @@ state.
 1. **L3 Members only in the initial release.** The wire model carries a type
    field so L2 Members can be added later, but L2 protection behavior is not
    defined here.
-2. **Parent-interface granularity.** Protection is configured on the parent
-   interface. Every eligible bridge-port sub-interface below it receives one
-   Binding to the parent protection Group.
+2. **ES-bond granularity.** Protection is configured on the ES bond and
+   applies to all its VLANs, with one Binding on the bond, as for the L2 ES
+   backup NHG. VLAN sub-interfaces are not separate bridge ports.
 3. **Shared RMAC per peer VTEP.** The design supports one peer RMAC per peer
    VTEP, shared across all of that VTEP's protected VRFs; only the L3VNI varies
    per VRF. If a peer VTEP advertises different RMACs per VRF, the latest
    received is used for all of them ([Section 8.4](#84-peer-vtep-tunnel-resolution)). Supporting per-VRF RMACs
    would require a per-RMAC tunnel identity in both FRR and SONiC.
-4. **Warm reboot and reconciliation.** Warm reboot, reconciliation, identifier
-   persistence across a zebra restart, and protection without a gap across a
-   restart are out of scope. Every new FPM session flushes and rebuilds the
-   protection objects, so protection is unavailable until the replay completes.
-   Future options include stable or namespaced IDs, or a staged snapshot in
-   which SONiC detaches old Bindings before exposing replacement Groups.
+4. **Warm reboot.** Warm reboot is out of scope. Identifier stability across
+   a zebra restart is provided by SONiC, using the ESI and Member identity
+   carried in the FPM messages ([Section 11](#11-restart-and-replay)).
 5. **FPM message versioning.** The private message family must remain compatible
    between the FRR provider and SONiC fpmsyncd. A capability or version check is
    needed before deployment with mixed software versions.
@@ -1150,5 +1244,4 @@ state.
    practical allocator range and type-bit layout must be documented in the
    shared FPM header.
 
-Warm reboot, reconciliation, and protection without a gap across a restart are
-out of scope and are not prerequisites for this feature.
+Warm reboot is out of scope and is not a prerequisite for this feature.
