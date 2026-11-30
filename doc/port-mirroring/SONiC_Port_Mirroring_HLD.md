@@ -422,8 +422,8 @@ LAG_EGRESS_SAMPLE_MIRROR_CAPABLE       = "true" | "false"    ; set_implemented o
 | Field | What it decides |
 |---|---|
 | `MIRROR_SESSION_HWSFLOW_CAPABLE` | Whether an HWSFLOW session is accepted |
-| `MIRROR_SESSION_SAMPLE_RATE_CAPABLE` | Whether the mirror session or the SamplePacket samples |
-| `MIRROR_SESSION_TRUNCATION_CAPABLE` | Whether the mirror session or the SamplePacket truncates |
+| `MIRROR_SESSION_SAMPLE_RATE_CAPABLE` | Whether an HWSFLOW session is accepted; the session carries the sample rate |
+| `MIRROR_SESSION_TRUNCATION_CAPABLE` | Whether an HWSFLOW session is accepted; the session carries the truncate size |
 | `LAG_INGRESS_SAMPLE_MIRROR_CAPABLE`, `LAG_EGRESS_SAMPLE_MIRROR_CAPABLE` | Whether a PortChannel source is bound on the LAG object or on its member ports |
 
 There is no platform-specific code.
@@ -934,8 +934,7 @@ config mirror_session sample add hws1 Ethernet0 rx
 config mirror_session sample add hws1 PortChannel1 tx
 ```
 
-- `hwsflow add` fails when `MIRROR_SESSION_HWSFLOW_CAPABLE` is "false".
-- `--truncate_size` fails when neither the mirror session nor the SamplePacket can truncate.
+- `hwsflow add` fails when `MIRROR_SESSION_HWSFLOW_CAPABLE`, `MIRROR_SESSION_SAMPLE_RATE_CAPABLE` or `MIRROR_SESSION_TRUNCATION_CAPABLE` is "false".
 - `sample add` on an HWSFLOW session does not accept `--sample_rate` or `--truncate_size`.
 
 ### 3.6.3 Show Commands
