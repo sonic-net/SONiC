@@ -2,7 +2,7 @@
 Deterministic Approach for Interface Link bring-up sequence
 
 # High Level Design Document
-#### Rev 0.7
+#### Rev 1.1
 
 # Table of Contents
   * [List of Tables](#list-of-tables)
@@ -17,6 +17,7 @@ Deterministic Approach for Interface Link bring-up sequence
   * [Pre-requisite](#pre-requisite)
   * [Breakout handling](#breakout-handling)
   * [Proposed Work-Flows](#proposed-work-flows)
+  * [SI settings synchronization (xcvrd ↔ orchagent)](#si-settings-synchronization-xcvrd--orchagent)
   * [Port re-initialization during syncd/swss/orchagent crash](#port-re-initialization-during-syncdswssorchagent-crash)
 
 # List of Tables
@@ -36,7 +37,7 @@ Deterministic Approach for Interface Link bring-up sequence
 | 0.8 | 02/16/2022  | Shyam Kumar                        | Updated feature-enablement workflow
 | 0.9 | 04/05/2022  | Shyam Kumar                        | Addressed review comments           |
 | 1.0 | 10/20/2023  | Mihir Patel                        | Added Port re-initialization during syncd/swss/orchagent crash section           |
-| 1.1 | 04/28/2026  | Arpit Kumar                        | Redesigned SI settings sync: two-field protocol (APPL_DB si_settings_notification + STATE_DB si_settings_ack), CMIS_STATE_SI_SETTINGS_WAIT state; notification moved to CMIS_STATE_INSERTED and SffManagerTask gated by notify_si_settings flag; SI_SETTINGS_WAIT timeout triggers force_cmis_reinit |
+| 1.1 | 12/01/2026  | Arpit Kumar                        | Added the SI settings synchronization section (xcvrd ↔ orchagent): a one-way, fire-once, counterless notification (APPL_DB `si_settings_notification` with values `SI_SETTINGS_NOTIFIED` / `SI_SETTINGS_UNAVAIL` / `SI_SETTINGS_DEFAULT`) that gates the orchagent admin-state path; swss.sh restarts xcvrd on cold restart for recovery; `host_tx_ready` is not forced by the SI bounce and keeps following the ASIC TX-ready signal |
 
 
 # About this Manual
@@ -189,92 +190,116 @@ if transceiver is not present:
  - All the workflows mentioned above will reamin same ( or get exercised) till host_tx_ready field update
  - xcvrd will not perform any action on receiving host_tx_ready field update 
 
+# SI settings synchronization (xcvrd ↔ orchagent)
+
+SI (SerDes Interface) settings synchronization makes orchagent apply a front-panel port's SI / serdes settings before the NPU MAC is brought up, so the MAC is never enabled on un-tuned serdes. xcvrd publishes a port's settings (the serdes values and the `si_settings_notification` are written together), and orchagent applies them when they arrive and **gates the port's first admin-up** on them — covering the normal boot bring-up.
+
+The settings are re-published when the SI input actually changes: a transceiver insertion (a new module's SI) or a fresh xcvrd after a cold restart (see **Behavior across restart and reboot**). An ordinary `config interface shutdown`/`startup` of an already-synced port does not re-apply SI — that command carries no serdes values, and the gate is already open, so the port comes back up on the serdes already programmed. The gate is checked on every admin-up but only defers-and-applies on the first notification; afterwards it is a pass-through.
+
+## Protocol
+
+SI settings synchronization uses the `si_settings_notification` field in PORT_TABLE (APPL_DB) — written by xcvrd and read by OA (Orchagent) via its normal ConsumerStateTable flow.
+
+| Value                  | Written by                                                                           | Orchagent action                                                                   |
+| ---------------------- | ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `SI_SETTINGS_NOTIFIED` | SfpStateUpdateTask on module insertion / boot scan, when media settings exist (`notify_media_setting`) | Program serdes on the down MAC, then replay the deferred admin_up call      |
+| `SI_SETTINGS_UNAVAIL`  | SfpStateUpdateTask when no media settings apply to the port                          | Bring the port up on default serdes (no serdes programming)                        |
+| `SI_SETTINGS_DEFAULT`  | SfpStateUpdateTask on transceiver removal / reset                                    | Clear `si_notified`; re-arm the admin gate so the next bring-up waits for fresh SI  |
+
+xcvrd publishes the notification once per port. The retained APPL_DB value is the idempotency marker across an xcvrd restart (a terminal value already present is not re-published, which keeps a warm restart hitless). Orchagent consumes the notification and gates the port's administrative bring-up on it. Once the admin-up call happens, orchagent notifies xcvrd back with host_tx_ready. The gate prevents the extra link flap that would occur if the MAC were brought up before SI settings are applied, which in turn can lead to reinit in xcvrd.
+
+## Orchagent admin-state gate
+
+The SI notification gates the administrative bring-up of a port. For a front-panel **external** (transceiver) port where xcvrd is expected to run, when OA is asked to bring the MAC up (a `config interface startup`, or the boot-time replay of the admin state) and it has not yet received an SI notification for that port, OA defers that admin-up — leaving the MAC admin-down — and remembers the request. It then applies the deferred admin-up once a notification arrives:
+  - On `SI_SETTINGS_NOTIFIED`: program serdes on the (admin-down) MAC, then bring the MAC admin-up (replaying the deferred request exactly once).
+  - On `SI_SETTINGS_UNAVAIL`: bring the MAC admin-up on default serdes (no serdes programming).
+  - On `SI_SETTINGS_DEFAULT` (transceiver removed / reset): clear the "notified" state so the next admin-up waits for fresh SI.
+
+Only an up-transition on a currently-down MAC is gated. A port that is already admin-up — for example one retained across a warm reboot — is never deferred or bounced by the gate.
+
+The gate never blocks a port forever, via two fallbacks:
+  - If xcvrd is not expected to run on the platform (`skip_xcvrd` in `pmon_daemon_control.json`), ports are never gated.
+  - `SI_SETTINGS_UNAVAIL` releases the gate for a port that has no SI settings.
+
+The gate logic itself never writes `host_tx_ready`; that field is driven separately, following the ASIC's host-side TX-ready signal (so it tracks the real MAC state — see the serdes bounce in **Publishing and applying SI settings**). Internal-role ports (inband/recirc/internal/DPU-connect) are never gated.
+
+```mermaid
+flowchart TD
+    A[APPL_DB si_settings_notification update<br/>or admin_status change] --> B{xcvrd expected AND<br/>front-panel Ext port?}
+    B -- no --> UP[Apply admin_status normally<br/>port never gated]
+    B -- yes --> C{notification value}
+    C -- NOTIFIED --> D[Program serdes on DOWN MAC<br/>then admin-up]
+    C -- UNAVAIL --> E[Open gate<br/>admin-up on default serdes]
+    C -- DEFAULT --> F[Clear si_notified<br/>re-arm gate]
+    C -- none yet --> G{admin-up requested<br/>AND MAC down?}
+    G -- yes --> H[Defer admin-up<br/>hold until notified]
+    G -- no --> UP
+    H -. notification arrives .-> C
+    D --> R[Replay deferred admin-up once]
+    E --> R
+```
+
+## Publishing and applying SI settings
+
+1. **xcvrd publishes:** `SfpStateUpdateTask` publishes the notification for every present port — on a module-insert event and during the boot-up scan. `notify_media_setting` skips re-publishing if a terminal value is already present in APPL_DB (keeps a warm restart hitless); otherwise it writes the `media_settings.json` serdes params plus `si_settings_notification = SI_SETTINGS_NOTIFIED` in the same APPL_DB update — once — or `SI_SETTINGS_UNAVAIL` when no media settings apply. CMIS and non-CMIS modules are published the same way; the CMIS/SFF managers drive their own datapath but do not publish SI.
+
+2. **Orchagent applies and gates:** On `SI_SETTINGS_NOTIFIED` OA programs the serdes and brings the port admin-up (a SAI failure retries on the next pass); on `SI_SETTINGS_UNAVAIL` it brings the port up on default serdes; on `SI_SETTINGS_DEFAULT` it re-arms the gate. In the regular flow the gate holds the MAC admin-down until the notification, so the serdes are always written on a down MAC.
+
+> **Note — SI programming on an already-up MAC.** Programming serdes requires the MAC to be down, so applying SI to a port that is *already admin-up* forces a bounce (disable → write → re-enable). This should not happen in the regular flow — the gate guarantees serdes are applied before admin-up — and arises only in a restart/recovery scenario where a notification reaches OA for a port it has already brought up. If in any scenario we do get the si again on the already notified port, it still flaps the link and notifies xcvrd appropriately, which prevents the CMIS violation. (By design we should not have multiple host_tx_ready flags going to xcvrd, which was causing them to be lost)
+
+## Behavior across restart and reboot
+
+- **Warm reboot** — STATE_DB and APPL_DB PORT_TABLE are retained. The retained `si_settings_notification` means xcvrd does not re-publish, and OA, during its warm-restore stage, records the port as notified and skips both the MAC bounce and the serdes re-apply (the ASIC keeps its serdes and the MAC stays up). No re-initialization, no link flap.
+- **xcvrd-only crash/restart** — STATE_DB/APPL_DB are retained; the retained terminal value suppresses re-publish, so the port is not re-notified and does not flap.
+- **Cold swss/syncd/orchagent restart** (container crash) — clears APPL_DB and STATE_DB PORT_TABLE|Ethernet*, including `si_settings_notification`.
+  - **Problem:** the fresh orchagent re-arms its gate for every port, but xcvrd (a separate pmon process) keeps running and considers itself already-published, so nothing re-fires the notification and the gate would wait forever.
+  - **Solution:** on the cold-restart path, after flushing the DBs, `swss.sh` restarts xcvrd (`docker exec pmon supervisorctl restart xcvrd`); the fresh xcvrd re-publishes once per port and releases the gate. The restart is gated like orchagent's `isXcvrdExpectedToRun()` — skipped when `skip_xcvrd` is set in `pmon_daemon_control.json` or pmon is not running.
+  - Recovery is this single re-publish — no periodic re-send or polling. The broader CMIS re-initialization on such a crash is covered in the next section.
+
+## Transceiver OIR handling
+
+```mermaid
+sequenceDiagram
+    participant STATE_DB as STATE_DB_@asic_n
+    participant OA
+    participant APPL_DB as APPL_DB@asic_n
+    participant CmisManagerTask
+    participant SfpStateUpdateTask
+
+    SfpStateUpdateTask ->> SfpStateUpdateTask : event = SFP_STATUS_REMOVED
+    SfpStateUpdateTask -x STATE_DB : Delete TRANSCEIVER_INFO table for the port
+    par CmisManagerTask, SfpStateUpdateTask
+        CmisManagerTask ->> CmisManagerTask : Transition CMIS SM to CMIS_STATE_REMOVED
+        SfpStateUpdateTask ->> APPL_DB : PORT_TABLE|<lport>.si_settings_notification = SI_SETTINGS_DEFAULT
+    end
+    APPL_DB -->> OA: si_settings_notification = SI_SETTINGS_DEFAULT (via ConsumerStateTable)
+    Note over OA: Clear si_notified — re-arm admin gate.
+
+    SfpStateUpdateTask ->> SfpStateUpdateTask : event = SFP_STATUS_INSERTED
+    SfpStateUpdateTask ->> STATE_DB : Create TRANSCEIVER_INFO table for the port
+    par CmisManagerTask, SfpStateUpdateTask
+        Note over CmisManagerTask: Transition CMIS SM to CMIS_STATE_INSERTED,<br>drive the optical datapath (DP_DEINIT to AP_CONF to DP_INIT, no SI wait). Does not publish SI.
+        opt si_settings_notification not already terminal in APPL_DB
+          SfpStateUpdateTask ->> APPL_DB: Update SI params from media_settings.json to PORT_TABLE:<lport><br>si_settings_notification = SI_SETTINGS_NOTIFIED (once)
+        end
+        activate OA
+        APPL_DB -->> OA: si_settings_notification = SI_SETTINGS_NOTIFIED (via ConsumerStateTable)
+        Note over OA: Gate released — setPortSerdesAttribute on the down MAC,<br>then admin-up (host_tx_ready → true via the ASIC TX-ready callback).
+        deactivate OA
+    end
+```
+
 # Port re-initialization during syncd/swss/orchagent crash
-## Overview
 
-When syncd/swss/orchagent crashes, all ports in the corresponding namespace will be reinitialized by xcvrd irrespective of the current state of the port. All the corresponding ports are expected to experience link down until the initialization is complete.  
-If just xcvrd crashes and restarts, then forced re-initialization (CMIS reinit + SI settings sync via `si_settings_notification`/`si_settings_ack`) of ports will not be performed. Hence, the ports will not experience link downtime during this scenario.
-CMIS_REINIT_REQUIRED in PORT_TABLE|\<port\> (STATE_DB) and two SI-settings fields are used to determine if port re-initialization is required or not.  
-  - CMIS_REINIT_REQUIRED key states if CMIS re-initialization is required for a port after xcvrd is spawned. CMIS_REINIT_REQUIRED helps in mainly driving CMIS re-initialization after syncd/swss/orchagent crash since it will allow reinitializing ports belonging to the relevant namespace of the crashing process. This key is not planned to drive CMIS initialization after transceiver insertion.  
-  - SI settings synchronization uses a two-field protocol to communicate between xcvrd and Orchagent (OA):
-    - `si_settings_notification` in PORT_TABLE (APPL_DB): written by xcvrd to signal SI settings state. OA reads this via its normal ConsumerStateTable flow. Values: `SI_SETTINGS_NOTIFIED:<N>` (xcvrd has notified SI settings for sequence N), `SI_SETTINGS_DEFAULT:<N>` (transceiver removed or no SI settings needed for sequence N).
-    - `si_settings_ack` in PORT_TABLE (STATE_DB): written by OA to acknowledge SI settings state. xcvrd polls this field. Values: `SI_SETTINGS_DEFAULT:<N>` (OA acknowledged removal/reset), `SI_SYNC_DONE:<N>` (OA successfully applied SI settings for sequence N).  
-    A monotonically increasing counter `<N>` embedded in both fields ensures xcvrd can distinguish stale acknowledgments from prior insertions. In case of warm reboot or xcvrd restart, these fields prevent re-application of SI settings if the settings are already applied. In case of transceiver insertion, SI settings will be applied irrespective of the current status.
-    > **Note:** The counter `<N>` in `si_settings_notification` is used exclusively by xcvrd for restart-skip logic (`can_skip_cmis_init_after_restart`). Orchagent does not make any decisions based on the counter value — it simply echoes the same `<N>` back in `si_settings_ack` (e.g. `SI_SYNC_DONE:<N>`) to confirm it processed that specific notification. OA has no other use of the counter.  
-  Also, this protocol prevents the additional link flap that would occur if CMIS state machine initialized a port before SI settings are applied (since applying SI settings involves disabling then re-enabling admin state, but without updating host_tx_ready).  
-In case of continuous restart of xcvrd, `CMIS_REINIT_REQUIRED`, `si_settings_notification` and `si_settings_ack` will still hold the same values as before the restart. This ensures that port re-initialization is resumed from the last known state.  
+When syncd/swss/orchagent crashes, xcvrd re-initializes the affected namespace's ports (CMIS re-init) and they experience link-down until init completes. If only xcvrd crashes and restarts, this forced re-init is not performed, so the ports do not flap. `CMIS_REINIT_REQUIRED` in STATE_DB `PORT_TABLE|<port>` drives this.
 
-Following infra will ensure port re-initialization by xcvrd in case of syncd/swss/orchagent crash  
-Pre-requisites for the infra to work:
-  - All PORT_TABLE|Ethernet* keys of STATE_DB should be cleared after syncd/swss/orchagent crash/restart, config reload and cold reboot
-  - All PORT_TABLE|Ethernet* keys of STATE_DB should be retained after 
-    - pmon crash/restart
-    - xcvrd crash/restart (does not apply to xcvrd restart triggered due to a different docker container crash/restart)
-    - warm reboot
+Pre-requisites:
+  - STATE_DB `PORT_TABLE|Ethernet*` keys are cleared after a syncd/swss/orchagent crash/restart, config reload and cold reboot.
+  - STATE_DB `PORT_TABLE|Ethernet*` keys are retained after a pmon crash/restart, an xcvrd-only crash/restart, and a warm reboot.
 
-1. XCVRD main thread init / Orchagent port init
-	- XCVRD main thread creates the key CMIS_REINIT_REQUIRED in PORT_TABLE|\<port\> (STATE_DB) with value as true for ports which do NOT have this key present 
-	- Orchagent initializes `si_settings_ack = SI_SETTINGS_DEFAULT:0` in PORT_TABLE|\<port\> (STATE_DB) for all ports during port initialization.  
-      - For transceivers which do not require SI settings, `si_settings_ack` will remain at `SI_SETTINGS_DEFAULT:<N>`  
-
-    The following tables describe the values for each SI settings field.  
-A transceiver is classified as CMIS SM driven transceiver if its module type is CMIS and it does not have flat memory  
-
-**APPL_DB PORT_TABLE `si_settings_notification`** — written by xcvrd, read by Orchagent via ConsumerStateTable  
-
-| Value                        | Written by                                                                                                                                                                          | Purpose                                                                                   |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `SI_SETTINGS_DEFAULT:<N>`    | 1\. SfpStateUpdateTask during transceiver removal (increments N)                                                                          | Signals to OA that transceiver was removed or SI settings are in default state             |
-| `SI_SETTINGS_NOTIFIED:<N>`   | 1\. SffManagerTask for non-CMIS SM driven transceivers (on module insertion)<br>2. CmisManagerTask for CMIS SM driven transceivers (written in CMIS_STATE_INSERTED when `notify_si_settings=True`) | Signals to OA that SI settings have been written to PORT_TABLE (APPL_DB) for sequence N   |
-
-**STATE_DB PORT_TABLE `si_settings_ack`** — written by Orchagent, read by xcvrd  
-
-| Value                   | Written by                                                                          | Purpose                                                                                                       |
-| ----------------------- | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `SI_SETTINGS_DEFAULT:0` | Orchagent during port initialization                                                 | Initial state; indicates SI settings have not been applied                                                    |
-| `SI_SETTINGS_DEFAULT:<N>` | Orchagent upon receiving `SI_SETTINGS_DEFAULT:<N>` from xcvrd via APPL_DB         | Acknowledges transceiver removal; used by xcvrd on restart to determine update is needed                      |
-| `SI_SYNC_DONE:<N>`      | Orchagent after successfully applying serdes settings for sequence N                | CmisManagerTask checks this in CMIS_STATE_SI_SETTINGS_WAIT to proceed to CMIS_STATE_DP_INIT |
-
-
-2. Update and notify SI settings to OA  
-      The API `is_npu_si_settings_update_required` will return true if a module requires SI settings and `si_settings_notification` in PORT_TABLE (APPL_DB) is absent or equals `SI_SETTINGS_DEFAULT:<N>`. It will return false if `si_settings_notification == SI_SETTINGS_NOTIFIED:<N>` (i.e., already notified in this session).  
-
-      For non-CMIS SM driven transceivers, if `is_npu_si_settings_update_required` returns true, SffManagerTask will update SI settings in PORT_TABLE (APPL_DB) and write `si_settings_notification = SI_SETTINGS_NOTIFIED:<N>` to PORT_TABLE (APPL_DB) on module insertion. OA will be notified via the ConsumerStateTable mechanism.
-
-      For CMIS SM driven transceivers, if `is_npu_si_settings_update_required` returns true, CmisManagerTask will update SI settings in PORT_TABLE (APPL_DB) and write `si_settings_notification = SI_SETTINGS_NOTIFIED:<N>` to PORT_TABLE (APPL_DB) during CMIS_STATE_INSERTED. This notification is gated by a `notify_si_settings` boolean flag in port_dict, which is set to True only on two events:
-      - Module insertion (TRANSCEIVER_INFO SET event from STATE_DB)
-      - SI_SETTINGS_WAIT timeout failure (force reinit after failed ack)
-
-      The flag is reset to False immediately after the notification fires, preventing re-notification on config-change reinits or state-machine retries. The CMIS SM will then transition through CMIS_STATE_DP_DEINIT → CMIS_STATE_AP_CONF → CMIS_STATE_SI_SETTINGS_WAIT. If SI settings were not notified (flag was False), CMIS SM will transition to CMIS_STATE_DP_INIT state directly from CMIS_STATE_AP_CONF.
-
-
-
-3. The OA upon receiving SI settings (via `si_settings_notification` update in APPL_DB) will  
-	- Disable host port if cached admin_state is up (without updating host_tx_ready, to avoid triggering xcvrd)
-	- Request SAI-SDK to apply the SI settings via syncd
-		- If SAI-SDK returns success, OA will write `si_settings_ack = SI_SYNC_DONE:<N>` to PORT_TABLE|\<port\> (STATE_DB), where N matches the notification number received, then the OA will enable the host port (depends on the admin_state flag)
-		- In case of failure, OA will log an error message and proceed to handling the next port
-	- If `si_settings_notification == SI_SETTINGS_DEFAULT:<N>` is received (transceiver removed), OA writes `si_settings_ack = SI_SETTINGS_DEFAULT:<N>` to STATE_DB (no serdes programming)
-
-4. CMIS_STATE_SI_SETTINGS_WAIT state will wait for `SI_SYNC_DONE:<N>` in STATE_DB `si_settings_ack`, where N must match the notification number sent. Upon match, CMIS SM transitions to CMIS_STATE_DP_INIT state.
-There will be a timeout of 10s; upon timeout, CmisManagerTask resets `si_settings_notification` to `SI_SETTINGS_DEFAULT:<N+1>` in APPL_DB, sets `notify_si_settings=True`, and calls `force_cmis_reinit(retries+1)`, transitioning back to CMIS_STATE_INSERTED. This consumes a retry (max 3) and causes re-notification on the next INSERTED entry. After exhausting retries, the SM transitions to CMIS_STATE_FAILED.
-
-5. The CmisManagerTask thread will set “CMIS_REINIT_REQUIRED” to false after CMIS SM reaches to a steady state (CMIS_STATE_UNKNOWN, CMIS_STATE_FAILED, CMIS_STATE_READY and CMIS_STATE_REMOVED) for the corresponding port
-
-5a. **`can_skip_cmis_init_after_restart`**: When xcvrd restarts (process restart or warm reboot), CmisManagerTask checks whether full CMIS re-initialization can be skipped for a port. Skipping avoids an unnecessary link flap on already-configured ports. All four conditions must hold:
-    1. The desired application code matches what is currently programmed on the module (per-lane check).
-    2. SI settings are already synced — `si_settings_notification` in APPL_DB is `SI_SETTINGS_NOTIFIED:<N>` and `si_settings_ack` in STATE_DB is `SI_SYNC_DONE:<N>` with matching `<N>`.
-    3. All active host lanes report `ConfigSuccess` status.
-    4. All active host lanes are in `DataPathActivated` state.
-
-    If all four pass, the CMIS SM skips directly to `CMIS_STATE_READY`. If any check fails, normal CMIS initialization proceeds from `CMIS_STATE_INSERTED`.
-
-6. XCVRD will subscribe to PORT_TABLE in STATE_DB and trigger self-restart if the PORT_TABLE|Ethernet* is deleted for the namespace.  
-All threads will be gracefully terminated and xcvrd deinit will be performed followed by issuing a SIGABRT to ensure XCVRD is restarted automatically by supervisord. After respawn, CMIS re-init and SI settings notification is triggered for the ports belonging to the affected namespace
-
-7. syncd/swss/orchagent restart (restart triggered due to docker container crash) clears the entire APPL_DB and PORT_TABLE|Ethernet* of STATE_DB (including “si_settings_ack”, “si_settings_notification” and “CMIS_REINIT_REQUIRED” keys in PORT_TABLE)
-
-8. In case of warm reboot, the PORT_TABLE in STATE_DB is not cleared. Hence, once xcvrd is spawned after the device reboot, the ports are not initialized again.
+- **CMIS_REINIT_REQUIRED** — xcvrd's main thread sets it `true` at init for any port lacking the key; CmisManagerTask clears it to `false` once the CMIS SM reaches a steady state (UNKNOWN / FAILED / READY / REMOVED). It drives CMIS re-init after a crash (per namespace), not after a plain transceiver insertion.
+- **`can_skip_cmis_init_after_restart`** — on an xcvrd restart (process restart or warm reboot), CmisManagerTask skips full CMIS re-init for a port when all hold: the desired application code matches the module (per-lane); SI settings are already notified (`si_settings_notification` is a terminal value in APPL_DB); all active host lanes report `ConfigSuccess`; and all are `DataPathActivated`. If so the SM skips to `CMIS_STATE_READY`; otherwise init proceeds from `CMIS_STATE_INSERTED`.
+- **xcvrd self-restart** — xcvrd subscribes to STATE_DB `PORT_TABLE` and, on a `PORT_TABLE|Ethernet*` deletion for its namespace, gracefully stops its tasks, deinits, and SIGABRTs so supervisord respawns it; after respawn CMIS re-init and the SI notification run for the affected ports.
 
 ## XCVRD init sequence to support port re-initialization during syncd/swss/orchagent crash
 
@@ -286,14 +311,14 @@ sequenceDiagram
     participant SfpStateUpdateTask
     participant DomInfoUpdateTask
 
-    Note over XCVRDMT: Load new platform specific api class,<br> sfputil class and load namespace details<br> load_NPU_SI_SETTINGS()
+    Note over XCVRDMT: Load new platform specific api class,<br> sfputil class and load namespace details
     XCVRDMT ->> XCVRDMT: Wait for port config completion
     loop lport in logical_port_list
         alt if CMIS_REINIT_REQUIRED not in PORT_TABLE|<lport>
             XCVRDMT ->> STATE_DB: PORT_TABLE|<lport>.CMIS_REINIT_REQUIRED = true
         end
     end
-    Note over STATE_DB: PORT_TABLE|<lport><br>CMIS_REINIT_REQUIRED : true/false<br>si_settings_ack : SI_SETTINGS_DEFAULT:<N>/SI_SYNC_DONE:<N><br>(si_settings_ack initialized to SI_SETTINGS_DEFAULT:0 by Orchagent during port init)
+    Note over STATE_DB: PORT_TABLE|<lport><br>CMIS_REINIT_REQUIRED : true/false
     XCVRDMT ->> CmisManagerTask: Spawns
     XCVRDMT ->> DomInfoUpdateTask: Spawns
     XCVRDMT ->> SfpStateUpdateTask: Spawns
@@ -310,81 +335,25 @@ sequenceDiagram
         end
         Note over SfpStateUpdateTask: _post_port_sfp_info_and_dom_thr_to_db_once<br>_init_port_sfp_status_tbl<br>Subscribe to CONFIG_DB:PORT
         loop Wait for stop_event
-            SfpStateUpdateTask ->> SfpStateUpdateTask: Handle config change event<br>retry_eeprom_reading()<br>_wrapper_get_transceiver_change_event
+            SfpStateUpdateTask ->> SfpStateUpdateTask: Handle config change event<br>retry_eeprom_reading()<br>_get_port_change_event
         end
     end
 ```
 
-## SI settings notification during xcvrd boot-up
+## CMIS State machine
 
-SI settings notification is no longer performed by SfpStateUpdateTask. It is now split between CmisManagerTask (for CMIS SM driven transceivers) and SffManagerTask (for non-CMIS transceivers), triggered on module insertion events rather than during boot-up initialization.
-
-SfpStateUpdateTask is responsible only for posting transceiver info and DOM thresholds to the DB during boot-up:
-
-```mermaid
-sequenceDiagram
-    participant APPL_DB as APPL_DB@asic_n
-    participant STATE_DB as STATE_DB@asic_n
-    participant SfpStateUpdateTask
-
-    Note over SfpStateUpdateTask: Subscribe to CONFIG_DB:PORT,<br>STATE_DB:TRANSCEIVER_INFO and STATE_DB:PORT_TABLE
-    Note over SfpStateUpdateTask: Following loop represents _post_port_sfp_info_and_dom_thr_to_db_once
-    loop lport in logical_port_list
-        alt post_port_sfp_info_to_db != SFP_EEPROM_NOT_READY
-            Note over SfpStateUpdateTask: post_port_dom_threshold_info_to_db
-        else
-            Note over SfpStateUpdateTask: retry_eeprom_set.add(lport)
-        end
-    end
-    Note over SfpStateUpdateTask: _init_port_sfp_status_tbl<br>Subscribe to CONFIG_DB
-    loop Wait for stop_event
-        SfpStateUpdateTask ->> SfpStateUpdateTask: Handle config change event<br>retry_eeprom_reading()<br>_wrapper_get_transceiver_change_event
-    end
-```
-
-## SffManagerTask's role to notify SI settings to OA (non-CMIS modules)
-
-For non-CMIS SM driven transceivers, SffManagerTask notifies SI settings to OA upon module insertion:
-
-```mermaid
-sequenceDiagram
-    participant OA
-    participant APPL_DB as APPL_DB@asic_n
-    participant STATE_DB as STATE_DB@asic_n
-    participant SffManagerTask
-
-    Note over SffManagerTask: Subscribe to CONFIG_DB:PORT,<br>STATE_DB:TRANSCEIVER_INFO and STATE_DB:PORT_TABLE
-    loop Wait for stop_event
-        SffManagerTask ->> SffManagerTask: handle_port_update_event
-        opt xcvr_inserted (TRANSCEIVER_INFO SET) and not is_cmis_api
-            SffManagerTask ->> SffManagerTask: sfp.get_transceiver_info()
-            opt is_npu_si_settings_update_required
-                SffManagerTask ->> APPL_DB: Update SI params from media_settings.json to PORT_TABLE:<lport><br>si_settings_notification = SI_SETTINGS_NOTIFIED:<N+1>
-                APPL_DB -->> OA: Notify SI settings (via ConsumerStateTable)
-                Note over OA: Disable admin status (update_host_tx_ready=false)<br>setPortSerdesAttribute
-                OA ->> STATE_DB: PORT_TABLE|<lport>.si_settings_ack = SI_SYNC_DONE:<N+1>
-                Note over OA: initHostTxReadyState
-            end
-        end
-        Note over SffManagerTask: TX enable/disable based on host_tx_ready and admin_status
-    end
-```
-
-## CMIS State machine with introduction of CMIS_STATE_SI_SETTINGS_WAIT state
-
-The below state machine is a high level flow and doesn't capture details for states other than CMIS_STATE_AP_CONF and CMIS_STATE_SI_SETTINGS_WAIT  
+The below state machine is a high level flow and doesn't capture details for states other than CMIS_STATE_AP_CONF. `CMIS_STATE_AP_CONF` transitions directly to `CMIS_STATE_DP_INIT`; the optical datapath does not block on SI sync.
 
 ```mermaid
 stateDiagram-v2
     [*] --> CMIS_STATE_INSERTED
     state if_state <<choice>>
     state if_state2 <<choice>>
-    state if_state3 <<choice>>
     state if_state4 <<choice>>
     CMIS_STATE_INSERTED --> if_state
     note right of CMIS_STATE_INSERTED
-        If notify_si_settings=True (module insertion or SI failure reinit):
-          Write SI params + si_settings_notification = SI_SETTINGS_NOTIFIED[N] to APPL_DB
+        Drives the optical datapath only.
+        SI settings are published separately by SfpStateUpdateTask.
     end note
     if_state --> CMIS_STATE_READY : if host_tx_ready != True or admin_status != up - Action disable TX
     if_state --> if_state2 : if host_tx_ready == True and admin_status == up
@@ -393,7 +362,7 @@ stateDiagram-v2
     note left of CMIS_STATE_FAILED : PORT_TABLE.port.CMIS_REINIT_REQUIRED = false
 
     CMIS_STATE_DP_PRE_INIT_CHECK --> if_state4
-    if_state4 --> CMIS_STATE_READY : if can_skip_cmis_init_after_restart (app matches, SI synced, ConfigSuccess, DataPathActivated)
+    if_state4 --> CMIS_STATE_READY : if can_skip_cmis_init_after_restart (app matches, notification present, ConfigSuccess, DataPathActivated)
     note left of CMIS_STATE_READY : PORT_TABLE.port.CMIS_REINIT_REQUIRED = false
     if_state4 --> CMIS_STATE_DP_DEINIT : if PORT_TABLE.port.CMIS_REINIT_REQUIRED == true or is_cmis_application_update_required
     CMIS_STATE_DP_DEINIT --> CMIS_STATE_AP_CONF
@@ -404,65 +373,10 @@ stateDiagram-v2
         Apply optics SI settings (optics_si_settings.json) via stage_custom_si_settings
         Call set_application
     end note
-    CMIS_STATE_AP_CONF --> if_state3
-    if_state3 --> CMIS_STATE_SI_SETTINGS_WAIT : si_settings_notification == SI_SETTINGS_NOTIFIED[N] in APPL_DB
-    if_state3 --> CMIS_STATE_DP_INIT : si_settings_notification not set or == SI_SETTINGS_DEFAULT
-    CMIS_STATE_SI_SETTINGS_WAIT --> CMIS_STATE_DP_INIT : STATE_DB si_settings_ack == SI_SYNC_DONE[N]
-    CMIS_STATE_SI_SETTINGS_WAIT --> CMIS_STATE_INSERTED : Timeout - reset si_settings_notification to DEFAULT,set notify_si_settings=True, force_cmis_reinit(retries+1)
-    note right of CMIS_STATE_SI_SETTINGS_WAIT
-        Polls STATE_DB si_settings_ack for SI_SYNC_DONE[N]
-        N must match the notification number sent in APPL_DB
-        On 10s timeout: reset APPL_DB to SI_SETTINGS_DEFAULT[N+1],
-        set notify_si_settings=True, reinit with retries++
-        After CMIS_MAX_RETRIES exhausted: transition to CMIS_STATE_FAILED
-    end note
+    CMIS_STATE_AP_CONF --> CMIS_STATE_DP_INIT : directly (no wait on SI sync)
     CMIS_STATE_DP_INIT --> CMIS_STATE_DP_TXON
     CMIS_STATE_DP_TXON --> CMIS_STATE_DP_ACTIVATE
     CMIS_STATE_DP_ACTIVATE --> CMIS_STATE_READY
-```
-
-## Transceiver OIR handling
-
-```mermaid
-sequenceDiagram
-    participant STATE_DB as STATE_DB_@asic_n
-    participant OA
-    participant APPL_DB as APPL_DB@asic_n
-    participant CmisManagerTask
-    participant SffManagerTask
-    participant SfpStateUpdateTask
-
-    SfpStateUpdateTask ->> SfpStateUpdateTask : event = SFP_STATUS_REMOVED
-    SfpStateUpdateTask -x STATE_DB : Delete TRANSCEIVER_INFO table for the port
-    par CmisManagerTask, SfpStateUpdateTask
-        CmisManagerTask ->> CmisManagerTask : Transition CMIS SM to CMIS_STATE_REMOVED
-        SfpStateUpdateTask ->> APPL_DB : PORT_TABLE|<lport>.si_settings_notification = <br> SI_SETTINGS_DEFAULT:<N+1>
-    end
-    APPL_DB -->> OA: si_settings_notification = SI_SETTINGS_DEFAULT:<N+1> (via ConsumerStateTable)
-    OA ->> STATE_DB : PORT_TABLE|<lport>.si_settings_ack = <br> SI_SETTINGS_DEFAULT:<N+1>
-
-    SfpStateUpdateTask ->> SfpStateUpdateTask : event = SFP_STATUS_INSERTED
-    SfpStateUpdateTask ->> STATE_DB : Create TRANSCEIVER_INFO table for the port
-    par CmisManagerTask, SffManagerTask
-        Note over CmisManagerTask: TRANSCEIVER_INFO SET → notify_si_settings=True<br>Transition CMIS SM to CMIS_STATE_INSERTED
-        opt is_module_cmis_sm_driven and notify_si_settings=True
-          CmisManagerTask ->> APPL_DB: Update SI params from media_settings.json to PORT_TABLE:<lport><br>si_settings_notification = SI_SETTINGS_NOTIFIED:<M><br>notify_si_settings reset to False
-        end
-        CmisManagerTask ->> CmisManagerTask : CMIS SM proceeds through DP_DEINIT → AP_CONF
-        opt si_settings_notification == SI_SETTINGS_NOTIFIED:<M>
-          CmisManagerTask ->> CmisManagerTask : Transition CMIS SM to CMIS_STATE_SI_SETTINGS_WAIT
-        end
-        opt not is_module_cmis_sm_driven and xcvr_inserted
-          SffManagerTask ->> APPL_DB: Update SI params from media_settings.json to PORT_TABLE:<lport><br>si_settings_notification = SI_SETTINGS_NOTIFIED:<M>
-        end
-        activate OA
-        APPL_DB -->> OA: si_settings_notification = SI_SETTINGS_NOTIFIED:<M> (via ConsumerStateTable)
-        Note over OA: Disable admin status (update_host_tx_ready=false)<br>setPortSerdesAttribute
-        OA ->> STATE_DB: PORT_TABLE|<lport>.si_settings_ack = SI_SYNC_DONE:<M>
-        Note over OA: initHostTxReadyState
-        deactivate OA
-        CmisManagerTask ->> CmisManagerTask : Poll STATE_DB si_settings_ack == SI_SYNC_DONE:<M><br>Transition CMIS SM to CMIS_STATE_DP_INIT
-    end
 ```
 
 ## XCVRD termination during syncd/swss/orchagent crash
@@ -514,24 +428,26 @@ sequenceDiagram
 ## Test plan and expectation
 
 **Process and device crash/restart and interface config command handling testplan**  
-| Event          | STATE_DB_<asic_n> cleared | Xcvrd restarted | SI settings renotify | si_settings_ack (STATE_DB) on xcvrd boot-up for initialized transceiver | CMIS re-init triggered | Link flap |
-| -------------- | ------------------------ | --------------- | -------------------- | -------------------------------------------------------------------------------- | ---------------------- | --------- |
-| Xcvrd restart | N | Y | N | SI_SYNC_DONE:<N> | N | N |
-| Pmon restart | N | Y | N | SI_SYNC_DONE:<N> | N | N |
-| orchagent restart | Y | Y | Y | SI_SETTINGS_DEFAULT:0 | Y | N/A |
-| Swss restart | Y | Y | Y | SI_SETTINGS_DEFAULT:0 | Y | N/A |
-| Syncd restart | Y | Y | Y | SI_SETTINGS_DEFAULT:0 | Y | N/A |
-| config reload | Y | Y | Y | SI_SETTINGS_DEFAULT:0 | Y | N/A |
-| Cold reboot | Y | Y | Y | SI_SETTINGS_DEFAULT:0 | Y | N/A |
-| Warm reboot | N | Y | N | SI_SYNC_DONE:<N> | N | N |  
-| config interface shutdown | N | N | N | SI_SYNC_DONE:<N> | N | N/A |
-| config interface startup | N | N | N | SI_SYNC_DONE:<N> | N | N/A |
+“Admin-up gated” = whether OA defers the port's administrative bring-up pending the SI notification.  
+| Event          | STATE_DB_<asic_n> cleared | Xcvrd restarted | SI settings renotify | Admin-up gated | CMIS re-init triggered | Link flap |
+| -------------- | ------------------------ | --------------- | -------------------- | -------------- | ---------------------- | --------- |
+| Xcvrd restart | N | Y | N (APPL_DB value retained) | N | N | N |
+| Pmon restart | N | Y | N | N | N | N |
+| orchagent restart | Y | Y (swss.sh) | Y (fresh xcvrd) | until notified | Y | N/A |
+| Swss restart | Y | Y (swss.sh) | Y | until notified | Y | N/A |
+| Syncd restart | Y | Y (swss.sh) | Y | until notified | Y | N/A |
+| config reload | Y | Y | Y | until notified | Y | N/A |
+| Cold reboot | Y | Y | Y | until notified | Y | N/A |
+| Warm reboot | N | Y | N (APPL_DB value retained) | N (retained up) | N | N |  
+| config interface shutdown | N | N | N | N | N | N/A |
+| config interface startup | N | N | N | N (already notified) | N | N/A |
 
 **Transceiver OIR testplan**  
-| Event | STATE_DB_<asic_n> cleared | Xcvrd restarted | SI settings notified | si_settings_ack (STATE_DB) upon event completion | CMIS init triggered |
+| Event | STATE_DB_<asic_n> cleared | Xcvrd restarted | SI settings notified | si_settings_notification (APPL_DB) on event completion | CMIS init triggered |
 | -------------- | ------------------------ | --------------- | -------------------- | --------------------------------------------------------- | ---------------------- |
-| Transceiver Removal | N | N | N (resets to DEFAULT) | SI_SETTINGS_DEFAULT:<N+1> | N/A |
-| Transceiver Insertion | N | N | Y | SI_SYNC_DONE:<M> | Y |
+| Transceiver Removal | N | N | Resets to DEFAULT | SI_SETTINGS_DEFAULT | N/A |
+| Transceiver Insertion | N | N | Y (once) | SI_SETTINGS_NOTIFIED | Y |
+
 # Out of Scope 
 Following items are not in the scope of this document. They would be taken up separately
 1. CMIS API feature is not part of this design and the APIs will be used in this design. For CMIS HLD, Please refer to:
@@ -542,4 +458,3 @@ Following items are not in the scope of this document. They would be taken up se
    b) Error handling for SET_ADMIN_STATUS attribute will be added in future.
    c) A propabale way to handle the failure is to set a error handling attribute to respective container syncd/GBsyncd with attribute that is failed. 
       The platform layer knows the error better and it will try to recover.
-
