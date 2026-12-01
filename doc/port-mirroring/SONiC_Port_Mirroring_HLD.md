@@ -195,7 +195,7 @@ HWSFLOW uses the same `MIRROR_SESSION` and `PORT_MIRROR_SAMPLE` tables as sample
 | Sample rate and truncate size | On each binding | On the session |
 | PortChannel source | Member ports | The LAG object when the SAI supports it, else the member ports |
 
-An HWSFLOW session and the sFlow feature (`SFLOW|global`) cannot be configured together. The YANG model and the CLI reject an HWSFLOW session while `SFLOW|global` exists, and reject `SFLOW|global` while an HWSFLOW session exists.
+HWSFLOW bindings and the sFlow feature (`SFLOW|global`) cannot be configured together, the same as sampled ERSPAN bindings. An HWSFLOW session without bindings can coexist with `SFLOW|global`. Switching between sFlow and HWSFLOW bindings needs the same `orchagent` restart as sampled ERSPAN.
 
 ### 3.1.1 Architecture Overview
 The following diagram shows the end-to-end control flow for sampled port mirroring with truncation:
@@ -1302,7 +1302,7 @@ Additional configuration tests cover new-table field/reference validation, CLI `
 | 2 | Swss mock: a PortChannel binding uses the LAG object when capable and the member ports otherwise; a binding on a member port is not programmed where the LAG is sampled |
 | 3 | Swss mock: an HWSFLOW session is rejected without one of its three capabilities, without `sample_rate`, or with an ERSPAN-only field; without `truncate_size` it truncates at 128 bytes |
 | 4 | Swss mock: a binding takes its sample rate from the session; a binding with its own rate is not programmed |
-| 5 | YANG and CLI: field rules of the session and the binding, and the exclusion with `SFLOW|global` in both directions |
+| 5 | YANG and CLI: field rules of the session and the binding. CLI: an HWSFLOW binding and `SFLOW|global` are rejected in both orders; an HWSFLOW session without bindings is accepted with `SFLOW|global` |
 | 6 | System: the collector receives sFlow version 5 datagrams with the session's agent address, UDP ports and sample rate; the sample count matches the rate; the sampled header has the truncate size |
 | 7 | System: two sessions with different rates, one port each; each port samples at the rate of its session |
 | 8 | System: a PortChannel source; packets received on each member are sampled at the session rate |
