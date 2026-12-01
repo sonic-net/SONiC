@@ -61,29 +61,30 @@ $ show reboot-cause history
 | 2026_03_06_23_12_54 | reboot | Fri Mar 6 11:10:42 PM UTC 2026    | admin | N/A     |
 
 ### gNMI output
+
+The `SHOW/reboot-cause/history` response is an object keyed by reboot ID. The `user` field is redacted by default.
+
 ```json
-[{
-  "reboot_cause": {
-    "history": {
-      "Name": "2025_06_30_05_20_10",
-      "Cause": "reboot",
-      "Time": "Mon Jun 30 05:18:35 AM UTC 2025",
-      "User": "admin",
-      "Comment": "N/A"
-    }
-  }
-},
 {
-  "reboot_cause": {
-    "history": {
-      "Name": "2025_05_14_19_33_09",
-      "Cause": "Power Loss",
-      "Time": "Wed May 14 07:30:02 PM UTC 2025",
-      "User": "admin",
-      "Comment": "Unknown"
-    }
+  "2025_07_10_20_06_34": {
+    "cause": "reboot",
+    "comment": "N/A",
+    "time": "Thu Jul 10 08:05:33 PM UTC 2025",
+    "user": "$USER$"
+  },
+  "2025_07_10_20_12_49": {
+    "cause": "fast-reboot",
+    "comment": "N/A",
+    "time": "Thu Jul 10 08:10:49 PM UTC 2025",
+    "user": "$USER$"
   }
-}]
+}
+```
+
+The original user value can be requested with:
+
+```text
+SHOW/reboot-cause/history[redact=false]
 ```
 
 # CLI on gNMI client
@@ -93,7 +94,8 @@ On device, Telemetry container runs the gNMI server using server certificate and
 - Issued by a CA already present in SONiC trusted root, or
 - Issued by a new CA that is explicitly added to SONiC trusted root.
 
-Once certificates are configured, the CLI(with gNMI client) communicates with the gNMI server in Telemetry container.
+The on-device CLI wrapper connects to the gNMI server through the Unix-domain socket `/var/run/gnmi/gnmi.sock`. Remote automation clients use the authenticated TLS/TCP endpoint.
+Paths designated as local-only, such as `SHOW/bgp/running-config`, are accepted over the Unix-domain socket and rejected over TCP.
 
 ```mermaid
 flowchart LR
@@ -151,48 +153,62 @@ show interfaces status --verbose
 * Options accepting values must use an explicit `=` separator (e.g., `--interface=Ethernet0`), which the utility maps directly into gNMI path keys (e.g., `[interface=Ethernet0]`). 
 * Valueless long-form options are treated as booleans and explicitly mapped as true (e.g., `--verbose` becomes `[verbose=True]`).
 
-    **Example:** `show interfaces counters --period=5 detailed --verbose` translates to `interfaces/counters[period=5]/detailed[verbose=True]`
+    **Example:** `show interfaces counters --period=5 detailed --verbose` translates to `interface/counters[period=5]/detailed[verbose=True]`
 
 ### Examples with output
-### Example 1: switch trimming global [Without parameters]
+### Unary Get Example: Interface Counters
+
+`gnmi_get` issues a unary gNMI Get request. The following command can be used for local validation; production clients must use the configured TLS credentials.
+
 ```bash
-./gnmi_cli -client_types=gnmi \
-  -a <DEVICE-IP>:<PORT> \
-  -ca <path_to_CA_crt> \
-  -client_crt <path_to_client_crt> \
-  -client_key <path_to_client_key> \
-  -t SHOW -logtostderr \
-  -qt p -pi 10s -q switch-trimming/global
+gnmi_get \
+  -insecure \
+  -target_addr 127.0.0.1:8080 \
+  -xpath_target SHOW \
+  -xpath "/interface/counters[period=5]"
 ```
 
-```json
-{
-  "size": "128",
-  "dscp_value": "32",
-  "tc_value": "5",
-  "queue_index": "3"
+The equivalent gNMI request is:
+
+```text
+GetRequest {
+  prefix {
+    target: "SHOW"
+  }
+  path {
+    elem {
+      name: "interface"
+    }
+    elem {
+      name: "counters"
+      key {
+        key: "period"
+        value: "5"
+      }
+    }
+  }
+  encoding: JSON_IETF
 }
 ```
 
-### Example 2: interface status [With parameter command]
-```bash
-./gnmi_cli -client_types=gnmi \
-  -a <DEVICE-IP>:<PORT> \
-  -ca <path_to_CA_crt> \
-  -client_crt <path_to_client_crt> \
-  -client_key <path_to_client_key> \
-  -t SHOW -logtostderr \
-  -qt p -pi 10s -q interface[interface=Ethernet0]/status
-```
+The server returns the counter difference calculated over the requested period:
 
 ```json
 {
-  "show/interface/status/Ethernet0": {
-    "Interface": "Ethernet0",
-    "Speed": "1000",
-    "MTU": "1500",
-    "Oper": "up",
-    "Admin": "up"
+  "Ethernet0": {
+    "State": "U",
+    "RxOk": "11658",
+    "RxBps": "21.39 B/s",
+    "RxUtil": "0.00%",
+    "RxErr": "0",
+    "RxDrp": "76",
+    "RxOvr": "0",
+    "TxOk": "11270",
+    "TxBps": "634.00 KB/s",
+    "TxUtil": "0.01%",
+    "TxErr": "0",
+    "TxDrp": "0",
+    "TxOvr": "0"
   }
 }
 ```
@@ -317,6 +333,8 @@ flowchart LR
     - Corresponding **gNMI API implementation**
     - Valid **CLI → gNMI path mapping**
 - CLI-only implementations will be **rejected**
+- Only read-only and side-effect-free command and option combinations are eligible for the generic `SHOW` Get framework.
+- Commands that modify state, create diagnostic artifacts, or stop/restart processes require a separate design and are excluded from generic Get migration. For example, `show techsupport` is excluded because it creates diagnostic dumps and may interrupt processes.
 
 ## Developer Workflow
 
@@ -358,18 +376,29 @@ The CLI acts as a thin client layer over gNMI.
    show interfaces counters --period=5  
 
 2. Convert CLI → gNMI path. For this we will provide the utility. 
-   interfaces/counters[period=5]  
+   interface/counters[period=5]  
 
-3. Connect to local gNMI server on device  
+3. Connect to the local gNMI server through `/var/run/gnmi/gnmi.sock`.
 
-4. Execute gNMI query  
-   paths: ["SHOW/interfaces/counters[period=5]"]  
+4. Execute the gNMI Get request:
+   `prefix.target: SHOW`  
+   `path: interface/counters[period=5]`
 
 5. Receive JSON response  
 
 6. Convert JSON → human-readable CLI output  
    - Use existing Python tabular formatting utilities 
    - For this also we will provide utility but this will require enhancements for new commands. 
+
+### Caller-Specific Counter Baseline
+
+The caller-specific counter baseline can be handled in either of the following layers:
+
+1. **CLI compatibility layer:** The gNMI API returns the raw counter snapshot, and the CLI applies the invoking user's existing saved baseline before formatting the output. This requires fewer server changes, but non-CLI gNMI clients do not receive the same counter semantics.
+
+2. **gNMI server:** The server identifies the caller, reads the caller-specific saved baseline, and returns the counter difference. This provides consistent behavior for CLI and other gNMI clients and centralizes the counter calculation in the API.
+
+The **gNMI server approach is preferred**. Baselines must be isolated by authenticated caller identity and cache tag. The existing `sonic-clear counters` operation must update a baseline store accessible to the server. Requests with `period` continue to use snapshots collected during that request.
 
 ## Migration of Existing CLI Commands
 
@@ -391,9 +420,9 @@ The CLI acts as a thin client layer over gNMI.
 
 | Layer        | Responsibility                          |
 |--------------|----------------------------------------|
-| gNMI Server  | Core logic, data retrieval, API surface |
+| gNMI Server  | Core logic, data retrieval, API surface, and preferred caller-specific counter-baseline handling |
 | Golang Lib   | Feature implementation                  |
-| CLI (Python) | Input parsing, path generation, output formatting |
+| CLI (Python) | Input parsing, path generation, output formatting, and transitional client-side baseline handling if required |
 
 
 
@@ -408,9 +437,11 @@ The CLI acts as a thin client layer over gNMI.
   2. Functional tests
     - Run representative commands (`show reboot-cause`, `show interface status`) and compare against expected output.
     - Validate certificate-based client authentication and authorization behavior.
+    - Validate counter-baseline isolation using two authenticated users who execute `sonic-clear counters` at different times.
   3. CLI test
     - Existing CLI tests will be utilized to validate the functionality and correctness of the output.
     - With the formatter in place, the gNMI API JSON payload combined with the formatter output must satisfy these existing test cases.
+    - Validate the reboot-history formatter using the server fixture format, including both the default redacted response and the `redact=false` response.
   4. Nightly test
     - A nightly end-to-end test suite will validate the complete execution path, including CLI-to-gNMI path translation by utility, gNMI API execution, and output formatting utility. The tests ensure that JSON responses generated by the gNMI APIs are correctly transformed into the expected human-readable CLI format, providing continuous validation of functional correctness and regression coverage.
 
@@ -427,6 +458,26 @@ We can roll out in two ways:
 - For existing commands only, a temporary fallback flag allows switching between the gNMI path and the existing Python/CLI implementation.
 - **Fallback Option:** For existing commands, a fallback flag allows switching from the gNMI path back to the Python/existing CLI path.
 - **Flag Behavior:** Set to `false` by default to execute the gNMI API path. This flag support will be removed later.
+
+### Essential Diagnostic Fallback
+
+The following commands are initially classified as essential local diagnostics:
+
+- `show version`
+- `show reboot-cause`
+- `show system-health`
+- `show services`
+- `show processes summary`
+- `show processes cpu`
+- `show processes memory`
+- `show interfaces status`
+- `show ip interfaces`
+- `show platform summary`
+- `show logging`
+
+These commands must remain available when the Telemetry container or gNMI server is unavailable or not installed.
+
+This is an initial list and may be extended through design review when additional commands are required for device health assessment, service recovery, basic connectivity diagnosis, or collection of failure evidence. Essential commands retain a local fallback until console testing confirms their availability during a gNMI outage.
 
 # Future plan
 1. We will have versioning in gNMI Response which is default concept for gNMI to track response changes.
