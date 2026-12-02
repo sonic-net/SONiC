@@ -1,7 +1,7 @@
 # OpenConfig support for interface router advertisement
 
 # High Level Design Document
-#### Rev 0.1
+#### Rev 0.2
 
 # Table of Contents
   * [List of Tables](#list-of-tables)
@@ -54,6 +54,7 @@
 | Rev |     Date    |       Author          | Change Description                |
 |:---:|:-----------:|:---------------------:|-----------------------------------|
 | 0.1 | 01/05/2026  | Anukul Verma          | Initial version                   |
+| 0.2 | 12/02/2026  | Anukul Verma          | Add support for Ethernet, PortChannel and VLAN sub-interfaces, the remaining router-advertisement and prefix leaves, and OpenConfig extension leaves |
 
 # About this Manual
 This document provides general information about the OpenConfig configuration of IPv6 Router Advertisement (RA) parameters on Ethernet, PortChannel, VLAN and sub-interfaces in SONiC, corresponding to the openconfig-if-ip.yang module. It describes how the OpenConfig router-advertisement model is translated to SONiC CONFIG_DB entries and FRR IPv6 Neighbor Discovery configuration over REST and gNMI.
@@ -418,9 +419,9 @@ curl -X POST -k "https://<device>/restconf/data/openconfig-interfaces:interfaces
     "lifetime": 900,
     "reachable-time": 30000,
     "router-preference": "HIGH",
-    "hop-limit": 64,
-    "retransmit-time": 1000,
-    "mtu": 1500
+    "openconfig-if-ip-extension:hop-limit": 64,
+    "openconfig-if-ip-extension:retransmit-time": 1000,
+    "openconfig-if-ip-extension:mtu": 1500
   }'
 ```
 
@@ -451,6 +452,22 @@ curl -X PATCH -k "https://<device>/restconf/data/openconfig-interfaces:interface
   -H "Content-Type: application/yang-data+json" \
   -d '{"managed": false}'
 ```
+
+**Example: PATCH an advertised prefix on a PortChannel**
+```bash
+curl -X PATCH -k "https://<device>/restconf/data/openconfig-interfaces:interfaces/interface=PortChannel31/subinterfaces/subinterface=0/ipv6/router-advertisement/prefixes/prefix=2001:db8:31::%2F64/config" \
+  -H "accept: */*" \
+  -H "Content-Type: application/yang-data+json" \
+  -d '{
+    "openconfig-if-ip:config": {
+      "prefix": "2001:db8:31::/64",
+      "enable-onlink": false,
+      "openconfig-if-ip-extension:router-address": true
+    }
+  }'
+```
+
+This writes `PORTCHANNEL_INTERFACE_ND_PREFIX|PortChannel31|2001:db8:31::/64` with `nd_prefix_off_link=true` and `nd_prefix_router_address=true`, and FRR applies `ipv6 nd prefix 2001:db8:31::/64 router-address off-link`.
 
 #### 3.3.2.5 DELETE
 Supported at all levels.
