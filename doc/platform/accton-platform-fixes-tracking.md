@@ -2,20 +2,20 @@
 
 ## Overview
 
-This document tracks sonic-buildimage #30780 and the shared Linux watchdog helper in sonic-platform-common #808. SDK stable-cache exhaustion diagnosed on AS7326 exposed further platform health and monitoring gaps. The implementation includes model-specific fixes for AS5835, AS7326, AS7726 and AS7816; hardware validation covers AS7326/AS7726 and AS7816 environmental monitoring. AS5835 environmental monitoring and startup follow-ups were validated live.
+This document tracks the Accton platform changes in sonic-buildimage #31277 and their shared PDDF dependency in #31276. SDK stable-cache exhaustion diagnosed on AS7326 exposed further platform health and monitoring gaps. The implementation includes model-specific fixes for AS5835, AS7326, AS7726 and AS7816; hardware validation covers AS7326/AS7726 and AS7816 environmental monitoring. AS5835 environmental monitoring and startup follow-ups were validated live.
 
 ## Related pull requests
 
 | Repository | Pull request | State |
 | --- | --- | --- |
-| sonic-platform-common | [#808 — Add a Linux watchdog adapter without query side effects](https://github.com/sonic-net/sonic-platform-common/pull/808) | ![PR state](https://img.shields.io/github/pulls/detail/state/sonic-net/sonic-platform-common/808) |
-| sonic-buildimage | [#30780 — Restore SDK initialization and platform health on Edgecore switches](https://github.com/sonic-net/sonic-buildimage/pull/30780) | ![PR state](https://img.shields.io/github/pulls/detail/state/sonic-net/sonic-buildimage/30780) |
+| sonic-buildimage | [#31276 — Fix watchdog discovery and share sensor support](https://github.com/sonic-net/sonic-buildimage/pull/31276) | [![PR state](https://img.shields.io/github/pulls/detail/state/sonic-net/sonic-buildimage/31276)](https://github.com/sonic-net/sonic-buildimage/pull/31276) |
+| sonic-buildimage | [#31277 — Restore SDK initialization and platform health on Edgecore switches](https://github.com/sonic-net/sonic-buildimage/pull/31277) | [![PR state](https://img.shields.io/github/pulls/detail/state/sonic-net/sonic-buildimage/31277)](https://github.com/sonic-net/sonic-buildimage/pull/31277) |
 | sonic-buildimage (optional) | [#30784 — Retain SDK startup diagnostics and report scache exhaustion](https://github.com/sonic-net/sonic-buildimage/pull/30784) | [![PR state](https://img.shields.io/github/pulls/detail/state/sonic-net/sonic-buildimage/30784)](https://github.com/sonic-net/sonic-buildimage/pull/30784) |
 
 Related reports:
 
 - [sonic-buildimage #30779 — Accton/Edgecore platform failures](https://github.com/sonic-net/sonic-buildimage/issues/30779).
-- [sonic-platform-common #807 — Linux watchdog helper](https://github.com/sonic-net/sonic-platform-common/issues/807).
+- [sonic-platform-common #807 — Original watchdog report](https://github.com/sonic-net/sonic-platform-common/issues/807).
 
 ## Optional related SDK diagnostics
 
@@ -27,7 +27,7 @@ easier to diagnose.
 
 This is a generic Broadcom logging improvement, not a dependency of the Accton
 platform fixes. It does not change the stable-cache allocation and can be
-reviewed and merged independently of #808 and #30780.
+reviewed and merged independently of #31276 and #31277.
 
 ## Scope
 
@@ -36,7 +36,7 @@ reviewed and merged independently of #808 and #30780.
 | SDK and Cancun | 128 MiB stable cache on AS5835/AS7326/AS7726; packaged Cancun `default` path on AS7326/AS7726. | AS5835, AS7326, AS7726 |
 | VXLAN/RIOT | Nine model-specific settings from the matching Edgecore profiles; preserve different resource allocations. | AS5835, AS7326, AS7726 |
 | Health/LEDs | Implement missing PDDF health LED methods and align color labels. | AS7326, AS7726, AS7816 |
-| Watchdog | Thin adapters around platform-common's shared Linux watchdog helper; query without arming hardware. | AS5835, AS7326, AS7726, AS7816 |
+| Watchdog | Thin adapters around the existing PDDF `PddfWatchdog` implementation, with read-only watchdog discovery and status queries. | AS5835, AS7326, AS7726, AS7816 |
 | Fan/thermal recovery | Preserve startup speeds and normal policies; use full-speed fallback for unavailable required readings and recover when available. Retry negative PDDF path lookups. Restore AS7326 integer PWM reporting. | Model-specific monitors; shared PDDF retry; AS7326 rounding |
 | Clock ordering | Existing IDT setup runs before PDDF claims muxes. | AS7326, AS7726 |
 | PSU health | Hardware voltage/temperature limits where verified, AS5835 model-aware voltage decoding, measured standard airflow labels and narrow unsupported target-speed exclusions; AS7326/AS7726/AS7816 capacity read from hardware. | AS5835, AS7326, AS7726, AS7816 |
@@ -47,9 +47,16 @@ reviewed and merged independently of #808 and #30780.
 
 ## Dependency and merge order
 
-The watchdog adapters depend on [sonic-platform-common PR #808](https://github.com/sonic-net/sonic-platform-common/pull/808), linked to [issue #807](https://github.com/sonic-net/sonic-platform-common/issues/807). The buildimage submodule pointer records published review commit `e6c4beb0c743cb46296a98456e21cd795092f049`. Merge #808 first, then select an upstream revision containing the helper before merging buildimage #30780. The helper is independent of the Accton changes.
+The Accton platform changes in [sonic-buildimage #31277](https://github.com/sonic-net/sonic-buildimage/pull/31277)
+depend on the shared PDDF changes in [sonic-buildimage #31276](https://github.com/sonic-net/sonic-buildimage/pull/31276).
+The shared PR updates the existing `PddfWatchdog` class and adds the sensor,
+fan conversion and sysfs recovery support used by the Accton adapters.
 
-The latest monitoring changes reuse existing platform-daemons functionality. They add no platform-daemons submodule changes. The experimental sairedis rollback used for hardware validation is not part of buildimage #30780.
+Merge #31276 first. Then restack #31277 on upstream `master`, rerun the PDDF
+and Accton tests, and merge it after platform review. While #31276 is open,
+review the board changes in the [Accton-only comparison](https://github.com/ITJamie/sonic-buildimage/compare/codex/pddf-common-fixes...codex/accton-platform-fixes).
+
+The latest monitoring changes reuse existing platform-daemons functionality. They add no platform-daemons submodule changes. The experimental sairedis rollback used for hardware validation is outside the scope of #31277.
 
 ## Latest implementation follow-ups
 
@@ -66,19 +73,18 @@ The latest monitoring changes reuse existing platform-daemons functionality. The
 
 ### Software validation
 
-- **157 tests passed** across the Accton platform and PDDF suites (109 Accton, 48 PDDF).
-- **Five watchdog-helper tests passed** separately.
+- **76 tests passed** on the shared PDDF branch (#31276).
+- **171 tests passed** across the PDDF and Accton suites on the revised stack (#31277).
 - `git diff --check` passes.
+
+The hardware observations below apply to the earlier implementation. The
+revised PDDF watchdog and Accton stack have been verified with local tests.
 
 ```bash
 PYTHONPATH=src/sonic-platform-common:src/sonic-py-common:platform/pddf/platform-api-pddf-base \
   python3 -m pytest -q -p no:cacheprovider -o addopts='' \
   platform/broadcom/sonic-platform-modules-accton/tests \
   platform/pddf/platform-api-pddf-base/tests
-
-PYTHONPATH=src/sonic-platform-common:src/sonic-py-common \
-  python3 -m pytest --import-mode=importlib -q -p no:cacheprovider -o addopts='' \
-  src/sonic-platform-common/tests/linux_watchdog_test.py
 ```
 
 Regressions cover PSU sensor units, unavailable readings and recovery; hardware voltage/temperature definitions; every AS7326 PWM step and 38/75/100% round trips; recovery from delayed hwmon registration without restarting the controller; CPU discovery and kernel thresholds; read-only BIOS inventory; existing LED/watchdog/thermal behavior; and compiled AS5835 voltage conversion callbacks. Simulated failures do not require fault injection on hardware.
