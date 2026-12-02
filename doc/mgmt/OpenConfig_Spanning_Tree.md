@@ -1,7 +1,7 @@
 # OpenConfig Model Support for SONiC RSTP
 
 # High Level Design Document
-#### Rev 0.1
+#### Rev 0.2
 
 # Table of Contents
  * [List of Tables](#list-of-tables)
@@ -41,6 +41,7 @@ OpenConfig to SONiC mapping tables: [Section 4](#4-openconfig-to-sonic-mapping-t
 | Rev | Date | Author | Change Description |
 |:---:|:-----------:|:---------------------------:|-----------------------------------|
 | 0.1 | 11/16/2026 | Malavika Unnikrishnan | Initial UMF mapping for OpenConfig RSTP |
+| 0.2 | 12/01/2026 | Malavika Unnikrishnan | RSTP-mode-only disable; REPLACE preserves sibling fields on shared Redis rows; packed IEEE Bridge ID and native `link_type auto` notes |
 
 # About this Manual
 This document is the UMF (transformer) design for OpenConfig spanning-tree **RSTP**. It maps `/openconfig-spanning-tree:stp` onto existing CONFIG_DB `STP` / `STP_PORT` and APPL_DB `STP_RSTP_*` tables.
@@ -151,19 +152,21 @@ OpenConfig YANG → `openconfig-spanning-tree-annotation.json` → `xfmr_stp.go`
 ### 3.1.1 UMF Translation
 | Artifact | Role |
 |----------|------|
-| `openconfig-spanning-tree-annotation.json` | subtree on `/openconfig-spanning-tree:stp`; not-supported on MSTP / rapid-pvst / unused leaves |
-| `xfmr_stp.go` | YangToDb / DbToYang / Subscribe |
+| `openconfig-spanning-tree-annotation.json` | subtree on `/openconfig-spanning-tree:stp`; table/key/path transformers on the RSTP and common interface lists for `*` whole-key subscribe; not-supported on MSTP / rapid-pvst / unused leaves |
+| `xfmr_stp.go` | YangToDb / DbToYang / Subscribe plus STP_PORT table/key/path transformers |
 
 ### 3.1.2 Mapping Rules and Exceptions
 | Rule | Detail |
 |------|--------|
 | Enable | `enabled-protocol` containing `RSTP` writes `STP|GLOBAL mode=rstp` plus default timers if absent. |
-| Disable | Empty `enabled-protocol`, DELETE `/openconfig-spanning-tree:stp`, DELETE `/openconfig-spanning-tree:stp/rstp`, or DELETE `enabled-protocol` deletes `STP|GLOBAL` and `STP_PORT` rows. UMF does not write `FEATURE|*`. |
+| Disable | Empty `enabled-protocol`, DELETE `/openconfig-spanning-tree:stp`, DELETE `/openconfig-spanning-tree:stp/rstp`, or DELETE `enabled-protocol` deletes `STP|GLOBAL` and `STP_PORT` rows. DELETE `/openconfig-spanning-tree:stp/rstp` is RSTP-mode only: it is a no-op when `mode` is `mst` or `pvst`. DELETE `/openconfig-spanning-tree:stp/global` or `/openconfig-spanning-tree:stp/global/config` (without the `enabled-protocol` leaf) does not disable. UMF does not write `FEATURE|*`. |
 | RSTP-only | Any other `enabled-protocol` identity is rejected. GET is silent (empty tree) when `mode` is not `rstp`. |
 | Timer DELETE | DELETE of a timer leaf restores the UMF default (`hello-time=2`, `max-age=20`, `forwarding-delay=15`, `bridge-priority=32768`), it does not disable RSTP. DELETE `/openconfig-spanning-tree:stp/rstp/config` resets those timers only. |
+| REPLACE siblings | REPLACE of `/openconfig-spanning-tree:stp/rstp` preserves `mode=rstp` on the shared `STP|GLOBAL` row. REPLACE of `/openconfig-spanning-tree:stp/rstp/interfaces` preserves common-view `STP_PORT` fields (`edge_port`, `link_type`, `root_guard`, `bpdu_guard`). REPLACE of `/openconfig-spanning-tree:stp/interfaces` preserves RSTP-view `path_cost` / `priority`. |
 | Port split | Cost and port-priority are under `/openconfig-spanning-tree:stp/rstp/interfaces`. Edge, link-type, guard, and bpdu-guard are under `/openconfig-spanning-tree:stp/interfaces`. Both write `STP_PORT|<if>`. |
-| Enums | `edge-port` `EDGE_ENABLE`/`EDGE_DISABLE` → `edge_port` true/false. `EDGE_AUTO` is rejected. `link-type` `P2P`/`SHARED` → `point-to-point`/`shared`. `guard` `ROOT`/`NONE` → `root_guard` true/false. `LOOP` is rejected. |
-| First port PATCH | Creating an `STP_PORT` row may set `enabled=true` so the native table has a complete key. |
+| Enums | `edge-port` `EDGE_ENABLE`/`EDGE_DISABLE` → `edge_port` true/false. `EDGE_AUTO` is rejected. `link-type` `P2P`/`SHARED` → `point-to-point`/`shared`. Native `link_type` `auto` has no OpenConfig enum and is omitted on GET. `guard` `ROOT`/`NONE` → `root_guard` true/false. `LOOP` is rejected. |
+| First port PATCH | Creating an `STP_PORT` row may set `enabled=true` so the native table has a complete key. Native `enabled` is mandatory. |
+| Unknown if GET | GET of a concrete interface that is absent from CONFIG_DB `STP_PORT` and APPL_DB `STP_RSTP_PORT_TABLE` returns NotFound when RSTP is enabled. |
 
 ## 3.2 DB Changes
 No new tables.
@@ -209,7 +212,7 @@ No new tables.
 |----------------------|-----------|---------|-------------|-------|
 | `/openconfig-spanning-tree:stp/interfaces/interface[name=<if>]/config/edge-port` | | CONFIG_DB | `STP_PORT.edge_port` | `EDGE_ENABLE`/`EDGE_DISABLE` only |
 | `/openconfig-spanning-tree:stp/interfaces/interface[name=<if>]/state/edge-port` | | CONFIG_DB | `STP_PORT.edge_port` | |
-| `/openconfig-spanning-tree:stp/interfaces/interface[name=<if>]/config/link-type` | | CONFIG_DB | `STP_PORT.link_type` | `P2P` → `point-to-point`; `SHARED` → `shared` |
+| `/openconfig-spanning-tree:stp/interfaces/interface[name=<if>]/config/link-type` | | CONFIG_DB | `STP_PORT.link_type` | `P2P` → `point-to-point`; `SHARED` → `shared`. Native `auto` is unmapped |
 | `/openconfig-spanning-tree:stp/interfaces/interface[name=<if>]/state/link-type` | | CONFIG_DB | `STP_PORT.link_type` | |
 | `/openconfig-spanning-tree:stp/interfaces/interface[name=<if>]/config/guard` | | CONFIG_DB | `STP_PORT.root_guard` | `ROOT`/`NONE` only |
 | `/openconfig-spanning-tree:stp/interfaces/interface[name=<if>]/state/guard` | | CONFIG_DB | `STP_PORT.root_guard` | |
@@ -220,24 +223,28 @@ No new tables.
 
 Read from APPL_DB when the native daemon has populated the row. Missing APPL_DB is not treated as a config failure.
 
-| OpenConfig YANG Node | DB Name | Table:Field |
-|----------------------|---------|-------------|
-| `/openconfig-spanning-tree:stp/rstp/state/bridge-address` | APPL_DB | `STP_RSTP_INST_TABLE.bridge_address` |
-| `/openconfig-spanning-tree:stp/rstp/state/designated-root-priority` | APPL_DB | `STP_RSTP_INST_TABLE.root_address` |
-| `/openconfig-spanning-tree:stp/rstp/state/designated-root-address` | APPL_DB | `STP_RSTP_INST_TABLE.root_address` |
-| `/openconfig-spanning-tree:stp/rstp/state/root-cost` | APPL_DB | `STP_RSTP_INST_TABLE.root_path_cost` |
-| `/openconfig-spanning-tree:stp/rstp/state/hold-time` | APPL_DB | `STP_RSTP_INST_TABLE.hold_time` |
-| `/openconfig-spanning-tree:stp/rstp/state/root-port` | APPL_DB | `STP_RSTP_INST_TABLE.root_port` → port number from `STP_RSTP_PORT_TABLE` |
-| `/openconfig-spanning-tree:stp/rstp/interfaces/interface[name=<if>]/state/role` | APPL_DB | `STP_RSTP_PORT_TABLE.role` |
-| `/openconfig-spanning-tree:stp/rstp/interfaces/interface[name=<if>]/state/port-state` | APPL_DB | `STP_RSTP_PORT_TABLE.port_state` |
-| `/openconfig-spanning-tree:stp/rstp/interfaces/interface[name=<if>]/state/port-num` | APPL_DB | `STP_RSTP_PORT_TABLE.port_number` |
-| `/openconfig-spanning-tree:stp/rstp/interfaces/interface[name=<if>]/state/designated-root-address` | APPL_DB | `STP_RSTP_PORT_TABLE.desig_root` |
-| `/openconfig-spanning-tree:stp/rstp/interfaces/interface[name=<if>]/state/designated-bridge-address` | APPL_DB | `STP_RSTP_PORT_TABLE.desig_bridge` |
-| `/openconfig-spanning-tree:stp/rstp/interfaces/interface[name=<if>]/state/designated-cost` | APPL_DB | `STP_RSTP_PORT_TABLE.desig_cost` |
-| `/openconfig-spanning-tree:stp/rstp/interfaces/interface[name=<if>]/state/designated-port-num` | APPL_DB | `STP_RSTP_PORT_TABLE.desig_port` |
-| `/openconfig-spanning-tree:stp/rstp/interfaces/interface[name=<if>]/state/forward-transisitions` | APPL_DB | `STP_RSTP_PORT_TABLE.fwd_transitions` |
-| `/openconfig-spanning-tree:stp/rstp/interfaces/interface[name=<if>]/state/counters/bpdu-sent` | APPL_DB | `STP_RSTP_PORT_TABLE.bpdu_sent` |
-| `/openconfig-spanning-tree:stp/rstp/interfaces/interface[name=<if>]/state/counters/bpdu-received` | APPL_DB | `STP_RSTP_PORT_TABLE.bpdu_received` |
+`root_address`, `desig_root`, and `desig_bridge` are IEEE 802.1 8-byte Bridge IDs packed as hex (2-byte priority followed by 6-byte MAC). There is no separate Redis priority field. UMF unpacks both OpenConfig `designated-*-priority` and `designated-*-address` from that one value.
+
+| OpenConfig YANG Node | DB Name | Table:Field | Notes |
+|----------------------|---------|-------------|-------|
+| `/openconfig-spanning-tree:stp/rstp/state/bridge-address` | APPL_DB | `STP_RSTP_INST_TABLE.bridge_address` | |
+| `/openconfig-spanning-tree:stp/rstp/state/designated-root-priority` | APPL_DB | `STP_RSTP_INST_TABLE.root_address` | Packed IEEE Bridge ID |
+| `/openconfig-spanning-tree:stp/rstp/state/designated-root-address` | APPL_DB | `STP_RSTP_INST_TABLE.root_address` | Packed IEEE Bridge ID |
+| `/openconfig-spanning-tree:stp/rstp/state/root-cost` | APPL_DB | `STP_RSTP_INST_TABLE.root_path_cost` | |
+| `/openconfig-spanning-tree:stp/rstp/state/hold-time` | APPL_DB | `STP_RSTP_INST_TABLE.hold_time` | |
+| `/openconfig-spanning-tree:stp/rstp/state/root-port` | APPL_DB | `STP_RSTP_INST_TABLE.root_port` → port number from `STP_RSTP_PORT_TABLE` | |
+| `/openconfig-spanning-tree:stp/rstp/interfaces/interface[name=<if>]/state/role` | APPL_DB | `STP_RSTP_PORT_TABLE.role` | |
+| `/openconfig-spanning-tree:stp/rstp/interfaces/interface[name=<if>]/state/port-state` | APPL_DB | `STP_RSTP_PORT_TABLE.port_state` | |
+| `/openconfig-spanning-tree:stp/rstp/interfaces/interface[name=<if>]/state/port-num` | APPL_DB | `STP_RSTP_PORT_TABLE.port_number` | |
+| `/openconfig-spanning-tree:stp/rstp/interfaces/interface[name=<if>]/state/designated-root-address` | APPL_DB | `STP_RSTP_PORT_TABLE.desig_root` | Packed IEEE Bridge ID |
+| `/openconfig-spanning-tree:stp/rstp/interfaces/interface[name=<if>]/state/designated-root-priority` | APPL_DB | `STP_RSTP_PORT_TABLE.desig_root` | Packed IEEE Bridge ID |
+| `/openconfig-spanning-tree:stp/rstp/interfaces/interface[name=<if>]/state/designated-bridge-address` | APPL_DB | `STP_RSTP_PORT_TABLE.desig_bridge` | Packed IEEE Bridge ID |
+| `/openconfig-spanning-tree:stp/rstp/interfaces/interface[name=<if>]/state/designated-bridge-priority` | APPL_DB | `STP_RSTP_PORT_TABLE.desig_bridge` | Packed IEEE Bridge ID |
+| `/openconfig-spanning-tree:stp/rstp/interfaces/interface[name=<if>]/state/designated-cost` | APPL_DB | `STP_RSTP_PORT_TABLE.desig_cost` | |
+| `/openconfig-spanning-tree:stp/rstp/interfaces/interface[name=<if>]/state/designated-port-num` | APPL_DB | `STP_RSTP_PORT_TABLE.desig_port` | |
+| `/openconfig-spanning-tree:stp/rstp/interfaces/interface[name=<if>]/state/forward-transisitions` | APPL_DB | `STP_RSTP_PORT_TABLE.fwd_transitions` | OC leaf spelling is `forward-transisitions` |
+| `/openconfig-spanning-tree:stp/rstp/interfaces/interface[name=<if>]/state/counters/bpdu-sent` | APPL_DB | `STP_RSTP_PORT_TABLE.bpdu_sent` | |
+| `/openconfig-spanning-tree:stp/rstp/interfaces/interface[name=<if>]/state/counters/bpdu-received` | APPL_DB | `STP_RSTP_PORT_TABLE.bpdu_received` | |
 
 ## 4.5 Unsupported
 
@@ -305,6 +312,7 @@ Get, Set, Delete, and Subscribe on the supported paths in [Section 4](#4-opencon
 | `guard LOOP` | InvalidArgs |
 | `/openconfig-spanning-tree:stp/mstp` or `/openconfig-spanning-tree:stp/rapid-pvst` | not-supported |
 | Unknown interface GET | NotFound |
+| GET while `STP\|GLOBAL.mode` is not `rstp` | Empty tree (not an error) |
 
 # 7 Unit Test Cases
 ## 7.1 Functional
@@ -314,6 +322,9 @@ Get, Set, Delete, and Subscribe on the supported paths in [Section 4](#4-opencon
 4. PATCH `/openconfig-spanning-tree:stp/interfaces/interface[name=<if>]/config/edge-port`, `/openconfig-spanning-tree:stp/interfaces/interface[name=<if>]/config/link-type`, `/openconfig-spanning-tree:stp/interfaces/interface[name=<if>]/config/guard` = `ROOT`, `/openconfig-spanning-tree:stp/interfaces/interface[name=<if>]/config/bpdu-guard` write `STP_PORT`.
 5. GET of `/openconfig-spanning-tree:stp/rstp/config/bridge-priority` and `/openconfig-spanning-tree:stp/rstp/config/hello-time` matches CONFIG_DB.
 6. DELETE of a timer leaf restores the default without deleting `STP|GLOBAL`.
+7. REPLACE of `/openconfig-spanning-tree:stp/rstp/config` keeps `mode=rstp`.
+8. REPLACE of RSTP interface cost keeps existing `edge_port` / `root_guard`.
+9. PATCH `port-priority` 0 is accepted (native range 0..240).
 
 ## 7.2 Negative
 1. Non-RSTP `enabled-protocol` is rejected.
@@ -321,3 +332,4 @@ Get, Set, Delete, and Subscribe on the supported paths in [Section 4](#4-opencon
 3. `guard LOOP` is rejected.
 4. SET of `/openconfig-spanning-tree:stp/mstp` or `/openconfig-spanning-tree:stp/rapid-pvst` is not-supported.
 5. GET of an unknown ifname returns NotFound.
+6. DELETE `/openconfig-spanning-tree:stp/rstp` does not delete `STP|GLOBAL` when `mode` is `mst` or `pvst`.
