@@ -49,7 +49,7 @@
 | 0.1 | 12/13/2025 | Pinky Agrawal | Initial version    |
 | 0.2 | 02/05/2026 | Pinky Agrawal | Addressed review comments: Added configuration validation using SAI_SWITCH_ATTR_PFC_TC_DLD_INTERVAL_RANGE, clarified counter polling mechanism, updated show pfcwd status for software mode, added telemetry test cases |
 | 0.3 | 06/09/2026 | Pinky Agrawal | HW-vs-SW recovery path is now determined solely by the SAI capability query; removed the SKU-based determination and the operator override for path selection (addresses review feedback from @eddyk-nvidia, @kperumalbfn, @yunang-c) |
-| 0.4 | 12/03/2026 | Balaji Murali | Added section 5.4: timers already outside the hardware range when orchagent starts, per-timer ranges, value written for an out-of-range timer, platform independence; section 9: `sonic-pfcwd.yang` `POLL_INTERVAL` constraint; section 10: startup clear of the watchdog's STATE_DB entry. Aligned sections 2, 4, 5.1-5.3, 6, 7, 11 and 12 with the orchagent and CLI design: three-way watchdog selection, detection and restoration ranges, STATE_DB and COUNTERS_DB schema, `show pfcwd config --json` instead of `show pfcwd status`, notification path and storm counters |
+| 0.4 | 12/03/2026 | Balaji Murali | Added section 5.4: timers already outside the hardware range when orchagent starts, per-timer ranges, value written for an out-of-range timer, platform independence; section 9: `sonic-pfcwd.yang` `POLL_INTERVAL` constraint; section 10: startup clear of the watchdog's STATE_DB entry; section 7.1: per-queue storm state and storm history; PFC stat history in both modes. Aligned sections 2, 4, 5.1-5.3, 6, 7, 11 and 12 with the orchagent and CLI design: three-way watchdog selection, detection and restoration ranges, STATE_DB and COUNTERS_DB schema, `show pfcwd config --json` instead of `show pfcwd status`, notification path and storm counters |
 
 ## Scope
 
@@ -234,7 +234,9 @@ Orch (base class)
 
 `PfcWdBaseOrch` is the new base class that will have the common logic of parsing the CLI and creating the tasks. This implementation exists in `PfcWdOrch` today and will be moved to this new class. `PfcWdOrch` will be removed and renamed to `PfcWdBaseOrch` without the template parameters.
 
-`PfcWdHwOrch` is the new class that will handle hardware recovery mechanisms. There will be no handlers defined in hardware-based recovery unlike software recovery which defines drop and forward handlers. `PfcWdHwOrch` registers no queues for flex counter polling and runs no Lua plugins. When a queue enters a storm, it reads `SAI_QUEUE_STAT_PACKETS` and `SAI_QUEUE_STAT_DROPPED_PACKETS` from SAI as a baseline. It reads them again every second while the queue is in storm, and once more when the queue recovers. It writes the storm counters to the queue's COUNTERS_DB entry, in the software watchdog's TX fields; the RX fields stay 0, since the hardware watchdog does not count RX (section 7.1).
+`PfcWdHwOrch` is the new class that will handle hardware recovery mechanisms. There will be no handlers defined in hardware-based recovery unlike software recovery which defines drop and forward handlers. For storm detection and storm counters, `PfcWdHwOrch` registers nothing for flex counter polling and runs no Lua plugins. When a queue enters a storm, it reads `SAI_QUEUE_STAT_PACKETS` and `SAI_QUEUE_STAT_DROPPED_PACKETS` from SAI as a baseline. It reads them again every second while the queue is in storm, and once more when the queue recovers. It writes the storm counters to the queue's COUNTERS_DB entry, in the software watchdog's TX fields; the RX fields stay 0, since the hardware watchdog does not count RX (section 7.1).
+
+PFC stat history (`pfc_stat_history`) works in both modes. The software watchdog records it in its detection plugin. On a port with history enabled, `PfcWdHwOrch` registers the port's PFC RX and ON2OFF counters for the lossless priorities, and the lossless queues' pause status, in the `PFC_WD` flex counter group. That group's only plugin in hardware mode, `pfc_stat_history.lua`, writes the same history fields as the software watchdog (section 7.1). Nothing is registered for a port without history.
 
 #### PfcWdHwOrch vs PfcWdSwOrch Selection
 
@@ -509,11 +511,12 @@ The hardware-based PFC watchdog uses the same configuration interface as the exi
 - Configuration is done through CONFIG_DB PFC_WD table
 - Runtime selection between hardware and software is automatic based on platform capabilities
 - No additional configuration parameters are required for hardware mode
-- In hardware mode, `PFC_WD|GLOBAL` (`POLL_INTERVAL`, `BIG_RED_SWITCH`) is not applied, `pfc_stat_history` is accepted but has no effect, and the `alert` action is not supported
+- In hardware mode, `PFC_WD|GLOBAL` (`POLL_INTERVAL`, `BIG_RED_SWITCH`) is not applied, and the `alert` action is not supported
+- `pfc_stat_history` works in both modes (section 4.2)
 
 ### 7.1 Database Schema
 
-The following tables track the PFC watchdog mode, capabilities and per-port status for both hardware and software-based methods. They are the data source for `show pfcwd config --json`, `show pfcwd stats` and telemetry.
+The following tables track the PFC watchdog mode, capabilities and per-port status for both hardware and software-based methods. They are the data source for `show pfcwd config --json`, `show pfcwd stats`, `show pfcwd stats --history`, `show pfc counters --history` and telemetry.
 
 **PFC_WD_STATE_TABLE (STATE_DB):**
 
@@ -567,7 +570,7 @@ SWITCH_CAPABILITY|switch
 
 **Queue counters (COUNTERS_DB, both modes):**
 
-Storm state and counters are kept in each watched queue's COUNTERS_DB entry. The hardware watchdog sets `PFC_WD_STATUS` to `operational` when it starts on the port, and removes it when it stops. Both modes write the status, the detect and restore counts and the TX counters. The RX counters are counted only by the software watchdog. The software watchdog also writes `PFC_WD_DETECTION_TIME`, `PFC_WD_RESTORATION_TIME`, `PFC_WD_ACTION` and `PFC_STAT_HISTORY` there for its Lua plugins.
+Storm state and counters are kept in each watched queue's COUNTERS_DB entry. The hardware watchdog sets `PFC_WD_STATUS` to `operational` when it starts on the port, and removes it when it stops. Both modes write the status, the detect and restore counts and the TX counters. The RX counters are counted only by the software watchdog. The software watchdog also writes `PFC_WD_DETECTION_TIME`, `PFC_WD_RESTORATION_TIME` and `PFC_WD_ACTION` there for its Lua plugins. Both modes write `PFC_STAT_HISTORY` on a queue whose port has history enabled.
 
 ```
 COUNTERS:<queue_oid>
@@ -582,6 +585,42 @@ COUNTERS:<queue_oid>
     "PFC_WD_QUEUE_STATS_TX_DROPPED_PACKETS_LAST": <number>
     "PFC_WD_QUEUE_STATS_RX_PACKETS_LAST": <number>
     "PFC_WD_QUEUE_STATS_RX_DROPPED_PACKETS_LAST": <number>
+```
+
+**PFC_WD_STATE and PFC_WD_STORM_HISTORY (STATE_DB, both modes):**
+
+Each watched queue's storm state, and a record of its last 10 storms, for `show pfcwd stats --history`. Both watchdogs write them when they report a storm detected or restored. Times are microseconds since the epoch. A cold start clears `PFC_WD_STATE` and marks any storm still open in `PFC_WD_STORM_HISTORY` as interrupted; a warm start keeps both, and a detection replayed for a storm still open continues that storm. A storm whose handling ends without a restore (Big Red Switch, or the watchdog stopped or restarted on the port) is marked interrupted. Deleting a port's `PFC_WD` entry deletes its rows in both tables.
+
+```
+PFC_WD_STATE|<port_name>|<queue_index>
+    "status": "storm_detected" | "storm_restored"
+    "detection_count": <number>
+    "restoration_count": <number>
+    "last_detection_time": <microseconds>
+    "last_restoration_time": <microseconds>
+    "storm_duration_ms": <value_in_ms>
+
+PFC_WD_STORM_HISTORY|<port_name>|<queue_index>
+    "last_storm": <N>                       // number of the latest storm; the last 10 are kept
+    "storm_<N>_detected": <microseconds>
+    "storm_<N>_mechanism": "HARDWARE" | "SOFTWARE"
+    "storm_<N>_restored": <microseconds>     // or "storm_<N>_interrupted": <microseconds>
+    "storm_<N>_duration_ms": <value_in_ms>
+    "storm_<N>_tx_packets": <number>
+    "storm_<N>_tx_dropped": <number>
+    "storm_<N>_rx_packets": <number>         // 0 in hardware mode
+    "storm_<N>_rx_dropped": <number>         // 0 in hardware mode
+```
+
+**PFC stat history (COUNTERS_DB, both modes):**
+
+On a port with `pfc_stat_history` enabled, the history is kept in the port's COUNTERS_DB entry for each lossless priority. The total is estimated only when the SAI does not provide `SAI_PORT_STAT_PFC_<prio>_RX_PAUSE_DURATION_US`.
+
+```
+COUNTERS:<port_oid>
+    "EST_PORT_STAT_PFC_<prio>_RX_PAUSE_DURATION_US": <microseconds>
+    "EST_PORT_STAT_PFC_<prio>_RECENT_PAUSE_TIME_US": <microseconds>
+    "EST_PORT_STAT_PFC_<prio>_RECENT_PAUSE_TIMESTAMP": <timestamp>
 ```
 
 **Example Entries:**
@@ -633,7 +672,7 @@ swss.sh deletes the watchdog's STATE_DB entry (mode and ranges) on every start, 
 - Platform-specific upper limits on timer values may apply
 - All ports share one hardware action (`SAI_SWITCH_ATTR_PFC_DLR_PACKET_ACTION`). It can change only when no port is configured, or on the only configured port
 - The `alert` action is not supported in hardware mode, since hardware detection and recovery are one SAI attribute
-- `PFC_WD|GLOBAL` (`POLL_INTERVAL`, `BIG_RED_SWITCH`) and `pfc_stat_history` have no effect in hardware mode
+- `PFC_WD|GLOBAL` (`POLL_INTERVAL`, `BIG_RED_SWITCH`) has no effect in hardware mode
 - The CLI refuses `config pfcwd interval` and `config pfcwd big_red_switch` in hardware mode, and refuses `config pfcwd stop` on ports with a queue in storm. A change or delete that reaches orchagent for a port with a queue in storm is deferred until the storm ends
 - If the SAI does not support `SAI_SWITCH_ATTR_QUEUE_PFC_DEADLOCK_NOTIFY`, the hardware still detects and recovers, but orchagent receives no events: COUNTERS_DB shows no storm status or counts, and no queue stats are read
 - Recovery is hardware-managed; the hardware watchdog does not use `SAI_QUEUE_ATTR_PFC_DLR_INIT`
@@ -671,10 +710,12 @@ All existing PFC watchdog testing remains unchanged as documented in the [PFC Wa
 - Test SAI attribute programming for hardware watchdog configuration
 - Validate that the timer values read back from hardware are stored in `PFC_WD_HW_STATE`
 - Verify the selection between hardware, hybrid and software watchdogs for each combination of `PFC_DLDR_CAPABLE` and `PFC_DLR_INIT_CAPABLE`
+- Verify that PFC stat history is recorded in hardware mode on a port with `pfc_stat_history` enabled, and that nothing is registered for a port without it
+- Verify that each storm is recorded in `PFC_WD_STATE` and `PFC_WD_STORM_HISTORY` in both modes, including an interrupted storm and a cold start with a storm open
 
 #### Telemetry Testing
 - **Test PFC watchdog telemetry reporting via gNMI/streaming telemetry**
-  - Subscribe to the queue `PFC_WD_*` fields in COUNTERS_DB and to STATE_DB `PFC_WD_HW_STATE` via gNMI
+  - Subscribe to the queue `PFC_WD_*` fields in COUNTERS_DB and to STATE_DB `PFC_WD_HW_STATE` and `PFC_WD_STATE` via gNMI
   - Trigger a PFC storm and verify detection event is reported via telemetry
   - Verify restoration event is reported via telemetry
   - Validate all fields are correctly mapped in telemetry data model
