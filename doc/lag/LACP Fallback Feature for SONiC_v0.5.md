@@ -197,11 +197,12 @@ leaf fallback {
 }
 leaf fallback_timeout {
     when "current()/../fallback = 'true' or current()/../fallback = 'True'";
-    description "LACP fallback timeout in seconds; applies only when fallback is enabled.";
+    description
+        "LACP fallback timeout in seconds. Valid only when fallback is enabled.
+         If this leaf is omitted, teamd uses 90 seconds.";
     type uint16 {
         range 1..300;
     }
-    default 90;
 }
 ```
 
