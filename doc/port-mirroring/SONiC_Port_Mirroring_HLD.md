@@ -476,9 +476,9 @@ See Section 3.1.1 for the architecture overview and Section 4 for the detailed w
 | | SAI mirror session | SamplePacket |
 |---|---|---|
 | Sample rate | `SAMPLE_RATE` = `sample_rate` | `SAMPLE_RATE` = `sample_rate` |
-| Truncation | `TRUNCATE_SIZE` = `truncate_size` | `TRUNCATE_ENABLE` and `TRUNCATE_SIZE` = `truncate_size`, if `SAMPLEPACKET_TRUNCATION_CAPABLE` is "true" |
+| Truncation | `TRUNCATE_SIZE` = `truncate_size` | None |
 
-SAI does not say which object samples when both carry a rate ([OCP SAI #1082](https://github.com/opencomputeproject/SAI/pull/1082)). SAI puts truncation for a mirror session on the session ([Samplepacket truncation proposal](https://github.com/opencomputeproject/SAI/blob/master/doc/Samplepacket/SAI-Proposal-Samplepacket_truncation.md)). The SamplePacket rate is mandatory, so both objects get the same rate. A SAI that applies both rates samples 1 in N² packets. The SAI must apply one of them. The SamplePacket also gets the session truncate size, so the two objects do not carry different values.
+SAI does not say which object samples when both carry a rate ([OCP SAI #1082](https://github.com/opencomputeproject/SAI/pull/1082)). SAI puts truncation for a mirror session on the session ([Samplepacket truncation proposal](https://github.com/opencomputeproject/SAI/blob/master/doc/Samplepacket/SAI-Proposal-Samplepacket_truncation.md)). The SamplePacket rate is mandatory, so both objects get the same rate. A SAI that applies both rates samples 1 in N² packets. The SAI must apply one of them. The SamplePacket gets no truncation.
 
 **PortChannel source.** When the LAG capability for the direction is "true", MirrorOrch sets the SamplePacket and the mirror session on the LAG object. Member changes then need no reprogramming. A binding on a port that is a member of a PortChannel is not programmed in this case; MirrorOrch logs an error that names the port, and the CLI rejects the command. Bind the PortChannel. When the capability is "false", MirrorOrch binds each member port, as for sampled ERSPAN.
 
@@ -1298,7 +1298,7 @@ Additional configuration tests cover new-table field/reference validation, CLI `
 
 | S.No | Test Case Synopsis |
 |------|-------------------|
-| 1 | Swss mock: the mirror session gets the sample rate and the truncate size; the SamplePacket gets the same sample rate and truncate size, and no truncation if `SAMPLEPACKET_TRUNCATION_CAPABLE` is "false" |
+| 1 | Swss mock: the mirror session gets the sample rate and the truncate size; the SamplePacket gets the same sample rate and no truncation |
 | 2 | Swss mock: a PortChannel binding uses the LAG object when capable and the member ports otherwise; a binding on a member port is not programmed where the LAG is sampled |
 | 3 | Swss mock: an HWSFLOW session is rejected without one of its three capabilities, without `sample_rate`, or with an ERSPAN-only field; without `truncate_size` it truncates at 128 bytes |
 | 4 | Swss mock: a binding takes its sample rate from the session; a binding with its own rate is not programmed |
