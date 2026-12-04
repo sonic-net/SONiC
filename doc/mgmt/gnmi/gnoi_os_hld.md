@@ -2,7 +2,7 @@
 
 # High Level Design Document
 
-#### Rev 0.1
+#### Rev 0.2
 
 ## Table of Contents
 - [Table of Contents](#table-of-contents)
@@ -18,12 +18,14 @@
 - [Restrictions/Limitations](#restrictionslimitations)
 - [Testing Requirements/Design](#testing-requirementsdesign)
 - [Open/Action items - if any](#openaction-items---if-any)
+- [References](#references)
 
 ### Revision
 
 | Rev  | Rev Date   | Author(s)          | Change Description |
 |------|------------|--------------------|--------------------|
 | v0.1 | 01/07/2025 | Neha Das (Google)   | Initial version |
+| v0.2 | 12/03/2026 | Wu Miao (Nokia)     | Install and Activate design: image staging, size limits, install checks and errors, default image and reboot on Activate; D-Bus endpoints as implemented |
 
 ## Scope
 
@@ -104,6 +106,8 @@ service OS {
 
 ![gnoi_install](https://github.com/user-attachments/assets/6f3c40b1-c0bc-4ea9-a991-8d0deea05a53)
 
+The flow below covers a system with a standby supervisor. On a single-supervisor system only the steps for the primary supervisor apply; `standby_supervisor` is not handled yet, see [Restrictions/Limitations](#restrictionslimitations).
+
 Step 1: OS Install on the primary and secondary controller cards.
 
 	Install and activate a new software version on primary supervisor.
@@ -158,26 +162,55 @@ Push a test configuration  using gNMI.Set() RPC with Set Replace operation.
 
 #### DBUS Endpoints
 
-There is an existing interface to sonic-installer https://github.com/sonic-net/sonic-host-services/blob/master/host_modules/image_service.py which can be used to consolidate all OS operations in one place. The front end implementation can call the host service via the module `image_service` to remove the file on the target. HostQuery calls the corresponding D-Bus endpoint on the host and returns any error and the response body.
-```
-// ActivateOS initiates the operations for activating the OS (via DBUS).
-func ActivateOS(reqStr string) (string, error) {
-	...
-	r := HostQuery("image_service.activate", reqStr)
-}
+There is an existing interface to sonic-installer https://github.com/sonic-net/sonic-host-services/blob/master/host_modules/image_service.py which can be used to consolidate all OS operations in one place. The front end calls the host service module `image_service` over D-Bus with the sonic-gnmi D-Bus client (`sonic_service_client`), which returns any error and the response body.
 
-// VerifyOS initiates the operations for verifying the OS (via DBUS).
-func VerifyOS(reqStr string) (string, error) {
-	...
-	r := HostQuery("image_service.verify", reqStr)
-}
+The RPCs use these host endpoints:
 
-// InstallOS initiates the operations for transferring the image (via DBUS).
-func InstallOS(reqStr string) (string, error) {
-	...
-	r := HostQuery("image_service.install", reqStr)
-}
-```
+| RPC | Host endpoint | Request | Timeout |
+|-----|---------------|---------|---------|
+| Install | `image_service.gnoi_install_os` | The `InstallRequest` (`TransferRequest` or `TransferEnd`) as protojson. The reply is an `InstallResponse` as protojson. | 900 s, because `TransferEnd` waits for `sonic-installer install` |
+| Activate | `image_service.set_default` | The version to activate | 60 s |
+| Verify | none: `sonic-installer list` is run on the host through `nsenter` (`pkg/gnoi/os` in sonic-gnmi) | | |
+
+#### OS.Install
+
+The front end in the gnmi container drives the stream; the image bytes never go over D-Bus.
+
+1. **TransferRequest.** The front end checks that a version is set, then calls `gnoi_install_os` with the request.
+   - The version names the staged file, so the back end rejects a version that is not a plain file name (it contains `/` or is `.` or `..`) with `PARSE_FAIL`.
+   - If the version is already installed (`sonic-installer list`), the back end answers `Validated` and the RPC ends: gNOI says the client then sends nothing more.
+   - Otherwise the back end remembers the version and answers `TransferReady`. If `package_size` is set and the image would leave less than 1 GiB free in the staging directory, the front end answers `InstallError` `TOO_LARGE` instead.
+2. **TransferContent.** The front end appends each chunk to `<img_dir>/<version>` and answers `TransferProgress` with the total bytes received so far in this RPC. A retried transfer counts from zero again.
+   - A chunk beyond `package_size`, or one that would leave less than 1 GiB free, is answered with `TOO_LARGE`.
+   - On any error, or if the stream ends before `TransferEnd`, the partial image is removed.
+3. **TransferEnd.** The front end calls `gnoi_install_os` with `TransferEnd`. The back end checks the staged image, installs it with `sonic-installer install -y`, removes the staged file and answers `Validated` with the version the image holds (`sonic-installer binary-version`). That can differ from the requested version, which a client can check.
+
+The gnmi container writes the image to `--img_dir /mnt/host/var/tmp`, the container side of the existing `/var/tmp:/mnt/host/var/tmp` mount, and the host's `image_service` reads it from `/var/tmp/<version>`. `/var/tmp` is on the partition that holds the installed images, which is why every transfer leaves 1 GiB free.
+
+The back end checks the image before installing it, and maps `sonic-installer` failures to an `InstallError` type. Each error carries the tool's message as its detail:
+
+| Condition | InstallError type |
+|-----------|-------------------|
+| The image version cannot be read (not a SONiC image) | `PARSE_FAIL` |
+| The image is the running version | `INSTALL_RUN_PACKAGE` |
+| The image's `installer/platforms_asic` list does not name this platform | `INCOMPATIBLE` |
+| `sonic-installer`: different platform ASIC type, or different type than the running image | `INCOMPATIBLE` |
+| `sonic-installer`: insufficient free disk space | `TOO_LARGE` |
+| `sonic-installer`: checksum or signature verification failed | `INTEGRITY_FAIL` |
+| Any other failure | `UNSPECIFIED` |
+
+All handled outcomes, errors included, are returned with return code 0 and an `InstallResponse` body, because the front end only decodes the body when the return code is 0.
+
+After it sends an `InstallError`, the front end ends the RPC with gRPC status `ABORTED`.
+
+Only one Install runs at a time. A second Install is answered with `INSTALL_IN_PROGRESS`.
+
+#### OS.Activate
+
+1. The front end calls `image_service.set_default`, which runs `sonic-installer set-default <version>`. The activated image is used for every later boot, as `System.SetPackage` does when `activate` is set. A version that is not installed is answered with `ActivateError` `NON_EXISTENT_VERSION`; other failures with `UNSPECIFIED`.
+2. If `no_reboot` is false, the front end then issues a COLD `System.Reboot` through the reboot back end, as gNOI requires. There is no reboot when the requested version is already running (gNOI answers with `ActivateOK` alone); if the running version cannot be read, the switch is rebooted. If the reboot request fails, the response is an `ActivateError` `UNSPECIFIED` saying that the image was activated but the reboot failed.
+
+With `no_reboot` set, as in the sequence flow above, the client reboots the switch with `System.Reboot`.
 
 ### SAI API
 
@@ -189,6 +222,10 @@ No change in SAI API.
 No effect on warm/fast boot
 
 ### Restrictions/Limitations
+
+- `standby_supervisor` is not handled. Install and Activate act on the supervisor that serves the RPC.
+- Install stages the whole image in `/var/tmp` before installing it, so the partition needs the image size plus 1 GiB free.
+- The `Validated` version after `TransferEnd` is the version the image holds. Install does not reject an image whose version differs from the requested one.
 
 ### Testing Requirements/Design
 
@@ -215,6 +252,16 @@ For gNOI logic implementation in UMF, we will use the existing unit test and com
     - TestOSActivateFailsWrongVersion
     - TestOSVerifySucceeds
     - TestOSVerifyFailsWrongVersion
+    - TestInstall_AlreadyInstalledVersion
+    - TestInstall_PackageSize: larger than the free space, eating into the reserve, fits, content beyond `package_size`
+    - TestProcessTransferContent_KeepsReserveFree
+    - TestInstall_RetryCountsFromZero
+    - OSActivateReboots, OSActivateRunningImage, OSActivateRebootFails
+- Host service unit tests (`tests/host_modules/image_service_test.py` in sonic-host-services)
+    - gnoi_install_os TransferRequest: ready, already installed, `sonic-installer list` failure, missing or unsafe version
+    - gnoi_install_os TransferEnd: success, install failure, rejected before install, missing staged image, no prior TransferRequest
+    - Image checks: running version, platform list, images with and without `installer/platforms_asic`
+    - set_default: success, image does not exist, other failure
 
 - End-to-End Tests
 These tests would invoke gNOI requests from the client to verify expected behaviour for gNOI services and are implemented on the Ondatra and Thinkit testing infrastructure.
@@ -224,3 +271,8 @@ These tests would invoke gNOI requests from the client to verify expected behavi
   	3) Verifying the image by calling gNOI OS Verify.
 
 ### Open/Action items - if any
+
+### References
+
+- Install: [sonic-gnmi#903](https://github.com/sonic-net/sonic-gnmi/pull/903), [sonic-host-services#508](https://github.com/sonic-net/sonic-host-services/pull/508), [sonic-buildimage#30869](https://github.com/sonic-net/sonic-buildimage/pull/30869)
+- Activate: [sonic-gnmi#904](https://github.com/sonic-net/sonic-gnmi/pull/904), [sonic-host-services#509](https://github.com/sonic-net/sonic-host-services/pull/509)
