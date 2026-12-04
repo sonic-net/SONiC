@@ -953,6 +953,52 @@ Name                 Cause                                             Time     
 
 ```
 
+##### 2.4.3 Reboot Cause and History of Switch-Host in the BMC
+
+The switch-host will sync the "REBOOT_CAUSE" table, in STATE_DB, to the BMC upon its boot and also upon
+expiry of a periodic timer. The latter is required as the BMC's redis is in memory only, so the table is empty
+after every BMC reboot, and the BMC can reboot independently of the switch-host.
+On the BMC this information will be stored in a table with name "SWITCH_HOST_REBOOT_CAUSE", in STATE_DB.
+A new command reboot-cause will be added under "show chassis modules" to display this information.
+The command will also provide an option '--history' to print the entire table, newest first.
+The command is available only on the BMC and accepts only the SWITCH-HOST module.
+
+```
+show chassis modules reboot-cause SWITCH-HOST
+User issued 'reboot' command [User: admin, Time: Wed Nov 25 09:12:40 AM UTC 2026]
+
+show chassis modules reboot-cause SWITCH-HOST --history
+Name                 Cause                                                       Time                             User   Comment
+-------------------  ----------------------------------------------------------  -------------------------------  -----  -------
+2026_11_25_09_13_31  reboot                                                      Wed Nov 25 09:12:40 AM UTC 2026  admin  N/A
+2026_11_24_10_08_02  Power Loss (All PSUs lost input power, src: switch_card_2)  N/A                              N/A    N/A
+
+```
+NOTE: The table is copied verbatim. The Name (gen_time) and Time values are the switch-host's clock and are not
+converted to the BMC's.
+
+###### 2.4.3.1 Proposed Implementation
+
+A new script 'push-reboot-cause-to-bmc' will be added to the sonic-host-services package. On a switch-host with a BMC,
+this script will connect to the BMC's redis over the internal link and make the BMC's STATE_DB table
+SWITCH_HOST_REBOOT_CAUSE|<gen_time> match the switch-host's own STATE_DB REBOOT_CAUSE table. Only rows that differ are
+written and rows the switch-host no longer has are removed. If the BMC or its database isn't up, the redis connect fails
+within 2 seconds and the script logs a warning and exits.
+
+The switch-host pushes rather than the BMC pulling, because the switch-host's redis listens only on loopback while the
+BMC's redis is bound to the internal link, which thermalctld already relies on (2.4.1).
+
+The script will be run by a new oneshot service, push-reboot-cause-to-bmc.service, ordered After=
+determine-reboot-cause.service and process-reboot-cause.service. A new timer, push-reboot-cause-to-bmc.timer, will start
+it one minute after boot and every 10 minutes thereafter. The existing aspeed_bmc_filter_services.py will be used to mask
+both units on a BMC.
+
+We will add the new option to show/chassis_modules.py in the sonic-utilities package to read the SWITCH_HOST_REBOOT_CAUSE
+table, format the contents and display. In case the table is empty, an appropriate message will be printed.
+We expect REBOOT_CAUSE to have 'gen_time' (YYYY_MM_DD_HH_MM_SS) as the key, which the command sorts on, and the fields
+that are printed are 'cause', 'time', 'user' and 'comment'. It is assumed that these attributes will still be retained
+even if the rest of the schema changes.
+
 #### 2.5 Firmware upgrade
 
 Firmware upgrade of components is done on Switch-Host or BMC (based on who owns the component, eg: Leak CPLD could be owned and upgraded from BMC).
