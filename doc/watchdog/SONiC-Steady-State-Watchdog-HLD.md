@@ -150,6 +150,10 @@ SONiC uses the Linux watchdog definitions:
 
 Timeout must be positive. Pretimeout must be nonnegative and strictly less than timeout.
 
+Validation must account for the watchdog daemon's keepalive interval. The effective interval until the first watchdog event is `timeout - pretimeout` when pretimeout is enabled, and `timeout` otherwise.
+
+This effective interval must be at least twice the keepalive interval, providing headroom beyond the next scheduled keepalive. Validation must include values supplied by defaults and account for platform timer granularity. Platforms may require a larger margin based on their scheduling and operating conditions.
+
 The action at the early event is platform defined. A platform may use this event to trigger a crash dump or other debug collection. Pretimeout provides the recovery interval available before final watchdog expiry.
 
 If recovery successfully reboots the system during this interval, final watchdog expiry may never occur. Otherwise, final expiry causes the platform-defined watchdog action, normally a hardware reset.
@@ -177,6 +181,12 @@ When the daemon manages the same device, the platform implementation should:
 - Treat an arm request as a successful no-op and return the currently programmed watchdog timeout.
 - Treat a disarm request as a successful no-op, leaving the watchdog and its daemon running.
 - Allow status queries without acquiring device ownership, interrupting keepalives, or modifying watchdog configuration.
+
+When the Linux watchdog daemon manages the device, the configured timeout and pretimeout should accommodate the longest expected interval without keepalives during reboot or shutdown, including an appropriate safety margin.
+
+If a longer interval is required, update the SONiC watchdog configuration before initiating the reboot or shutdown. Use the combined timeout/pretimeout command when both values need adjustment.
+
+A `watchdogutil arm` request remains a successful no-op in this case. Its requested timeout does not automatically change the daemon's configuration.
 
 Operators should use `config watchdog disable` to disable steady state watchdog protection. A successful `watchdogutil disarm` request should not override an active Linux watchdog daemon managing the same device.
 
@@ -262,6 +272,8 @@ Fields:
 
 The CLI validates the proposed configuration before writing this table and runs `watchdog-control.sh` immediately after the update. When enabled, the control script programs the device timeout and pretimeout, writes `watchdog-device` and `watchdog-timeout` into `/etc/watchdog.conf`, updates `/etc/default/watchdog` to run the watchdog daemon with that config file, and restarts `watchdog.service`.
 
+If applying a watchdog configuration change fails, the system will report the failure and attempt to restore the previous configuration and runtime state.
+
 
 ### Warmboot and Fastboot Design Impact
 
@@ -285,8 +297,10 @@ SONiC management test cases are already existing which verify watchdog functiona
 	- Test config watchdog enable starts watchdog.service.
 	- Test config watchdog disable stops and disables watchdog.service.
 	- Test config watchdog identity correctly selects the watchdog device by matching /sys/class/watchdog/watchdog*/identity.
+	- Test identity changes while watchdog protection is enabled, verifying the old and new device states and service ownership.
 	- Test timeout and pretimeout defaults, configuration updates, and expiry behavior follow the documented semantics on supported and unsupported devices.
-	- Test invalid or unsupported timeout and pretimeout settings are rejected without changing CONFIG_DB, device timer settings, or the running watchdog service.
+	- Test timeout/pretimeout validation against the keepalive safety margin, including configurations that use default values.
+	- Test invalid or unsupported timeout and pretimeout settings are rejected without changing CONFIG_DB, device timer settings, or the running watchdog service. For apply failures, verify that failure is reported and restoration of the previous state is attempted.
 	- Test watchdogutil arm/disarm/status works as expected when SONiC watchdog is enabled.
 
 
