@@ -1,6 +1,6 @@
 # gNSI HLD #
 
-_Rev v0.1_
+_Rev v0.2_
 
 ## Table of Contents
 - [gNSI HLD](#gnsi-hld)
@@ -16,6 +16,8 @@ _Rev v0.1_
         - [Certz.Rotate](#certzrotate)
         - [Profiles](#profiles)
         - [Certificate Signing Request](#certificate-signing-request)
+        - [Credential files](#credential-files)
+        - [Serving rotated credentials](#serving-rotated-credentials)
       - [Authz](#authz)
       - [Pathz](#pathz)
       - [Credentialz](#credentialz)
@@ -50,6 +52,7 @@ _Rev v0.1_
 | Rev  | Rev Date   | Author(s)          | Change Description |
 |------|------------|--------------------|--------------------|
 | v0.1 | 11/10/2023 | Ryan Lucus (Google) | Initial version |
+| v0.2 | 12/03/2026 | Wu Miao (Nokia)     | Certz: credential files, serving rotated credentials without restarting gNMI, gnmi container mount |
 
 ### Scope
 
@@ -144,6 +147,36 @@ The server can optionally support generating a Certificate Signing Request. This
 
 - Certz.CanGenerateCSR()
 - Certz.Rotate(GenerateCSRRequest)
+
+##### Credential files
+
+The gNMI server is started with the certificate, key and CA bundle configured for it (`--server_crt`, `--server_key`, `--ca_crt`). On SONiC devices they are configured in CONFIG_DB `GNMI|certs` and normally kept in `/etc/sonic/telemetry`. Certz works on files in the same directory:
+
+| File | Written by | Content |
+|------|------------|---------|
+| `server_cert.lnk`, `server_key.lnk` | gNMI server at start, Certz on Rotate | Symlinks to the certificate and key in use |
+| `ca_cert.lnk` | gNMI server at start, Certz on Rotate | Symlink to the CA bundle in use |
+| `<profile>_<version>_<ns>_cert.pem`, `<profile>_<version>_<ns>_key.pem` | Certz on Rotate | A rotated certificate and key |
+| `ca_<profile>_<version>_<ns>_bundle.pem` | Certz on Rotate | A rotated trust bundle |
+| `grpc-version.json` | Certz at start and on FinalizeRotation | The active and previous credentials of each profile: version, creation time and file paths. Read back when the server starts. |
+
+`<ns>` is the time the server received the upload, in nanoseconds. The `.lnk` paths default to the directory of the configured files (`--server_cert_lnk`, `--server_key_lnk`, `--ca_cert_lnk` override them). `grpc-version.json` also defaults to the directory of `--server_crt`; `--grpc_meta` overrides it.
+
+On Rotate, Certz writes the new files and repoints the symlinks while it holds the server's credential lock. If the stream ends without FinalizeRotation, or a request in it fails, the symlinks are pointed back at the previous files. FinalizeRotation records the new version in `grpc-version.json` and removes the previous files.
+
+The gnmi container mounts `/etc/sonic` read-only, and `/etc/sonic/telemetry` read-write on top of it, so that Certz can write these files. The rest of `/etc/sonic` stays read-only.
+
+##### Serving rotated credentials
+
+A rotated certificate or trust bundle is used from the next TLS connection, without restarting the gNMI server. This lets a client follow the Certz flow: open a new connection with the new credentials while the Rotate stream is open, and only then send FinalizeRotation.
+
+- The listener's `tls.Config` has a `GetConfigForClient` callback. On every handshake it loads the certificate, key and CA bundle through the symlinks, under the credential lock. Every other TLS setting (client authentication policy, minimum version, cipher suites, curves, disabled session tickets) is the one the server was started with.
+- Connections that are already open keep the credentials they were set up with.
+- The server does not watch the certificate files while it runs. It only watches them while it waits for certificates that are missing at start, and in the fallback below.
+
+At start, the server points the symlinks at the configured files, with one exception: a symlink that points at an existing Certz rotation (a file named as in the table above) is kept, so that a rotation survives a restart of gNMI. A symlink that points at any other file, such as a previously configured certificate, is moved to the configured file.
+
+If the symlinks cannot be written, for example because the directory is read-only, the configured files are read on every handshake instead. Replacing them then takes effect on the next connection, but Certz rotations are not served. If the credentials cannot be loaded this way at all, the server serves the certificates it loaded at start and restarts the listener when the files change.
 
 #### Authz
 Authz is policy based authorization for gRPC access. The policy is enforced by the gRPC server by registering a file watcher with a gRPC Interceptor in the options. The policy is managed by the gNSI Authz service running in the gNMI server. \
@@ -318,6 +351,8 @@ New flags for gnmi server:
 - AuthzMetaFile        string // Path to JSON file with authz metadata.
 - PathzMetaFile        string // Path to JSON file with pathz metadata.
 
+The `--grpc_meta` flag sets the Certz metadata file. If it is left at its default (`/keys/grpc-version.json`) and `--server_crt` is set, the file is `grpc-version.json` in the directory of `--server_crt`; see [Credential files](#credential-files).
+
 #### Manifest (if the feature is an Application Extension)
 
 Not an app extension.
@@ -339,6 +374,11 @@ None
 No effect on warm/fast boot
 
 ### Restrictions/Limitations
+
+- Certz: only the default `gnxi` profile is supported. AddProfile, DeleteProfile and GetProfileList return `Unimplemented`.
+- Certz: a rotation applies to new connections only. Open connections, including the Rotate stream, keep the credentials they were set up with.
+- Certz: if the certificate directory is not writable, Rotate fails, and the server reads the configured files on every handshake; see [Serving rotated credentials](#serving-rotated-credentials).
+- Certz: certificate revocation is checked when the client certificate is authenticated (`--enable_crl`), not in the TLS handshake. Serving rotated credentials does not change it.
 
 ### Testing Requirements/Design
 
@@ -371,6 +411,14 @@ No effect on warm/fast boot
 - Rotate - Generate CSR Request
 - Profile - Add a profile
 - Profile - Delete a profile
+- Serving - a TLS handshake before and after a rotation gets the old and then the new certificate
+- Serving - a rotated certificate and trust bundle are used for new connections
+- Serving - a rotation is kept across a restart
+- Serving - a symlink to a previously configured certificate is moved to the configured one
+- Serving - the configured files are read when the symlinks cannot be written
+- Serving - an invalid certificate or CA bundle is reported at start
+- Serving - which symlink targets count as a Certz rotation
+- Flags - the Certz metadata file defaults to the directory of `--server_crt`
 
 ##### Pathz
 - Rotate - Open and Close
