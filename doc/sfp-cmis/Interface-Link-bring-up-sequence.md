@@ -249,7 +249,8 @@ flowchart TD
 
 ## Behavior across restart and reboot
 
-- **Warm reboot** — STATE_DB and APPL_DB PORT_TABLE are retained. The retained `si_settings_notification` means xcvrd does not re-publish, and OA, during its warm-restore stage, records the port as notified and skips both the MAC bounce and the serdes re-apply (the ASIC keeps its serdes and the MAC stays up). No re-initialization, no link flap.
+- **Warm reboot** — STATE_DB and APPL_DB PORT_TABLE are retained. The retained `si_settings_notification` means xcvrd does not re-publish, and OA, during its warm-restore stage, records the port as notified and replays the serdes like any other attribute while skipping only the pre-serdes MAC bounce. The replayed values match what the ASIC already runs, so the `PORT_SERDES` object stays consistent in the temporary view and APPLY_VIEW applies no change; the MAC stays up. No re-initialization, no link flap. (Skipping the serdes replay instead would leave the `PORT_SERDES` object inconsistent in the temporary view and fail reconciliation at APPLY_VIEW.)
+- **Fast reboot** — STATE_DB and APPL_DB PORT_TABLE are retained, but the ASIC re-initializes from zero. The retained `si_settings_notification` suppresses an xcvrd re-publish, so OA replays the serdes from the retained APPL_DB fields onto the fresh ASIC (programmed on a down MAC — there is no retained-up MAC to bounce), and the port comes up on the correct serdes rather than default. Like any fast reboot this is not hitless: the data plane is briefly down while it re-initializes.
 - **xcvrd-only crash/restart** — STATE_DB/APPL_DB are retained; the retained terminal value suppresses re-publish, so the port is not re-notified and does not flap.
 - **Cold swss/syncd/orchagent restart** (container crash) — clears APPL_DB and STATE_DB PORT_TABLE|Ethernet*, including `si_settings_notification`.
   - **Problem:** the fresh orchagent re-arms its gate for every port, but xcvrd (a separate pmon process) keeps running and considers itself already-published, so nothing re-fires the notification and the gate would wait forever.
@@ -438,7 +439,13 @@ sequenceDiagram
 | Syncd restart | Y | Y (swss.sh) | Y | until notified | Y | N/A |
 | config reload | Y | Y | Y | until notified | Y | N/A |
 | Cold reboot | Y | Y | Y | until notified | Y | N/A |
-| Warm reboot | N | Y | N (APPL_DB value retained) | N (retained up) | N | N |  
+| Warm reboot | N | Y | N (APPL_DB value retained) | N (retained up) | N | N |
+| Fast reboot | N | Y | N (APPL_DB value retained) | N (retained value) | Y | Y (data plane re-init) |
+| Swss warm restart | N | N | N (APPL_DB value retained) | N (retained up) | N | N |
+| Warm upgrade from pre-PR image | N | Y | Y (UNAVAIL, boot scan) | N (retained up) | N | N |
+| Fast upgrade from pre-PR image | N | Y | Y (NOTIFIED) | until notified | Y | Y |
+| Swss restart, no `media_settings.json` | Y | Y (swss.sh) | Y (UNAVAIL) | until notified | Y | N/A |
+| xcvrd not expected (`skip_xcvrd`) / not running | N/A | N/A | N/A | N (gate disabled) | N/A | N/A |  
 | config interface shutdown | N | N | N | N | N | N/A |
 | config interface startup | N | N | N | N (already notified) | N | N/A |
 
