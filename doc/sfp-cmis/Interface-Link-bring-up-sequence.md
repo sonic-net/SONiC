@@ -304,7 +304,6 @@ Pre-requisites:
   - STATE_DB `PORT_TABLE|Ethernet*` keys are retained after a pmon crash/restart, an xcvrd-only crash/restart, and a warm reboot.
 
 - **CMIS_REINIT_REQUIRED** — xcvrd's main thread sets it `true` at init for any port lacking the key; CmisManagerTask clears it to `false` once the CMIS SM reaches a steady state (UNKNOWN / FAILED / READY / REMOVED). It drives CMIS re-init after a crash (per namespace), not after a plain transceiver insertion.
-- **`can_skip_cmis_init_after_restart`** — on an xcvrd restart (process restart or warm reboot), CmisManagerTask skips full CMIS re-init for a port when all hold: the desired application code matches the module (per-lane); SI settings are already notified (`si_settings_notification` is a terminal value in APPL_DB); all active host lanes report `ConfigSuccess`; and all are `DataPathActivated`. If so the SM skips to `CMIS_STATE_READY`; otherwise init proceeds from `CMIS_STATE_INSERTED`.
 - **xcvrd self-restart** — xcvrd subscribes to STATE_DB `PORT_TABLE` and, on a `PORT_TABLE|Ethernet*` deletion for its namespace, gracefully stops its tasks, deinits, and SIGABRTs so supervisord respawns it; after respawn CMIS re-init and the SI notification run for the affected ports.
 
 ## XCVRD init sequence to support port re-initialization during syncd/swss/orchagent crash
@@ -368,7 +367,7 @@ stateDiagram-v2
     note left of CMIS_STATE_FAILED : PORT_TABLE.port.CMIS_REINIT_REQUIRED = false
 
     CMIS_STATE_DP_PRE_INIT_CHECK --> if_state4
-    if_state4 --> CMIS_STATE_READY : if can_skip_cmis_init_after_restart (app matches, notification present, ConfigSuccess, DataPathActivated)
+    if_state4 --> CMIS_STATE_READY : if no CMIS application/datapath update is required
     note left of CMIS_STATE_READY : PORT_TABLE.port.CMIS_REINIT_REQUIRED = false
     if_state4 --> CMIS_STATE_DP_DEINIT : if PORT_TABLE.port.CMIS_REINIT_REQUIRED == true or is_cmis_application_update_required
     CMIS_STATE_DP_DEINIT --> CMIS_STATE_AP_CONF
