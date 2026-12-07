@@ -282,7 +282,7 @@ packet-beta
 
 Payload: the first 128 bytes of the sampled packet. Total datagram size: 134B + 128B = 262 bytes. Some ASICs use the expanded flow sample format or add other flow records, which makes the datagram larger.
 
-Without `truncate_size`, the session truncates at 128 bytes.
+Without `truncate_size`, the session truncates at 128 bytes if the platform supports truncation.
 
 The number of samples in one datagram, and so how the datagram stays below the egress MTU, is vendor defined and out of the scope of this document.
 
@@ -423,7 +423,7 @@ LAG_EGRESS_SAMPLE_MIRROR_CAPABLE       = "true" | "false"    ; set_implemented o
 |---|---|
 | `MIRROR_SESSION_HWSFLOW_CAPABLE` | Whether an HWSFLOW session is accepted |
 | `MIRROR_SESSION_SAMPLE_RATE_CAPABLE` | Whether an HWSFLOW session is accepted; the session carries the sample rate |
-| `MIRROR_SESSION_TRUNCATION_CAPABLE` | Whether an HWSFLOW session is accepted; the session carries the truncate size |
+| `MIRROR_SESSION_TRUNCATION_CAPABLE` | Whether an HWSFLOW session truncates |
 | `LAG_INGRESS_SAMPLE_MIRROR_CAPABLE`, `LAG_EGRESS_SAMPLE_MIRROR_CAPABLE` | Whether a PortChannel source is bound on the LAG object or on its member ports |
 
 There is no platform-specific code.
@@ -934,7 +934,8 @@ config mirror_session sample add hws1 Ethernet0 rx
 config mirror_session sample add hws1 PortChannel1 tx
 ```
 
-- `hwsflow add` fails when `MIRROR_SESSION_HWSFLOW_CAPABLE`, `MIRROR_SESSION_SAMPLE_RATE_CAPABLE` or `MIRROR_SESSION_TRUNCATION_CAPABLE` is "false".
+- `hwsflow add` fails when `MIRROR_SESSION_HWSFLOW_CAPABLE` or `MIRROR_SESSION_SAMPLE_RATE_CAPABLE` is "false".
+- `hwsflow add --truncate_size` fails when `MIRROR_SESSION_TRUNCATION_CAPABLE` is "false".
 - `sample add` on an HWSFLOW session does not accept `--sample_rate` or `--truncate_size`.
 
 ### 3.6.3 Show Commands
@@ -1300,7 +1301,7 @@ Additional configuration tests cover new-table field/reference validation, CLI `
 |------|-------------------|
 | 1 | Swss mock: the mirror session gets the sample rate and the truncate size; the SamplePacket gets the same sample rate and no truncation |
 | 2 | Swss mock: a PortChannel binding uses the LAG object when capable and the member ports otherwise; a binding on a member port is not programmed where the LAG is sampled |
-| 3 | Swss mock: an HWSFLOW session is rejected without one of its three capabilities, without `sample_rate`, or with an ERSPAN-only field; without `truncate_size` it truncates at 128 bytes |
+| 3 | Swss mock: an HWSFLOW session is rejected without `sample_rate`, with an ERSPAN-only field, or without a capability it needs; without `truncate_size` it truncates at 128 bytes if the platform supports truncation |
 | 4 | Swss mock: a binding takes its sample rate from the session; a binding with its own rate is not programmed |
 | 5 | YANG and CLI: field rules of the session and the binding. CLI: an HWSFLOW binding and `SFLOW|global` are rejected in both orders; an HWSFLOW session without bindings is accepted with `SFLOW|global` |
 | 6 | System: the collector receives sFlow version 5 datagrams with the session's agent address, UDP ports and sample rate; the sample count matches the rate; the sampled header has the truncate size |
