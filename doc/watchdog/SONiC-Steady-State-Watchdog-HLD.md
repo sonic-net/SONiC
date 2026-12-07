@@ -265,11 +265,9 @@ The CLI validates the proposed configuration before writing this table and runs 
 
 ### Warmboot and Fastboot Design Impact
 
-Linux watchdog runs at host level, so there is no impact to warm boot expected.
+In case of warm/fast reboot, a new kernel instance is started (Kexec), skipping the CPU reset and Bios init, so that the system comes up quickly. There are other aspects of the warm and fast reboot, however from the watchdog design perspective, the key requirement is that the watchdog should not interrupt the boot process. The system watchdog timer should be set to a time that is big enough for the new kexec kernel to boot and restart the watchdog daemon.
 
-In case of fast reboot, a new kernel instance is started (Kexec), skipping the CPU reset and Bios init, so that the system comes up quickly. There are other aspects of the fast reboot, however from the watchdog design perspective, the key requirement is that the watchdog should not interrupt the fast boot process. The system watchdog timer should be set to a time that is big enough for the new kexec kernel to boot and restart the watchdog daemon.
-
-This could be done by a platform reboot plugin so that there is no impact to fast reboot. It is advised for a platform to make sure the watchdog timer is extended in the fast reboot plugin before the system restarts so that the system stays up.
+It is recommended that the configured watchdog timeouts should cover this scenario. However if desired, the watchdog timeout can be extended in the platform reboot plugin.
 
 ### Restrictions/Limitations
 
