@@ -203,7 +203,7 @@ SI settings synchronization uses the `si_settings_notification` field in PORT_TA
 | Value                  | Written by                                                                           | Orchagent action                                                                   |
 | ---------------------- | ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
 | `SI_SETTINGS_NOTIFIED` | SfpStateUpdateTask on module insertion / boot scan, when media settings exist (`notify_media_setting`) | Program serdes on the down MAC, then replay the deferred admin_up call      |
-| `SI_SETTINGS_UNAVAIL`  | SfpStateUpdateTask when no media settings apply to the port                          | Bring the port up on default serdes (no serdes programming)                        |
+| `SI_SETTINGS_UNAVAIL`  | SfpStateUpdateTask when no media settings apply to the port, or after it gives up reading a present module's EEPROM (`SI_EEPROM_GIVEUP_ATTEMPTS`, ~60 s) | Bring the port up on default serdes (no serdes programming)                        |
 | `SI_SETTINGS_DEFAULT`  | SfpStateUpdateTask on transceiver removal / reset                                    | Clear `si_notified`; re-arm the admin gate so the next bring-up waits for fresh SI  |
 
 xcvrd publishes the notification once per port. The retained APPL_DB value is the idempotency marker across an xcvrd restart (a terminal value already present is not re-published, which keeps a warm restart hitless). Orchagent consumes the notification and gates the port's administrative bring-up on it. Once the admin-up call happens, orchagent notifies xcvrd back with host_tx_ready. The gate prevents the extra link flap that would occur if the MAC were brought up before SI settings are applied, which in turn can lead to reinit in xcvrd.
@@ -217,9 +217,14 @@ The SI notification gates the administrative bring-up of a port. For a front-pan
 
 Only an up-transition on a currently-down MAC is gated. A port that is already admin-up — for example one retained across a warm reboot — is never deferred or bounced by the gate.
 
-The gate never blocks a port forever, via two fallbacks:
-  - If xcvrd is not expected to run on the platform (`skip_xcvrd` in `pmon_daemon_control.json`), ports are never gated.
-  - `SI_SETTINGS_UNAVAIL` releases the gate for a port that has no SI settings.
+The gate never leaves a present, readable module waiting forever — every case reaches a terminal value or is a deliberate hold:
+  - **xcvrd not expected** (`skip_xcvrd` in `pmon_daemon_control.json`): the port is never gated.
+  - **No media settings apply** (passive copper, manager off, no `media_settings.json`): xcvrd publishes `SI_SETTINGS_UNAVAIL` and the port comes up on default serdes.
+  - **Present module whose EEPROM cannot be read** (`get_transceiver_info()` returns `None`, or an SFP/EEPROM read error): xcvrd keeps the port in its retry set and, after `SI_EEPROM_GIVEUP_ATTEMPTS` failed reads (~60 s at the 60 s retry interval), publishes `SI_SETTINGS_UNAVAIL` so the port comes up on default serdes. `UNAVAIL` is soft — a later successful read upgrades the port to `SI_SETTINGS_NOTIFIED`.
+  - **Empty cage**: no module means no notification, so the port stays deferred until a transceiver is inserted (which then publishes `NOTIFIED`/`UNAVAIL`). This is intentional — a port with no module carries no traffic — not a fault.
+  - **xcvrd expected but not running** (crash, or pmon down): the port stays deferred until xcvrd returns and publishes. This is a required-daemon-down fault, not a steady state the gate resolves on its own.
+
+A deferred port is marked `si_admin_gate=deferred` in STATE_DB `PORT_TABLE|<port>` while it waits, so an operator (and tooling) can tell a port held for SI apart from a plain link-down; the marker is cleared once the port is notified or set admin-down.
 
 The gate logic itself never writes `host_tx_ready`; that field is driven separately, following the ASIC's host-side TX-ready signal (so it tracks the real MAC state — see the serdes bounce in **Publishing and applying SI settings**). Internal-role ports (inband/recirc/internal/DPU-connect) are never gated.
 
