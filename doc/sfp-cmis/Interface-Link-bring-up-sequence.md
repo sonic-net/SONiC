@@ -37,7 +37,7 @@ Deterministic Approach for Interface Link bring-up sequence
 | 0.8 | 02/16/2022  | Shyam Kumar                        | Updated feature-enablement workflow
 | 0.9 | 04/05/2022  | Shyam Kumar                        | Addressed review comments           |
 | 1.0 | 10/20/2023  | Mihir Patel                        | Added Port re-initialization during syncd/swss/orchagent crash section           |
-| 1.1 | 12/01/2026  | Arpit Kumar                        | Added the SI settings synchronization section (xcvrd ↔ orchagent): a one-way, fire-once, counterless notification (APPL_DB `si_settings_notification` with values `SI_SETTINGS_NOTIFIED` / `SI_SETTINGS_UNAVAIL` / `SI_SETTINGS_DEFAULT`) that gates the orchagent admin-state path; swss.sh restarts xcvrd on cold restart for recovery; `host_tx_ready` is not forced by the SI bounce and keeps following the ASIC TX-ready signal |
+| 1.1 | 12/01/2026  | Arpit Kumar                        | Added the SI settings synchronization section (xcvrd ↔ orchagent): a one-way, publish-once, counterless notification (APPL_DB `si_settings_notification` with values `SI_SETTINGS_NOTIFIED` / `SI_SETTINGS_UNAVAIL` / `SI_SETTINGS_DEFAULT`) that gates the orchagent admin-state path; swss.sh restarts xcvrd on cold restart for recovery; `host_tx_ready` is not forced by the SI bounce and keeps following the ASIC TX-ready signal |
 
 
 # About this Manual
@@ -203,7 +203,7 @@ SI settings synchronization uses the `si_settings_notification` field in PORT_TA
 | Value                  | Written by                                                                           | Orchagent action                                                                   |
 | ---------------------- | ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
 | `SI_SETTINGS_NOTIFIED` | SfpStateUpdateTask on module insertion / boot scan, when media settings exist (`notify_media_setting`) | Program serdes on the down MAC, then replay the deferred admin_up call      |
-| `SI_SETTINGS_UNAVAIL`  | SfpStateUpdateTask when no media settings apply to the port, or after it gives up reading a present module's EEPROM (`SI_EEPROM_GIVEUP_ATTEMPTS`, ~60 s) | Bring the port up on default serdes (no serdes programming)                        |
+| `SI_SETTINGS_UNAVAIL`  | SfpStateUpdateTask when no media settings apply to the port, or after it gives up reading a present module's EEPROM (`SI_EEPROM_GIVEUP_HOLD_SECS` after the first failed read, ~60 s) | Bring the port admin-up without programming SI serdes (the port runs on the ASIC's existing serdes)                        |
 | `SI_SETTINGS_DEFAULT`  | SfpStateUpdateTask on transceiver removal / reset                                    | Clear `si_notified`; re-arm the admin gate so the next bring-up waits for fresh SI  |
 
 xcvrd publishes the notification once per port. The retained APPL_DB value is the idempotency marker across an xcvrd restart (a terminal value already present is not re-published, which keeps a warm restart hitless). Orchagent consumes the notification and gates the port's administrative bring-up on it. Once the admin-up call happens, orchagent notifies xcvrd back with host_tx_ready. The gate prevents the extra link flap that would occur if the MAC were brought up before SI settings are applied, which in turn can lead to reinit in xcvrd.
@@ -212,15 +212,15 @@ xcvrd publishes the notification once per port. The retained APPL_DB value is th
 
 The SI notification gates the administrative bring-up of a port. For a front-panel **external** (transceiver) port where xcvrd is expected to run, when OA is asked to bring the MAC up (a `config interface startup`, or the boot-time replay of the admin state) and it has not yet received an SI notification for that port, OA defers that admin-up — leaving the MAC admin-down — and remembers the request. It then applies the deferred admin-up once a notification arrives:
   - On `SI_SETTINGS_NOTIFIED`: program serdes on the (admin-down) MAC, then bring the MAC admin-up (replaying the deferred request exactly once).
-  - On `SI_SETTINGS_UNAVAIL`: bring the MAC admin-up on default serdes (no serdes programming).
+  - On `SI_SETTINGS_UNAVAIL`: bring the MAC admin-up without programming SI serdes (the MAC runs on the ASIC's existing serdes).
   - On `SI_SETTINGS_DEFAULT` (transceiver removed / reset): clear the "notified" state so the next admin-up waits for fresh SI.
 
 Only an up-transition on a currently-down MAC is gated. A port that is already admin-up — for example one retained across a warm reboot — is never deferred or bounced by the gate.
 
 The gate never leaves a present, readable module waiting forever — every case reaches a terminal value or is a deliberate hold:
   - **xcvrd not expected** (`skip_xcvrd` in `pmon_daemon_control.json`): the port is never gated.
-  - **No media settings apply** (passive copper, manager off, no `media_settings.json`): xcvrd publishes `SI_SETTINGS_UNAVAIL` and the port comes up on default serdes.
-  - **Present module whose EEPROM cannot be read** (`get_transceiver_info()` returns `None`, or an SFP/EEPROM read error): xcvrd keeps the port in its retry set and, after `SI_EEPROM_GIVEUP_ATTEMPTS` failed reads (~60 s at the 60 s retry interval), publishes `SI_SETTINGS_UNAVAIL` so the port comes up on default serdes. `UNAVAIL` is soft — a later successful read upgrades the port to `SI_SETTINGS_NOTIFIED`.
+  - **No media settings apply** (passive copper, manager off, no `media_settings.json`): xcvrd publishes `SI_SETTINGS_UNAVAIL` and the port comes up without SI serdes programming.
+  - **Present module whose EEPROM cannot be read** (`get_transceiver_info()` returns `None`, or an SFP/EEPROM read error): xcvrd keeps the port in its retry set and, once `SI_EEPROM_GIVEUP_HOLD_SECS` (~60 s, one retry interval) has elapsed since the first failed read, publishes `SI_SETTINGS_UNAVAIL` so the port comes up without SI serdes programming while xcvrd keeps retrying. `UNAVAIL` is soft — a later successful read upgrades the port to `SI_SETTINGS_NOTIFIED`.
   - **Empty cage**: no module means no notification, so the port stays deferred until a transceiver is inserted (which then publishes `NOTIFIED`/`UNAVAIL`). This is intentional — a port with no module carries no traffic — not a fault.
   - **xcvrd expected but not running** (crash, or pmon down): the port stays deferred until xcvrd returns and publishes. This is a required-daemon-down fault, not a steady state the gate resolves on its own.
 
@@ -234,7 +234,7 @@ flowchart TD
     B -- no --> UP[Apply admin_status normally<br/>port never gated]
     B -- yes --> C{notification value}
     C -- NOTIFIED --> D[Program serdes on DOWN MAC<br/>then admin-up]
-    C -- UNAVAIL --> E[Open gate<br/>admin-up on default serdes]
+    C -- UNAVAIL --> E[Open gate<br/>admin-up, no SI serdes programming]
     C -- DEFAULT --> F[Clear si_notified<br/>re-arm gate]
     C -- none yet --> G{admin-up requested<br/>AND MAC down?}
     G -- yes --> H[Defer admin-up<br/>hold until notified]
@@ -248,9 +248,13 @@ flowchart TD
 
 1. **xcvrd publishes:** `SfpStateUpdateTask` publishes the notification for every present port — on a module-insert event and during the boot-up scan. `notify_media_setting` skips re-publishing if a terminal value is already present in APPL_DB (keeps a warm restart hitless); otherwise it writes the `media_settings.json` serdes params plus `si_settings_notification = SI_SETTINGS_NOTIFIED` in the same APPL_DB update — once — or `SI_SETTINGS_UNAVAIL` when no media settings apply. CMIS and non-CMIS modules are published the same way; the CMIS/SFF managers drive their own datapath but do not publish SI.
 
-2. **Orchagent applies and gates:** On `SI_SETTINGS_NOTIFIED` OA programs the serdes and brings the port admin-up (a SAI failure retries on the next pass); on `SI_SETTINGS_UNAVAIL` it brings the port up on default serdes; on `SI_SETTINGS_DEFAULT` it re-arms the gate. In the regular flow the gate holds the MAC admin-down until the notification, so the serdes are always written on a down MAC.
+2. **Orchagent applies and gates:** On `SI_SETTINGS_NOTIFIED` OA programs the serdes and brings the port admin-up (a SAI failure retries on the next pass); on `SI_SETTINGS_UNAVAIL` it brings the port up without programming SI serdes; on `SI_SETTINGS_DEFAULT` it clears `si_notified` and re-arms the gate without bringing the MAC down. In the regular boot flow the gate holds the MAC admin-down until the notification, so the serdes are always written on a down MAC.
 
-> **Note — SI programming on an already-up MAC.** Programming serdes requires the MAC to be down, so applying SI to a port that is *already admin-up* forces a bounce (disable → write → re-enable). This should not happen in the regular flow — the gate guarantees serdes are applied before admin-up — and arises only in a restart/recovery scenario where a notification reaches OA for a port it has already brought up. If in any scenario we do get the si again on the already notified port, it still flaps the link and notifies xcvrd appropriately, which prevents the CMIS violation. (By design we should not have multiple host_tx_ready flags going to xcvrd, which was causing them to be lost)
+> **Note — SI programming on an already-up MAC.** Programming serdes requires the MAC to be down, so applying SI to a port that is *already admin-up* forces a bounce (disable → write → re-enable). The gate avoids this in the regular boot flow — serdes are applied before the first admin-up. It happens, by design, when fresh SI reaches OA for a port it has already brought up:
+> - **Hot transceiver swap** (the common case): removal publishes `SI_SETTINGS_DEFAULT`, which re-arms the gate but leaves the MAC admin-up (config intent is unchanged). The new module's `SI_SETTINGS_NOTIFIED` then programs serdes on the still-up MAC, which bounces the link.
+> - **Late EEPROM read**: a port published as `SI_SETTINGS_UNAVAIL` (up on existing serdes) is later read successfully and upgraded to `SI_SETTINGS_NOTIFIED`, applying the correct serdes.
+>
+> In both cases the serdes write bounces the link once; the resulting host_tx_ready transition re-notifies xcvrd, so the CMIS bring-up sequence is still honoured. host_tx_ready is driven by the ASIC TX-ready signal, not forced by the gate, so a single bounce yields a single notification to xcvrd.
 
 ## Behavior across restart and reboot
 
@@ -263,6 +267,8 @@ flowchart TD
   - Recovery is this single re-publish — no periodic re-send or polling. The broader CMIS re-initialization on such a crash is covered in the next section.
 
 ## Transceiver OIR handling
+
+On a hot transceiver swap the MAC stays administratively up throughout: removal publishes `SI_SETTINGS_DEFAULT`, which re-arms the gate but does not bring the MAC down, and the new module's `SI_SETTINGS_NOTIFIED` then programs serdes on the still-up MAC — a deliberate one-time bounce (see the note in [Publishing and applying SI settings](#publishing-and-applying-si-settings)). If the port is administratively shut between removal and insertion, the later `startup` takes the normal gated down-MAC path instead.
 
 ```mermaid
 sequenceDiagram
@@ -279,7 +285,7 @@ sequenceDiagram
         SfpStateUpdateTask ->> APPL_DB : PORT_TABLE|<lport>.si_settings_notification = SI_SETTINGS_DEFAULT
     end
     APPL_DB -->> OA: si_settings_notification = SI_SETTINGS_DEFAULT (via ConsumerStateTable)
-    Note over OA: Clear si_notified — re-arm admin gate.
+    Note over OA: Clear si_notified — re-arm admin gate.<br>MAC stays admin-up (config intent unchanged).
 
     SfpStateUpdateTask ->> SfpStateUpdateTask : event = SFP_STATUS_INSERTED
     SfpStateUpdateTask ->> STATE_DB : Create TRANSCEIVER_INFO table for the port
@@ -290,7 +296,7 @@ sequenceDiagram
         end
         activate OA
         APPL_DB -->> OA: si_settings_notification = SI_SETTINGS_NOTIFIED (via ConsumerStateTable)
-        Note over OA: Gate released — setPortSerdesAttribute on the down MAC,<br>then admin-up (host_tx_ready → true via the ASIC TX-ready callback).
+        Note over OA: si_notified re-set; setPortSerdesAttribute programs serdes.<br>On a hot swap the MAC is still admin-up, so the write bounces it once<br>(host_tx_ready follows the MAC via the ASIC TX-ready callback).
         deactivate OA
     end
 ```
