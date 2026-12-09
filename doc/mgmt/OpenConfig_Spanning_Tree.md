@@ -1,7 +1,7 @@
 # OpenConfig Model Support for SONiC RSTP
 
 # High Level Design Document
-#### Rev 0.2
+#### Rev 0.4
 
 # Table of Contents
  * [List of Tables](#list-of-tables)
@@ -42,9 +42,11 @@ OpenConfig to SONiC mapping tables: [Section 4](#4-openconfig-to-sonic-mapping-t
 |:---:|:-----------:|:---------------------------:|-----------------------------------|
 | 0.1 | 11/16/2026 | Malavika Unnikrishnan | Initial UMF mapping for OpenConfig RSTP |
 | 0.2 | 12/01/2026 | Malavika Unnikrishnan | RSTP-mode-only disable; REPLACE preserves sibling fields on shared Redis rows; packed IEEE Bridge ID and native `link_type auto` notes |
+| 0.3 | 12/04/2026 | Malavika Unnikrishnan | Enable rejected while MST/PVST is configured; CLI-equivalent port validation; REPLACE resets omitted own-view fields; OpenConfig `port-priority` range 1..240 (native 0 omitted on GET) |
+| 0.4 | 12/08/2026 | Malavika Unnikrishnan | Aligned to the native RSTP HLD (sonic-net/SONiC#2570): `STP_PORT` lifecycle follows enable and VLAN membership with the RSTP port defaults; `bridge_address` is a packed Bridge ID; `hold_time` (Transmit Hold Count) maps to `rstp/state/hold-count`; operational timers and bridge priority read from `STP_RSTP_INST_TABLE` |
 
 # About this Manual
-This document is the UMF (transformer) design for OpenConfig spanning-tree **RSTP**. It maps `/openconfig-spanning-tree:stp` onto existing CONFIG_DB `STP` / `STP_PORT` and APPL_DB `STP_RSTP_*` tables.
+This document is the UMF (transformer) design for OpenConfig spanning-tree **RSTP**. It maps `/openconfig-spanning-tree:stp` onto the CONFIG_DB `STP` / `STP_PORT` and APPL_DB `STP_RSTP_*` tables defined by the native RSTP HLD ([sonic-net/SONiC#2570](https://github.com/sonic-net/SONiC/pull/2570)), which is the source of truth for RSTP behavior and table schema.
 
 It is mapping only. It does not add native RSTP leaves, daemons, or CLI.
 
@@ -58,6 +60,7 @@ OpenConfig xpath root:
 | Document | Description |
 |----------|-------------|
 | Management Framework.md | UMF architecture |
+| [SONiC_RSTP_HLD.md](https://github.com/sonic-net/SONiC/pull/2570) | Native IEEE 802.1w RSTP mode: `STP\|GLOBAL mode=rstp`, `STP_PORT` lifecycle and defaults, `STP_RSTP_INST_TABLE` / `STP_RSTP_PORT_TABLE` schema |
 
 # Scope
 - **In scope:** REST and gNMI Get, Set, Delete, and Subscribe for RSTP enable, timers, bridge priority, and the port leaves in [Section 4](#4-openconfig-to-sonic-mapping-table).
@@ -88,7 +91,7 @@ module: openconfig-spanning-tree
      |  |  +--ro designated-root-address?    oc-yang:mac-address
      |  |  +--ro root-port?          uint16
      |  |  +--ro root-cost?          uint32
-     |  |  +--ro hold-time?          uint8
+     |  |  +--ro hold-count?         uint8
      |  +--rw interfaces
      |     +--rw interface* [name]
      |        +--rw name      -> ../config/name
@@ -130,7 +133,7 @@ module: openconfig-spanning-tree
 
 # 1 Feature Overview
 ## 1.1 Requirements
-1. Map OpenConfig RSTP onto existing `STP|GLOBAL` and `STP_PORT|<if>` CONFIG_DB rows.
+1. Map OpenConfig RSTP onto the `STP|GLOBAL` and `STP_PORT|<if>` CONFIG_DB rows from the native RSTP HLD, with the same row lifecycle and defaults as the native CLI.
 2. Enable/disable uses protocol CONFIG_DB (`mode=rstp`). UMF never writes `FEATURE|*`.
 3. Accept only identity `RSTP` in `enabled-protocol`.
 4. Map timers and bridge-priority on `/openconfig-spanning-tree:stp/rstp/config`.
@@ -140,10 +143,10 @@ module: openconfig-spanning-tree
 8. State GET reads APPL_DB `STP_RSTP_INST_TABLE` / `STP_RSTP_PORT_TABLE` when those rows exist.
 
 ## 1.2 Design Overview
-One subtree transformer (`stp_xfmr`) on `/openconfig-spanning-tree:stp`. Mapping only onto native STP tables already owned by the RSTP implementation. No new Redis tables and no new native yang leaves from UMF.
+One subtree transformer (`stp_xfmr`) on `/openconfig-spanning-tree:stp`, plus a hook in the switched-vlan and VLAN delete transformers so `STP_PORT` follows VLAN membership in RSTP mode. Mapping only onto native STP tables already owned by the RSTP implementation. No new Redis tables and no new native yang leaves from UMF.
 
 # 2 Functionality
-A REST or gNMI client enables RSTP, sets hello-time / max-age / forwarding-delay / bridge-priority, and sets per-port cost, priority, edge, link-type, root-guard, and bpdu-guard. GET returns CONFIG_DB for config leaves and APPL_DB for operational role/state when present.
+A REST or gNMI client enables RSTP, sets hello-time / max-age / forwarding-delay / bridge-priority, and sets per-port cost, priority, edge, link-type, root-guard, and bpdu-guard. GET returns CONFIG_DB for config leaves and APPL_DB for operational state when present.
 
 # 3 Design
 ## 3.1 Overview
@@ -154,18 +157,25 @@ OpenConfig YANG → `openconfig-spanning-tree-annotation.json` → `xfmr_stp.go`
 |----------|------|
 | `openconfig-spanning-tree-annotation.json` | subtree on `/openconfig-spanning-tree:stp`; table/key/path transformers on the RSTP and common interface lists for `*` whole-key subscribe; not-supported on MSTP / rapid-pvst / unused leaves |
 | `xfmr_stp.go` | YangToDb / DbToYang / Subscribe plus STP_PORT table/key/path transformers |
+| `sw_vlan.go` | Calls `syncRstpPortForVlanMembership` after switched-vlan SET/DELETE and VLAN delete |
 
 ### 3.1.2 Mapping Rules and Exceptions
 | Rule | Detail |
 |------|--------|
-| Enable | `enabled-protocol` containing `RSTP` writes `STP|GLOBAL mode=rstp` plus default timers if absent. |
+| Enable | `enabled-protocol` containing `RSTP` writes `STP|GLOBAL mode=rstp` plus default timers if absent. Like `config spanning_tree enable rstp`, it is rejected while `mode` is `mst` or `pvst`, and it creates an `STP_PORT` row with the RSTP port defaults for every `PORT` / `PORTCHANNEL` that is already in `VLAN_MEMBER`. Setting `RSTP` again while RSTP is already enabled is a no-op and does not reset port rows. |
+| Port defaults | New `STP_PORT` rows get the native RSTP defaults: `enabled=true`, `edge_port=false`, `link_type=auto`, `root_guard=false`, `bpdu_guard=false`, `bpdu_guard_do_disable=false`, `priority=128`. `path_cost` is not written, so stpd derives the cost from port speed. |
+| VLAN membership | In RSTP mode, the first VLAN added to an Ethernet / PortChannel through `openconfig-vlan` switched-vlan creates its `STP_PORT` row with the defaults, and removing its last VLAN (switched-vlan DELETE or deleting the VLAN interface) deletes the row, matching `config vlan member add/del`. In other modes UMF does not touch `STP_PORT`. |
+| Per-port enable | Native `config spanning_tree interface enable/disable` toggles `STP_PORT.enabled`. OpenConfig has no matching leaf, so UMF never changes `enabled` on an existing row; a port disabled from the CLI stays disabled. |
 | Disable | Empty `enabled-protocol`, DELETE `/openconfig-spanning-tree:stp`, DELETE `/openconfig-spanning-tree:stp/rstp`, or DELETE `enabled-protocol` deletes `STP|GLOBAL` and `STP_PORT` rows. DELETE `/openconfig-spanning-tree:stp/rstp` is RSTP-mode only: it is a no-op when `mode` is `mst` or `pvst`. DELETE `/openconfig-spanning-tree:stp/global` or `/openconfig-spanning-tree:stp/global/config` (without the `enabled-protocol` leaf) does not disable. UMF does not write `FEATURE|*`. |
 | RSTP-only | Any other `enabled-protocol` identity is rejected. GET is silent (empty tree) when `mode` is not `rstp`. |
 | Timer DELETE | DELETE of a timer leaf restores the UMF default (`hello-time=2`, `max-age=20`, `forwarding-delay=15`, `bridge-priority=32768`), it does not disable RSTP. DELETE `/openconfig-spanning-tree:stp/rstp/config` resets those timers only. |
-| REPLACE siblings | REPLACE of `/openconfig-spanning-tree:stp/rstp` preserves `mode=rstp` on the shared `STP|GLOBAL` row. REPLACE of `/openconfig-spanning-tree:stp/rstp/interfaces` preserves common-view `STP_PORT` fields (`edge_port`, `link_type`, `root_guard`, `bpdu_guard`). REPLACE of `/openconfig-spanning-tree:stp/interfaces` preserves RSTP-view `path_cost` / `priority`. |
+| REPLACE siblings | REPLACE of `/openconfig-spanning-tree:stp/rstp` preserves `mode=rstp` on the shared `STP|GLOBAL` row. REPLACE of `/openconfig-spanning-tree:stp/rstp/interfaces` preserves common-view `STP_PORT` fields (`edge_port`, `link_type`, `root_guard`, `bpdu_guard`). REPLACE of `/openconfig-spanning-tree:stp/interfaces` preserves RSTP-view `path_cost` / `priority`. Fields owned by the replaced view and omitted from the payload are removed (timers return to their defaults), so REPLACE is not a PATCH. |
+| Port validation | Creating an `STP_PORT` row applies the `config spanning_tree interface enable` checks: the interface is a `PORT` or `PORTCHANNEL`, has no IP address, is not a PortChannel member, and is a VLAN member. Native `STP_PORT.ifname` is a plain string, so CVL does not catch these. |
 | Port split | Cost and port-priority are under `/openconfig-spanning-tree:stp/rstp/interfaces`. Edge, link-type, guard, and bpdu-guard are under `/openconfig-spanning-tree:stp/interfaces`. Both write `STP_PORT|<if>`. |
-| Enums | `edge-port` `EDGE_ENABLE`/`EDGE_DISABLE` → `edge_port` true/false. `EDGE_AUTO` is rejected. `link-type` `P2P`/`SHARED` → `point-to-point`/`shared`. Native `link_type` `auto` has no OpenConfig enum and is omitted on GET. `guard` `ROOT`/`NONE` → `root_guard` true/false. `LOOP` is rejected. |
-| First port PATCH | Creating an `STP_PORT` row may set `enabled=true` so the native table has a complete key. Native `enabled` is mandatory. |
+| Enums | `edge-port` `EDGE_ENABLE`/`EDGE_DISABLE` → `edge_port` true/false. `EDGE_AUTO` is rejected. `link-type` `P2P`/`SHARED` → `point-to-point`/`shared`. Native `link_type` `auto` (the row default) has no OpenConfig enum and is omitted on GET; DELETE of `link-type` removes the field, which the native default treats as `auto`. `guard` `ROOT`/`NONE` → `root_guard` true/false. `LOOP` is rejected. |
+| First port PATCH | A port SET on a VLAN member that has no `STP_PORT` row yet (for example a VLAN added outside UMF before RSTP was enabled) creates the row with the port defaults first. |
+| Native dependency | The `STP_PORT.edge_port` and `link_type` musts in `sonic-spanning-tree.yang` are written as `not(mode='pvst')`. CVL only evaluates the first DB lookup in `mode='mst' or mode='rstp'`, which rejected both leaves in RSTP mode. `mode!='pvst'` is also avoided: it is false when `STP\|GLOBAL` is absent, so deleting `STP\|GLOBAL` and `STP_PORT` together (DELETE `/stp/rstp`) failed whenever a port row carried `edge_port` or `link_type`. |
+| Port priority | OpenConfig `stp-port-priority-type` is 1..240; native allows 0..240. SET of 0 is rejected by the model and a native 0 (set from the CLI) is omitted on GET. |
 | Unknown if GET | GET of a concrete interface that is absent from CONFIG_DB `STP_PORT` and APPL_DB `STP_RSTP_PORT_TABLE` returns NotFound when RSTP is enabled. |
 
 ## 3.2 DB Changes
@@ -174,7 +184,8 @@ No new tables.
 | DB | Table | Written / read by UMF |
 |----|-------|------------------------|
 | CONFIG_DB | `STP\|GLOBAL` | write/read `mode`, `hello_time`, `max_age`, `forward_delay`, `priority` |
-| CONFIG_DB | `STP_PORT\|<if>` | write/read `enabled`, `path_cost`, `priority`, `edge_port`, `link_type`, `root_guard`, `bpdu_guard` |
+| CONFIG_DB | `STP_PORT\|<if>` | write/read `path_cost`, `priority`, `edge_port`, `link_type`, `root_guard`, `bpdu_guard`; `enabled` and `bpdu_guard_do_disable` written only with the row defaults |
+| CONFIG_DB | `VLAN_MEMBER\|<vlan>\|<if>` | read to decide `STP_PORT` create/delete |
 | APPL_DB | `STP_RSTP_INST_TABLE:0` | read-only state |
 | APPL_DB | `STP_RSTP_PORT_TABLE:<if>` | read-only state |
 
@@ -188,13 +199,13 @@ No new tables.
 | `/openconfig-spanning-tree:stp/global/config/enabled-protocol` | | CONFIG_DB | `STP\|GLOBAL.mode` | `RSTP` → `rstp`; empty/DELETE disables |
 | `/openconfig-spanning-tree:stp/global/state/enabled-protocol` | | CONFIG_DB | `STP\|GLOBAL.mode` | |
 | `/openconfig-spanning-tree:stp/rstp/config/hello-time` | | CONFIG_DB | `STP\|GLOBAL.hello_time` | default 2 on DELETE |
-| `/openconfig-spanning-tree:stp/rstp/state/hello-time` | | CONFIG_DB | `STP\|GLOBAL.hello_time` | |
+| `/openconfig-spanning-tree:stp/rstp/state/hello-time` | | APPL_DB | `STP_RSTP_INST_TABLE.root_hello_time` | Value in use (from the root bridge); CONFIG_DB `hello_time` when APPL_DB has no row |
 | `/openconfig-spanning-tree:stp/rstp/config/max-age` | | CONFIG_DB | `STP\|GLOBAL.max_age` | default 20 on DELETE |
-| `/openconfig-spanning-tree:stp/rstp/state/max-age` | | CONFIG_DB | `STP\|GLOBAL.max_age` | |
+| `/openconfig-spanning-tree:stp/rstp/state/max-age` | | APPL_DB | `STP_RSTP_INST_TABLE.root_max_age` | Value in use (from the root bridge); CONFIG_DB `max_age` when APPL_DB has no row |
 | `/openconfig-spanning-tree:stp/rstp/config/forwarding-delay` | | CONFIG_DB | `STP\|GLOBAL.forward_delay` | default 15 on DELETE |
-| `/openconfig-spanning-tree:stp/rstp/state/forwarding-delay` | | CONFIG_DB | `STP\|GLOBAL.forward_delay` | |
+| `/openconfig-spanning-tree:stp/rstp/state/forwarding-delay` | | APPL_DB | `STP_RSTP_INST_TABLE.root_forward_delay` | Value in use (from the root bridge); CONFIG_DB `forward_delay` when APPL_DB has no row |
 | `/openconfig-spanning-tree:stp/rstp/config/bridge-priority` | | CONFIG_DB | `STP\|GLOBAL.priority` | default 32768 on DELETE |
-| `/openconfig-spanning-tree:stp/rstp/state/bridge-priority` | | CONFIG_DB | `STP\|GLOBAL.priority` | |
+| `/openconfig-spanning-tree:stp/rstp/state/bridge-priority` | | APPL_DB | `STP_RSTP_INST_TABLE.bridge_priority` | CONFIG_DB `priority` when APPL_DB has no row |
 
 ## 4.2 RSTP Interfaces
 
@@ -223,16 +234,16 @@ No new tables.
 
 Read from APPL_DB when the native daemon has populated the row. Missing APPL_DB is not treated as a config failure.
 
-`root_address`, `desig_root`, and `desig_bridge` are IEEE 802.1 8-byte Bridge IDs packed as hex (2-byte priority followed by 6-byte MAC). There is no separate Redis priority field. UMF unpacks both OpenConfig `designated-*-priority` and `designated-*-address` from that one value.
+`bridge_address`, `root_address`, `desig_root`, and `desig_bridge` are IEEE 802.1 8-byte Bridge IDs packed as 16 hex digits (2-byte priority followed by 6-byte MAC, e.g. `8000022c95695468`). UMF unpacks OpenConfig `designated-*-priority` and `designated-*-address` from one value, and takes `bridge-address` from the MAC part of `bridge_address`.
 
 | OpenConfig YANG Node | DB Name | Table:Field | Notes |
 |----------------------|---------|-------------|-------|
-| `/openconfig-spanning-tree:stp/rstp/state/bridge-address` | APPL_DB | `STP_RSTP_INST_TABLE.bridge_address` | |
+| `/openconfig-spanning-tree:stp/rstp/state/bridge-address` | APPL_DB | `STP_RSTP_INST_TABLE.bridge_address` | MAC part of the packed Bridge ID |
 | `/openconfig-spanning-tree:stp/rstp/state/designated-root-priority` | APPL_DB | `STP_RSTP_INST_TABLE.root_address` | Packed IEEE Bridge ID |
 | `/openconfig-spanning-tree:stp/rstp/state/designated-root-address` | APPL_DB | `STP_RSTP_INST_TABLE.root_address` | Packed IEEE Bridge ID |
 | `/openconfig-spanning-tree:stp/rstp/state/root-cost` | APPL_DB | `STP_RSTP_INST_TABLE.root_path_cost` | |
-| `/openconfig-spanning-tree:stp/rstp/state/hold-time` | APPL_DB | `STP_RSTP_INST_TABLE.hold_time` | |
-| `/openconfig-spanning-tree:stp/rstp/state/root-port` | APPL_DB | `STP_RSTP_INST_TABLE.root_port` → port number from `STP_RSTP_PORT_TABLE` | |
+| `/openconfig-spanning-tree:stp/rstp/state/hold-count` | APPL_DB | `STP_RSTP_INST_TABLE.hold_time` | The native field is the 802.1w Transmit Hold Count (default 6), which is OpenConfig `hold-count`, not `hold-time` |
+| `/openconfig-spanning-tree:stp/rstp/state/root-port` | APPL_DB | `STP_RSTP_INST_TABLE.root_port` → port number from `STP_RSTP_PORT_TABLE` | Omitted when `root_port` is `Root` (this bridge is root) |
 | `/openconfig-spanning-tree:stp/rstp/interfaces/interface[name=<if>]/state/role` | APPL_DB | `STP_RSTP_PORT_TABLE.role` | |
 | `/openconfig-spanning-tree:stp/rstp/interfaces/interface[name=<if>]/state/port-state` | APPL_DB | `STP_RSTP_PORT_TABLE.port_state` | |
 | `/openconfig-spanning-tree:stp/rstp/interfaces/interface[name=<if>]/state/port-num` | APPL_DB | `STP_RSTP_PORT_TABLE.port_number` | |
@@ -264,8 +275,8 @@ Read from APPL_DB when the native daemon has populated the row. Missing APPL_DB 
 | `/openconfig-spanning-tree:stp/global/state/bpdu-guard` | not-supported |
 | `/openconfig-spanning-tree:stp/global/config/bpdu-filter` | not-supported |
 | `/openconfig-spanning-tree:stp/global/state/bpdu-filter` | not-supported |
-| `/openconfig-spanning-tree:stp/rstp/config/hold-count` | not-supported |
-| `/openconfig-spanning-tree:stp/rstp/state/hold-count` | not-supported |
+| `/openconfig-spanning-tree:stp/rstp/config/hold-count` | not-supported (no native config field or CLI) |
+| `/openconfig-spanning-tree:stp/rstp/state/hold-time` | not-supported (no native `dot1dStpHoldTime`; native `hold_time` is the Transmit Hold Count) |
 | `/openconfig-spanning-tree:stp/rstp/state/topology-changes` | not-supported |
 | `/openconfig-spanning-tree:stp/rstp/state/last-topology-change` | not-supported |
 | `/openconfig-spanning-tree:stp/interfaces/interface[name=<if>]/config/bpdu-filter` | not-supported |
@@ -289,7 +300,7 @@ PATCH /restconf/data/openconfig-spanning-tree:stp/global/config/enabled-protocol
 {"openconfig-spanning-tree:enabled-protocol": ["RSTP"]}
 ```
 
-Result: `STP|GLOBAL mode=rstp`.
+Result: `STP|GLOBAL mode=rstp` with default timers, and an `STP_PORT` row with the RSTP port defaults for every Ethernet / PortChannel VLAN member.
 
 PATCH hello-time:
 
@@ -301,35 +312,45 @@ PATCH /restconf/data/openconfig-spanning-tree:stp/rstp/config/hello-time
 Result: `STP|GLOBAL hello_time=1`.
 
 ## 5.3 gNMI Support
-Get, Set, Delete, and Subscribe on the supported paths in [Section 4](#4-openconfig-to-sonic-mapping-table). Subscribe maps Redis fields to YANG leaf names (`hello_time` → `hello-time`, `path_cost` → `cost`, `root_guard` → `guard`).
+Get, Set, Delete, and Subscribe on the supported paths in [Section 4](#4-openconfig-to-sonic-mapping-table). Subscribe maps Redis fields to YANG leaf names (`hello_time` → `hello-time`, `path_cost` → `cost`, `root_guard` → `guard`, `root_hello_time` → state `hello-time`, `hold_time` → `hold-count`). Packed bridge IDs notify both leaves (`root_address` → `designated-root-priority`, `designated-root-address`).
 
 # 6 Error Handling
 | Condition | Result |
 |-----------|--------|
 | `enabled-protocol` other than RSTP | InvalidArgs |
+| Enable RSTP while `mode` is `mst` or `pvst` | InvalidArgs (`<MST\|PVST> is already configured; disable <MST\|PVST> before enabling RSTP`) |
+| Port SET on an interface that fails the CLI checks | InvalidArgs (invalid name, IP configured, PortChannel member, or no VLAN) |
 | Timer / port SET while RSTP is not enabled | InvalidArgs (`set enabled-protocol to RSTP first`) |
 | `EDGE_AUTO` | InvalidArgs |
 | `guard LOOP` | InvalidArgs |
-| `/openconfig-spanning-tree:stp/mstp` or `/openconfig-spanning-tree:stp/rapid-pvst` | not-supported |
+| `/openconfig-spanning-tree:stp/mstp` or `/openconfig-spanning-tree:stp/rapid-pvst` | Rejected as an unknown path (InvalidArgs); `deviate not-supported` removes them from the schema |
 | Unknown interface GET | NotFound |
 | GET while `STP\|GLOBAL.mode` is not `rstp` | Empty tree (not an error) |
 
 # 7 Unit Test Cases
 ## 7.1 Functional
-1. PATCH `/openconfig-spanning-tree:stp/global/config/enabled-protocol` = `RSTP` writes `STP|GLOBAL mode=rstp`.
+1. PATCH `/openconfig-spanning-tree:stp/global/config/enabled-protocol` = `RSTP` writes `STP|GLOBAL mode=rstp` and a default `STP_PORT` row for the VLAN member port only; re-enabling while enabled keeps port config.
 2. PATCH `/openconfig-spanning-tree:stp/rstp/config/hello-time`, `/openconfig-spanning-tree:stp/rstp/config/max-age`, `/openconfig-spanning-tree:stp/rstp/config/forwarding-delay`, `/openconfig-spanning-tree:stp/rstp/config/bridge-priority` write the matching GLOBAL fields.
 3. PATCH `/openconfig-spanning-tree:stp/rstp/interfaces/interface[name=<if>]/config/cost` / `/openconfig-spanning-tree:stp/rstp/interfaces/interface[name=<if>]/config/port-priority` write `STP_PORT`.
 4. PATCH `/openconfig-spanning-tree:stp/interfaces/interface[name=<if>]/config/edge-port`, `/openconfig-spanning-tree:stp/interfaces/interface[name=<if>]/config/link-type`, `/openconfig-spanning-tree:stp/interfaces/interface[name=<if>]/config/guard` = `ROOT`, `/openconfig-spanning-tree:stp/interfaces/interface[name=<if>]/config/bpdu-guard` write `STP_PORT`.
 5. GET of `/openconfig-spanning-tree:stp/rstp/config/bridge-priority` and `/openconfig-spanning-tree:stp/rstp/config/hello-time` matches CONFIG_DB.
 6. DELETE of a timer leaf restores the default without deleting `STP|GLOBAL`.
-7. REPLACE of `/openconfig-spanning-tree:stp/rstp/config` keeps `mode=rstp`.
-8. REPLACE of RSTP interface cost keeps existing `edge_port` / `root_guard`.
-9. PATCH `port-priority` 0 is accepted (native range 0..240).
+7. REPLACE of `/openconfig-spanning-tree:stp/rstp/config` keeps `mode=rstp` and resets omitted timers to defaults.
+8. REPLACE of RSTP interface config keeps existing `edge_port` / `root_guard` and removes an omitted `port-priority`.
+9. PATCH `/openconfig-spanning-tree:stp` with both interface views writes the new `cost` and `edge-port` together.
+10. A native `priority` of 0 is omitted on GET.
+11. GET of `bridge-address`, `hold-count`, and state `hello-time` / `max-age` / `forwarding-delay` reads `STP_RSTP_INST_TABLE` (packed `bridge_address`, `hold_time`, `root_*` timers); config `hello-time` still reads CONFIG_DB.
+12. In RSTP mode, the first switched-vlan VLAN on a port creates its default `STP_PORT` row; switched-vlan DELETE of the last VLAN, or deleting the VLAN interface, deletes it. With RSTP disabled, VLAN changes do not create `STP_PORT`.
+13. DELETE `/openconfig-spanning-tree:stp/rstp` deletes `STP|GLOBAL` and all `STP_PORT` rows, including rows carrying `edge_port` and `link_type`.
 
 ## 7.2 Negative
 1. Non-RSTP `enabled-protocol` is rejected.
 2. `EDGE_AUTO` is rejected.
 3. `guard LOOP` is rejected.
-4. SET of `/openconfig-spanning-tree:stp/mstp` or `/openconfig-spanning-tree:stp/rapid-pvst` is not-supported.
+4. SET of `/openconfig-spanning-tree:stp/mstp` or `/openconfig-spanning-tree:stp/rapid-pvst` is rejected (paths removed by `deviate not-supported`).
 5. GET of an unknown ifname returns NotFound.
 6. DELETE `/openconfig-spanning-tree:stp/rstp` does not delete `STP|GLOBAL` when `mode` is `mst` or `pvst`.
+7. Enable RSTP while `mode` is `mst` is rejected.
+8. Port SET on a non-existent interface, an interface without a VLAN, a PortChannel member, or an L3 interface is rejected.
+9. PATCH `port-priority` 0 is rejected (OpenConfig range 1..240).
+10. GET of `/openconfig-spanning-tree:stp/rstp/state/hold-time` is rejected (not-supported).
