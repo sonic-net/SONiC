@@ -5,6 +5,8 @@
 | Rev | Date | Author(s) | Changes |
 |-----|------|-----------|---------|
 | v0.1 | 12/08/2026 | Yue Gao (yuega2@cisco.com) | Initial draft. A single generic ACL plugin hook patch (rule extension index, hook table with `fill` / `match` / `action` / `hash_mask` / `hash_fill`, per-packet extension data) replaces the feature patches 0018 (ingress port), 0019 (mirror), 0025 (outer VLAN) and the proposed 0030 (VXLAN inner source MAC rewrite). Rule features, API, validation and storage move to `sonic_ext`, attached through the `sonic_acl_add_replace` wrapper; upstream `acl_types.api` is unchanged. Extension qualifiers join the tuplemerge hash by borrowing key bytes the rule's upstream mask leaves at 0, identified by an opaque layout ID (§5.6). 0030 becomes a single lookup in the ACL egress node (§7.1). |
+| v0.2 | 12/08/2026 | Yue Gao (yuega2@cisco.com) | Rollout phases 1–5 implemented as one change set: hook patch `0016-acl-sonic-extension-hooks.patch`, `sonic_ext` ACL extension module, 0018/0019/0025 removed, sairedis on `sonic_acl_add_replace`. Design updated to the implementation: `validate_bind()` is called per extended rule, and the ACL plugin itself keeps `ACL_EXT_F_NO_REFLECT` / `ACL_EXT_F_MATCH` rules out of contexts with permit+reflect rules (§4.1.3, §5.3, §6.4); `ACL_EXT_PKT_F_NO_SESSION`, the per-worker `ext_cur_pkt` and the `ext_n_contexts` gate (§5.4); `acl_ext_get_list()` end-of-pool contract and hook registration at main-loop enter (§5.2); the API carries no VXLAN fields until phase 6 (§6.1); `sonic-ext { acl-ext off }` (§6.6); sairedis drops the deferred flag on egress tables (§8). |
+| v0.3 | 12/09/2026 | Yue Gao (yuega2@cisco.com) | VXLAN rewrite rules are split into outer IPv4 and IPv6 rules by sairedis, not by `sonic_ext`, so SAI entry counters stay correct. `sonic_acl_add_replace` installs rules one to one and in order; `DERIVED` is removed (§6.2, §6.3, §6.5, §7.1, §8). Inner IP fields don't decide the outer family, so both outer families are emitted for any inner family (§7.1, §8). |
 
 ## Table of Contents
 
@@ -238,12 +240,15 @@ extensions, the hash entries and the context flags all at once.
  acl_interface_set_acl_list (upstream API)
    → acl_interface_set_inout_acl_list(sw_if_index, is_input, acl_list)
    ├─ check every ACL in the list exists                           [upstream]
-   ├─ ◆ validate_bind(sw_if_index, is_input, acl_list)
-   │        [any ACL in acl_list: acl->ext_flags != 0]
-   │        sonic_ext rejects:
-   │          ACL_EXT_F_NO_REFLECT rule + any permit+reflect rule in the list
-   │          IN_PORT or deferred mirror on an egress binding
-   │        non-zero return → binding refused, nothing changed
+   ├─ acl_ext_validate_acl_vec(acl_list, sw_if_index, is_input)    [new]
+   │    [hooks registered]
+   │    ACL plugin rejects: an ACL_EXT_F_MATCH / NO_REFLECT rule and
+   │      a permit+reflect rule anywhere in the list
+   │    ◆ validate_bind(ext_index, sw_if_index, is_input)
+   │        [each rule: ext_index != ~0]
+   │        sonic_ext rejects IN_PORT or deferred mirror on egress
+   │    non-zero → binding refused, nothing changed
+   │    (acl_interface_set_acl_list checks both directions first)
    ├─ acl_plugin.set_acl_vec_for_context(lc_index, acl_list)       [upstream]
    │    hash_acl_unapply() / hash_acl_apply()                      [upstream]
    │    ctx->ext_flags / ext_fields = OR over the list's ACLs      [new]
@@ -361,7 +366,7 @@ Notes on the dataplane flow:
 | `match()` | `ACL_EXT_F_MATCH` | rule | worker, both matchers | once per candidate rule |
 | `action()` | `ACL_EXT_F_ACTION` | winning rule | worker, after decision | once per packet that matched a rule |
 | `hash_mask()` | `ACL_EXT_F_HASH` | rule | main thread, ACL add | once per rule |
-| `validate_bind()` | any ACL in the list with `ext_flags != 0`; checks `ACL_EXT_F_NO_REFLECT` | ACL | main thread, bind | once per bind |
+| `validate_bind()` | `ext_index != ~0` | rule | main thread, bind and replace of a bound ACL | once per extended rule per binding |
 | `release()` | `ext_index != ~0` | rule | main thread, replace / delete | once per extended rule |
 | `format()` | `ext_index != ~0` | rule | main thread, CLI | per rule shown |
 
@@ -369,7 +374,7 @@ Notes on the dataplane flow:
 
 ## 5. ACL Plugin Hook Patch
 
-New patch: `vppbld/patches/00NN-acl-sonic-extension-hooks.patch`. It
+New patch: `vppbld/patches/0016-acl-sonic-extension-hooks.patch`. It
 replaces 0018, 0019 and 0025. It touches `acl.c`, `acl.h`, `types.h`,
 `lookup_context.[ch]`, `public_inlines.h`, `hash_lookup.c`, `fa_node.h`
 and `dataplane_node.c`, and adds one new header, `acl_ext.h`. It does **not**
@@ -388,10 +393,10 @@ typedef struct
 } acl_rule_t;
 
 /* acl_ext.h */
-#define ACL_EXT_F_MATCH      (1 << 0) /* qualifier: fill() + match()         */
+#define ACL_EXT_F_MATCH      (1 << 0) /* qualifier: fill() + match(); implies NO_REFLECT */
 #define ACL_EXT_F_ACTION     (1 << 1) /* post-match action: action()         */
 #define ACL_EXT_F_HASH       (1 << 2) /* hash key bits: hash_mask(), hash_fill() */
-#define ACL_EXT_F_NO_REFLECT (1 << 3) /* validate_bind() refuses reflect rules */
+#define ACL_EXT_F_NO_REFLECT (1 << 3) /* never in a context with reflect rules */
 ```
 
 `ext_flags` tells the ACL plugin **which callbacks** a rule needs.
@@ -422,6 +427,9 @@ a field it already has in cache:
 | `ace_mask_type_entry_t.ext_layout` | Opaque borrowed-byte layout ID shared by every rule in the mask type (tuplemerge places rules only into a mask type with an equal layout ID) | gate for and argument to `hash_fill()` |
 
 The context fields replace `has_outer_vlan_rules` and `has_in_ports_rules`.
+`acl_main_t.ext_n_contexts` counts the contexts whose `ext_flags` is
+non-zero; the dataplane tests it once per frame, so a system without
+extended rules bound anywhere skips every per-packet extension step.
 
 `ext_index`, `ext_flags` and `ext_fields` are stored in `acl_rule_t` and
 not in a side table, so the matcher reads them from the cache line it already loaded for
@@ -430,8 +438,8 @@ the rule.
 ### 5.2 Exported Functions
 
 All are `__clib_export` and resolved by `sonic_ext` with
-`vlib_get_plugin_symbol ("acl_plugin.so", ...)`, as in
-`sonic_ext.c` today for `acl_register_deferred_mirror_stamp`.
+`vlib_get_plugin_symbol ("acl_plugin.so", ...)`, as `sonic_ext.c` did
+for 0019's `acl_register_deferred_mirror_stamp`.
 
 ```c
 /* Register the hook table. One owner only; returns -1 if already set. */
@@ -452,10 +460,16 @@ int acl_ext_add_list (u32 count, vl_api_acl_rule_t rules[],
                       const acl_ext_rule_t ext[],
                       u32 *acl_list_index, u8 *tag);
 
-/* Read back a list for dump: upstream-format rules plus ext indices. */
+/* Read back a list for dump: upstream-format rules plus ext indices.
+ * VNET_API_ERROR_NO_SUCH_ENTRY for a free index, INVALID_VALUE past the
+ * last ACL, so a dump of all ACLs walks indices until INVALID_VALUE. */
 int acl_ext_get_list (u32 acl_list_index, vl_api_acl_rule_t **rules,
                       u32 **ext_index, u8 **tag);
 ```
+
+`acl_init()` zeroes `acl_main`, hooks included, and plugin init order isn't
+guaranteed, so `sonic_ext` registers from its main-loop-enter function,
+after every init function has run.
 
 `acl_add_list()` becomes a thin wrapper around `acl_ext_add_list()` with
 `ext == NULL`, so the upstream `acl_add_replace` handler is
@@ -476,7 +490,9 @@ typedef struct
 
   /* [rule: ACL_EXT_F_MATCH] Once per candidate rule, in both matchers,
    * after the upstream address and protocol checks pass and before the
-   * non-first-fragment shortcut. Non-zero = qualifier holds. */
+   * non-first-fragment shortcut. Non-zero = qualifier holds. pkt is NULL
+   * for callers outside the ACL nodes (acl_plugin_match_5tuple from other
+   * plugins); the owner must then fail closed. */
   int (*match) (u32 ext_index, const fa_5tuple_t *t,
                 const acl_ext_pkt_t *pkt);
 
@@ -501,11 +517,13 @@ typedef struct
   int (*hash_fill) (const acl_ext_pkt_t *pkt, u16 ext_layout, int is_ip6,
                     const fa_5tuple_t *mask, fa_5tuple_t *key);
 
-  /* [any ACL in acl_list: acl->ext_flags != 0] At bind, with the full
-   * list of ACLs for that direction. Checks ACL_EXT_F_NO_REFLECT and
-   * direction limits. Non-zero rejects the binding. */
-  int (*validate_bind) (u32 sw_if_index, int is_input,
-                        const u32 *acl_list);
+  /* [rule: ext_index != ~0] Before the rule is bound to an interface
+   * direction: at bind, and at replace of an ACL that is already bound
+   * (interface contexts and other users' contexts alike). Direction
+   * limits only; the ACL plugin checks NO_REFLECT itself, because it
+   * needs every ACL in the list. Non-zero rejects the bind or replace,
+   * which then changes nothing. */
+  int (*validate_bind) (u32 ext_index, u32 sw_if_index, int is_input);
 
   /* [rule: ext_index != ~0] Once per rule being freed by ACL replace or
    * delete, through ANY API, including upstream acl_add_replace. */
@@ -538,11 +556,26 @@ typedef struct
  * ingress IN_PORT rule naming the parent of a bridged sub-interface, as
  * 0018/0025 handle today): match it with the linear matcher instead. */
 #define ACL_EXT_PKT_F_FORCE_LINEAR (1 << 0)
+/* Set by the ACL plugin after fill () in a context with MATCH rules: skip
+ * the session cache for this packet. */
+#define ACL_EXT_PKT_F_NO_SESSION (1 << 15)
 
 /* fa_node.h, acl_fa_per_worker_data_t */
+const acl_ext_pkt_t *ext_cur_pkt;   /* the packet in the rule lookup */
 CLIB_CACHE_LINE_ALIGN_MARK (ext_pkts_start);
 acl_ext_pkt_t ext_pkts[VLIB_FRAME_SIZE];
 ```
+
+`acl_ext_pkt_t` lives in `fa_node.h` next to the per-worker data that
+embeds it. The matchers reach the current entry through the per-worker
+`ext_cur_pkt` rather than a new argument, so `acl_plugin_match_5tuple*()`
+and the methods table other plugins use keep their upstream signatures;
+outside the ACL nodes it is NULL.
+
+`FORCE_LINEAR` is also copied into a reserved bit of the packet's own
+5-tuple (`fa_packet_info_t.ext_force_linear`), because the matcher's
+hash-or-linear choice reads only the tuple. The session key doesn't
+include that word, so session hashing is unaffected.
 
 The array is cache-line aligned, so each entry occupies exactly one cache
 line and the owner's overlay may use 8-byte aligned fields.
@@ -1216,6 +1249,12 @@ define sonic_acl_details
 };
 ```
 
+Phases 1–5 ship the API without the `SONIC_ACL_EXT_VXLAN_INNER_SMAC` flag
+and the VXLAN fields; phase 6 appends them. Both flag types are declared
+`enumflag`, so clients can combine bits. The C macros in `sonic_ext`'s
+`acl_ext.h` are named `SONIC_ACL_F_*` and `SONIC_ACL_MIRROR_*`, so they
+don't clash with the generated enum constants.
+
 Binding ACLs to interfaces and deleting them still use upstream
 `acl_interface_set_acl_list` and `acl_del`. No wrapper is needed, because
 the ACL plugin calls `validate_bind` and `release` for those paths itself.
@@ -1227,28 +1266,31 @@ vl_api_sonic_acl_add_replace_t_handler (mp):
   for i in 0..count-1:
     rv = sonic_acl_ext_validate (&mp->r[i].rule, &mp->r[i].ext)
     if rv: reply rv; return
-  n = 0
   for i in 0..count-1:
-    if mp->r[i].ext.flags & VXLAN_INNER_SMAC:
-      expand into two VPP rules, outer IPv4 then outer IPv6 (see 7.1);
-      each gets its own ext entry, the second marked DERIVED
-    rules[n], ext[n] for each resulting VPP rule:
+    rules[i] = mp->r[i].rule
     if mp->r[i].ext.flags == 0:
-      ext[n] = { ~0, 0, 0 }
+      ext[i] = { ~0, 0, 0 }
     else:
-      ext[n].ext_index  = pool_get (sem->acl_exts)  ← decoded, host byte order
-      ext[n].ext_flags  = sonic_acl_ext_to_acl_flags (ext)
+      ext[i].ext_index  = pool_get (sem->acl_exts)  ← decoded, host byte order
+      ext[i].ext_flags  = sonic_acl_ext_to_acl_flags (ext)
                           (IN_PORT → MATCH|HASH, OUTER_VLAN → MATCH|NO_REFLECT,
                            MIRROR → ACTION,
                            VXLAN_INNER_SMAC → MATCH|HASH|ACTION|NO_REFLECT)
-      ext[n].ext_fields = sonic_acl_ext_to_fields (ext)
+      ext[i].ext_fields = sonic_acl_ext_to_fields (ext)
                           (IN_PORT → RX_PORT, OUTER_VLAN → OUTER_VLAN,
                            VXLAN_INNER_SMAC → VXLAN)
-  rv = acl_ext_add_list (n, rules[], ext, &acl_index, tag)
+  rv = acl_ext_add_list (count, rules[], ext, &acl_index, tag)
   if rv:
-    free every ext[n].ext_index != ~0
+    free every ext[i].ext_index != ~0
   reply rv, acl_index
 ```
+
+The handler installs exactly the rules it receives, in order: request rule
+`i` is VPP rule `i` of the ACL. `sonic_ext` never adds, drops or reorders
+rules. sairedis relies on this to read per-entry counters (see
+[Section 8](#8-control-plane-sai-vpp-changes)): a SAI entry that needs
+several VPP rules is expanded by sairedis into contiguous rules, and its
+counter is the sum over them.
 
 The handler isn't marked thread-safe, so VPP runs it with the worker
 barrier held. Workers resume only after the rules, their `ext_index`
@@ -1266,8 +1308,8 @@ currently scattered through 0018, 0019 and 0025:
 - the mirror flags are known, and a mirror extension requires `is_permit == 1`;
 - a rule with a qualifier doesn't use `is_permit == 2` (permit+reflect);
 - a VXLAN rewrite rule sets no upstream match field except an optional
-  destination port, and a protocol of 0 or 17 (`sonic_ext` sets 17 when
-  there is a destination port, else 0). Outer
+  destination port, and a protocol of 17 if it has a destination port,
+  else 0 (sairedis sets it, see 7.1). Outer
   prefixes and the source port are rejected, because their key bytes carry
   the inner IPs and the VNI. The rule has no other extension, a VNI and
   VNI mask within 24 bits, and inner prefixes of one family.
@@ -1283,7 +1325,7 @@ typedef struct
   u16 outer_vlan_id_mask;
   u32 mirror_sw_if_index;
   u32 mirror_flags;
-  /* SONIC_ACL_EXT_VXLAN_INNER_SMAC; DERIVED marks the outer-IPv6 copy */
+  /* SONIC_ACL_EXT_VXLAN_INNER_SMAC */
   u32 vxlan_vni;
   u32 vxlan_vni_mask;
   ip6_address_t inner_src, inner_src_mask;  /* layout of 7.1 */
@@ -1307,11 +1349,17 @@ bookkeeping in `sonic_ext` and no stale entry after a replace.
 
 ### 6.4 Bind-Time Validation
 
-`acl_interface_set_inout_acl_list()` calls `validate_bind()` before it
-changes anything. `sonic_ext` rejects:
+`acl_ext_validate_acl_vec()` runs before a bind
+(`acl_interface_set_inout_acl_list()`, both directions of
+`acl_interface_set_acl_list` first), before `set_acl_vec_for_context()` for
+other users' contexts, and before a replace of an ACL that is already bound,
+for every context that uses it. It changes nothing on failure. The ACL
+plugin itself rejects a context that mixes an `ACL_EXT_F_MATCH` or
+`ACL_EXT_F_NO_REFLECT` rule with any permit+reflect rule, in any ACL of
+that direction (currently in 0025's `lookup_context.c`); it needs the whole
+list, which a per-rule hook doesn't see. `validate_bind()` then runs per
+extended rule, and `sonic_ext` rejects:
 
-- a context that mixes a qualifier rule with any permit+reflect rule, in
-  any ACL of that direction (currently in 0025's `lookup_context.c`);
 - `SONIC_ACL_EXT_IN_PORT` on an egress binding, where the ingress port is
   not meaningful;
 - deferred mirror on an egress binding;
@@ -1325,11 +1373,9 @@ changes anything. `sonic_ext` rejects:
 - `show sonic-ext acl-ext` prints the pool size and per-feature rule
   counts.
 - `sonic_acl_dump` uses `acl_ext_get_list()` and fills in `ext` from the
-  pool. It skips rules whose entry is marked `DERIVED`, and reports VXLAN
-  rewrite rules with only the upstream fields sairedis set (an optional
-  destination port), without the derived protocol, so the dump round-trips what
-  sairedis sent. Upstream `acl_dump` keeps working and shows the VPP
-  rules as installed, including the derived ones.
+  pool. Rules are installed as sent, so the dump round-trips what sairedis
+  sent, rule for rule. Upstream `acl_dump` keeps working and shows the same
+  rules without their extensions.
 
 ### 6.6 Fallback Without sonic_ext
 
@@ -1339,7 +1385,7 @@ are registered:
 | Case | ACL plugin | Rules with extensions |
 |---|---|---|
 | `sonic_ext` not loaded | `acl_ext_register()` never called | None can exist: only `sonic_acl_add_replace` sets `ext_index`, and that message isn't registered |
-| `sonic_ext` loaded, ACL extensions disabled (`sonic-ext { acl-ext disable }` in startup.conf) | `sonic_ext` doesn't register hooks | `sonic_acl_add_replace` accepts rules with `ext.flags == 0` and rejects any rule with an extension (`VNET_API_ERROR_FEATURE_DISABLED`) |
+| `sonic_ext` loaded, ACL extensions disabled (`sonic-ext { acl-ext off }` in startup.conf; a VPP-owned entry in `foreach_sonic_ext_feature`, so `show sonic-ext` and `sonic_ext_feature_get` report it) | `sonic_ext` doesn't register hooks | `sonic_acl_add_replace` accepts rules with `ext.flags == 0` and rejects any rule with an extension (`VNET_API_ERROR_FEATURE_DISABLED`) |
 | ACL plugin not loaded | n/a | `vlib_get_plugin_symbol()` returns NULL; `sonic_ext` logs a warning and rejects `sonic_acl_add_replace` |
 
 Invariants that make this safe:
@@ -1421,14 +1467,22 @@ VXLAN fields (VNI, inner IPs, replacement MAC) go into a
 `SONIC_ACL_EXT_VXLAN_INNER_SMAC` extension. A destination port from the
 SONiC rule (`L4_DST_PORT`, `SAI_ACL_ENTRY_ATTR_FIELD_L4_DST_PORT`) goes into
 the upstream rule's destination port range, through the existing
-translation. sairedis adds nothing that isn't in the SONiC rule. `sonic_ext`
-expands each rule into two adjacent VPP rules, which keeps the rule order:
+translation. sairedis matches no field that isn't in the SONiC rule. Like
+any rule without an outer family, the entry is expanded by sairedis, in
+`expandAclRuleVariants()`, into two adjacent VPP rules, one per outer
+family, each with its own copy of the extension. This keeps the rule order,
+and keeps the entry on a contiguous range of VPP rules for its counter.
+`sonic_ext` installs both as sent. The outer and inner families are
+independent (an outer IPv6 tunnel can carry inner IPv4, and the reverse),
+so the inner IP fields go only into the extension and don't decide the
+outer family; both outer rules are always emitted, whatever the inner
+family:
 
 | VPP rule field | Value | Reason |
 |---|---|---|
-| `is_ipv6` | 0 in the first rule, 1 in the second (marked `DERIVED`) | A rule only matches packets of its own outer family |
+| `is_ipv6` | 0 in the first rule, 1 in the second | A rule only matches packets of its own outer family |
 | Source and destination prefix | `0/0` | Outer addresses aren't matched, which frees the address area |
-| `proto` | 17 if the SONiC rule has a destination port, else 0 | `fill()` already requires outer UDP. Upstream compares ports only for rules that set a protocol, so 17 is needed only to make the configured port count |
+| `proto` | 17 if the SONiC rule has a destination port, else 0 | `fill()` already requires outer UDP. Upstream compares ports only for rules that set a protocol, so 17 is needed only to make the configured port count. sairedis sets 17 here instead of fanning a port-only entry out into a TCP and a UDP rule, as it does for other rules |
 | Source port | 0–65535 | The VXLAN source port is flow entropy; a zero mask frees `l4.port[0]` |
 | Destination port | As configured in the SONiC rule; 0–65535 if not configured | A native field when present |
 | `is_permit` | 1 | Rewrite, then permit, as in 0030 |
@@ -1567,7 +1621,9 @@ because `current_data` doesn't move between pass 1 and the action. It
 updates the outer UDP checksum incrementally unless the checksum is 0 or
 offloaded, writes the new inner source MAC (0030's
 `acl_vxlan_rewrite_inner_src_mac()`), and returns 1. Matched rewrite rules
-show up in the per-rule ACL counters like any other rule.
+show up in the per-rule ACL counters like any other rule. The SAI entry's
+counter sums its two outer-family rules, through the existing
+base index and rule count that sairedis keeps per entry.
 
 #### Behavior compared with 0030
 
@@ -1599,9 +1655,10 @@ sairedis maps `SAI_ACL_ENTRY_ATTR_FIELD_TUNNEL_VNI`,
 `SAI_ACL_ENTRY_ATTR_ACTION_SET_INNER_SRC_MAC` into the extension. Fields
 the rule doesn't configure are left unset. `SAI_ACL_ENTRY_ATTR_FIELD_L4_DST_PORT`,
 if configured, goes into the upstream destination port range as it does
-for any rule. sairedis doesn't add a UDP port or any other field of its
-own. The outer UDP and I flag requirements come from `fill()`, not from
-rule fields.
+for any rule. sairedis doesn't add a UDP port or any other match field of
+its own; it only splits the entry by outer family and sets `proto` to 17
+when a port is configured, as described above. The outer UDP and I flag
+requirements come from `fill()`, not from rule fields.
 
 #### Alternatives considered
 
@@ -1628,13 +1685,19 @@ rule fields.
 
 **`src/sonic-sairedis/vslib/vpp/vppxlate/SaiVppXlate.[ch]`**
 
-- `vpp_acl_rule_t` keeps its current fields (`in_sw_if_index`,
-  `mirror_action`, `outer_vlan_id`, ...) so `SwitchVppAcl.cpp` doesn't change
-  much.
-- `vpp_acl_add_replace()` always sends `sonic_acl_add_replace`. Each rule
-  maps to `rule` (upstream fields) plus `ext` (SONiC fields, with `flags`
-  set from whichever SONiC fields are non-zero).
-- Add `vpp_sonic_acl_dump()` for warm-boot reconciliation and debugging.
+- `vpp_acl_rule_t` keeps `in_hwif_name` and `outer_vlan_id[_mask]`. The
+  packed `mirror_action` and `VPP_ACL_ACTION_PERMIT_MIRROR` are replaced by
+  `mirror`, `mirror_sw_if_index` and `mirror_flags`
+  (`VPP_ACL_MIRROR_F_DEFERRED`); a mirror rule is a plain permit.
+- `vpp_acl_add_replace()` sends `sonic_acl_add_replace`. Each rule maps to
+  `rule` (upstream fields) plus `ext`, whose flags are set only for the
+  fields in use; the ext is zeroed first, since the message allocator
+  clears only the fixed part. Without the API (see
+  [Section 6.6](#66-fallback-without-sonic_ext)) it sends upstream
+  `acl_add_replace` if no rule needs an extension, and otherwise returns
+  `-ENOTSUP`, which the SAI layer reports as `SAI_STATUS_NOT_SUPPORTED`.
+- `vpp_sonic_acl_dump()` is deferred until a consumer (warm-boot
+  reconciliation) needs it.
 - Interface binding and ACL delete keep using the existing calls.
 
 **`src/sonic-sairedis/vslib/vpp/SwitchVppAcl.cpp`**
@@ -1642,11 +1705,35 @@ rule fields.
 - No change in attribute translation for existing features.
 - Remove the encoding of mirror destination and flags into one packed
   `mirror_action` word. The extension has separate fields.
+- An egress table already drops `IN_PORTS` entries. It now also clears the
+  deferred flag of `MIRROR_EGRESS` entries, because VPP rejects a deferred
+  mirror on an egress binding (NEG-02): there the ACL node already sees the
+  post-rewrite packet, so an immediate clone gives the same copy, and only
+  ingress deferred mirrors count toward enabling `sonic-ext-egress-mirror`.
 - VXLAN rewrite entries: map the tunnel VNI, inner IP and
   `ACTION_SET_INNER_SRC_MAC` attributes into
   `SONIC_ACL_EXT_VXLAN_INNER_SMAC`. A configured `L4_DST_PORT` uses the
-  existing upstream translation; sairedis adds no fields of its own (see
-  [Section 7.1](#71-patch-0030-vxlan-inner-source-mac-rewrite)).
+  existing upstream translation with `proto` 17. `expandAclRuleVariants()`
+  splits the entry into an outer IPv4 and an outer IPv6 rule, each with
+  the extension (see
+  [Section 7.1](#71-patch-0030-vxlan-inner-source-mac-rewrite)). Two
+  changes to the existing translation are needed for these entries:
+  - `getAclRuleIpFamily()` today treats `INNER_SRC_IP` / `INNER_DST_IP`
+    as IPv4 and their IPv6 variants as IPv6, which would emit only one
+    outer family. For a VXLAN rewrite entry the inner fields are excluded
+    from the outer family, so an inner IPv4 prefix still gets an outer
+    IPv6 rule and vice versa.
+  - `proto` 17 is set before `expandAclRuleVariants()`, so the port-only
+    TCP/UDP fan-out doesn't add a TCP rule.
+- **Counters.** All expansion stays in sairedis. An entry's VPP rules are
+  contiguous from `vpp_rule_base_index`, and `getAclEntryStats()` sums the
+  per-rule counters over `num_rules`. This already covers the IPv4/IPv6,
+  TCP/UDP and `IN_PORTS` fan-outs. It holds because VPP installs the rules
+  of `sonic_acl_add_replace` one to one and in order
+  ([Section 6.2](#62-addreplace-handler-and-atomicity)). A design in which
+  `sonic_ext` expanded rules itself would shift the indices of the
+  expanded entry and of every later entry in the ACL, and sairedis would
+  report wrong counters for them.
 
 **Version coupling**
 
@@ -1724,22 +1811,25 @@ rewrite rule for each VXLAN packet.
 
 | File | Change |
 |---|---|
-| `vppbld/patches/00NN-acl-sonic-extension-hooks.patch` | **New**: hooks, exports, `acl_ext.h` |
+| `vppbld/patches/0016-acl-sonic-extension-hooks.patch` | **New**: hooks, exports, `acl_ext.h` |
 | `vppbld/patches/0018-*.patch`, `0019-*.patch`, `0025-acl-*.patch` | **Removed** |
 | `vppbld/patches/0030-acl-rewrite-vxlan-inner-source-mac.patch` (PR #358) | **Not merged**; replaced by the extension in [Section 7.1](#71-patch-0030-vxlan-inner-source-mac-rewrite) |
 | `vppbld/patches/series` | Replace three entries with one |
+| `rules/vpp.mk` | Bump `VPP_VERSION` |
 | `vppbld/plugins/src/sonic_ext/sonic_ext_acl.api` | **New** API |
 | `vppbld/plugins/src/sonic_ext/acl_ext.[ch]` | **New**: registration, pool, `fill` / `match` / `action` / `hash_*` / `validate_bind` / `release` |
 | `vppbld/plugins/src/sonic_ext/acl_ext_api.c` | **New**: `sonic_acl_add_replace`, `sonic_acl_dump` handlers |
 | `vppbld/plugins/src/sonic_ext/outer_vlan.h` | Moved from 0025 |
 | `vppbld/plugins/src/sonic_ext/vxlan_inner.h` | From PR #358's `vxlan_rewrite.h`: VXLAN parser without the `vxlan-input` registration check, and the inner MAC rewrite with incremental UDP checksum |
-| `vppbld/plugins/src/sonic_ext/sonic_ext.c` | Replace deferred-mirror registration with `acl_ext_register()`; keep the deferred stamp logic, now called from `action()` |
-| `vppbld/plugins/src/sonic_ext/cli.c` | `show sonic-ext acl-ext` |
+| `vppbld/plugins/src/sonic_ext/sonic_ext.c` | Replace deferred-mirror registration with `acl_ext_register()` at main-loop enter; keep the deferred stamp logic, now called from `action()` |
+| `vppbld/plugins/src/sonic_ext/sonic_ext.h` | `acl-ext` startup feature; extension pool and resolved ACL plugin symbols |
+| `vppbld/plugins/src/sonic_ext/acl_ext.c` | Also `show sonic-ext acl-ext` |
 | `vppbld/plugins/src/sonic_ext/CMakeLists.txt` | Add new sources and API file |
 | `vppbld/plugins/tests/sonic_ext/test_sonic_acl_ext.py` | **New**; absorbs `test_acl_outer_vlan.py` |
-| `vppbld/vpp_version` | Bump |
-| `src/sonic-sairedis/vslib/vpp/vppxlate/SaiVppXlate.[ch]` | Use `sonic_acl_add_replace` and `sonic_acl_dump` |
-| `src/sonic-sairedis/vslib/vpp/SwitchVppAcl.cpp` | Drop packed `mirror_action` encoding; map VXLAN rewrite attributes |
+| `vppbld/plugins/tests/sonic_ext/test_sonic_ext_everflow.py`, `test_native_vlan_filter.py`, `test_sonic_ext_trim.py` | Use `sonic_acl_add_replace` |
+| `src/sonic-sairedis/vslib/vpp/vppxlate/SaiVppXlate.[ch]` | Use `sonic_acl_add_replace`, upstream `acl_add_replace` when the API is absent; unpacked mirror fields |
+| `src/sonic-sairedis/vslib/vpp/SwitchVppAcl.cpp` | Drop packed `mirror_action` encoding; phase 6: map VXLAN rewrite attributes and split the entry into outer IPv4 and IPv6 rules |
+| `src/sonic-sairedis/unittest/vslib/TestSwitchVppAclRules.cpp` | Unpacked mirror fields |
 
 ---
 
@@ -1759,7 +1849,7 @@ rewrite rule for each VXLAN packet.
 | EXT-08 | `acl_del` of an extended ACL | Pool returns to its previous size |
 | EXT-09 | `sonic_acl_dump` after add and replace | Round-trips all fields |
 | EXT-10 | Random rule sets mixing native, borrowed-byte and plain rules (including TCP-port rules next to `proto == 0` borrowed-port rules, any-port UDP rules next to VXLAN rewrite rules, and rewrite rules under both outer families with inner IPv4 and IPv6 prefixes and VNI masks) and random packets; classify each packet with hash matching and with linear matching | Identical ACL index, rule index and action for every packet; tuplemerge never mixes `ext_layout` values in one mask type |
-| EXT-11 | VXLAN rewrite on egress: outer IPv4 and IPv6, inner IPv4 and IPv6, inner VLAN tags, exact VNI, VNI mask, any VNI, inner prefix and no inner prefix | Inner source MAC replaced only on matching packets; outer UDP checksum valid (zero, computed and offloaded cases); rule counter increments |
+| EXT-11 | VXLAN rewrite on egress: all four outer/inner family combinations (a rule with an inner IPv4 prefix also matches under outer IPv6, and the reverse), inner VLAN tags, exact VNI, VNI mask, any VNI, inner prefix and no inner prefix | Inner source MAC replaced only on matching packets; outer UDP checksum valid (zero, computed and offloaded cases); rule counter increments; `sonic_acl_dump` returns the rules as sent; the SAI entry counter sums outer IPv4 and IPv6 hits |
 | EXT-12 | VXLAN rewrite on a switch with no local VTEP (`vxlan-input` not registered); rules with and without `L4_DST_PORT`; VXLAN on 4789 and on another port | Rewrite applies to transit VXLAN. A rule with `L4_DST_PORT` matches only that port; a rule without it matches VXLAN on any UDP port |
 | EXT-13 | Packets that must not be rewritten: VXLAN with the I flag clear, plain UDP to the VXLAN port with too short a payload, other UDP and TCP traffic, non-first IPv4 fragments of a VXLAN packet | No rewrite; ordinary rules in the same list still match as before |
 | EXT-14 | Rewrite rule before and after an ordinary rule that matches the same VXLAN packet | First match wins in both orders, same as PR #358 |
@@ -1793,7 +1883,8 @@ rewrite rule for each VXLAN packet.
 ## 13. Rollout Plan
 
 Each phase is one PR to sonic-platform-vpp with its matching sairedis PR,
-and each bumps `VPP_VERSION`.
+and each bumps `VPP_VERSION`. Phases 1–5 were delivered together as a
+single change set (v0.2); phase 6 follows separately.
 
 1. **Hooks and API.** Add the hook patch and `sonic_ext_acl.api`, with no
    features migrated yet. 0018, 0019 and 0025 stay in place and the hook
