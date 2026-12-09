@@ -1,4 +1,4 @@
-# OpenConfig Model Support for SONiC QoS Feature
+# OpenConfig Model Support for SONiC QoS Queue Counters Feature
 
 # High Level Design Document
 #### Rev 0.1
@@ -69,7 +69,7 @@ OpenConfig to SONiC mapping tables: [Section 4](#4-openconfig-to-sonic-mapping-t
 | 0.1 | 09/17/2026 | Anukul Verma | Initial version. |
 
 # About this Manual
-This document provides general information about the OpenConfig management of QoS in SONiC corresponding to the openconfig-qos.yang module. It describes how OpenConfig **per-queue egress counters** are read from COUNTERS_DB over REST and gNMI. Current HLD and implementation scope is **GET and Subscribe only** (SAMPLE). OpenConfig QoS configuration (classifiers, forwarding-groups, global queues, scheduler-policies, buffer-allocation-profiles, queue-management-profiles, packet-trim, interface input, and output scheduler/classifiers) is not supported.
+This document provides general information about the OpenConfig management of **QoS queue egress counters** in SONiC corresponding to the openconfig-qos.yang module. It describes how those counters are read from COUNTERS_DB over REST and gNMI. Current HLD and implementation scope is **GET and Subscribe only** (SAMPLE) of per-queue egress stats. It is **not** a full OpenConfig QoS policy model: classifiers, forwarding-groups, global queues, scheduler-policies, buffer-allocation-profiles, queue-management-profiles, packet-trim, interface input, and output scheduler/classifiers are not supported.
 
 QoS operational state is queried under:
 /qos
@@ -80,7 +80,7 @@ QoS operational state is queried under:
 | Management Framework.md | UMF architecture (REST, gNMI, translib, transformers) |
 
 # Scope
-- This document describes the high level design of OpenConfig **QoS** operational-state mapping in SONiC.
+- This document describes the high level design of OpenConfig **QoS queue counters** operational-state mapping in SONiC.
 - **In scope:** REST and gNMI GET, and gNMI Subscribe (SAMPLE), on supported `/qos` YANG paths. Physical PORT interfaces that have at least one `COUNTERS_QUEUE_NAME_MAP` entry; per-queue egress counters from COUNTERS_DB `COUNTERS:<oid>`.
 - **Out of scope:** SONiC KLISH CLI and native SONiC CLI for QoS; OpenConfig SET/POST/PUT/PATCH/DELETE on `/qos`; `/qos/config` and `/qos/state`; classifiers, forwarding-groups, global queues, scheduler-policies, buffer-allocation-profiles, queue-management-profiles, packet-trim; interface `input`; output `config`/`state`, classifiers, and scheduler-policy; queue `queue-management-profile`, `max-queue-len`, `avg-queue-len`, `ecn-selected-pkts`, `ecn-selected-octets`; `interface-ref` config and `subinterface`; PortChannel, VLAN, and dotted subinterface ids.
 - OpenConfig xpath root:
@@ -214,7 +214,7 @@ flowchart LR
 ```
 
 ### 3.1.4 Southbound Programming
-qosorch and syncd program ASIC queues and publish `COUNTERS_QUEUE_NAME_MAP` plus `COUNTERS:<oid>` in COUNTERS_DB. This `/qos` OpenConfig module **reads** those tables only; it does not program schedulers, WRED, or maps.
+qosorch and syncd program ASIC queues and publish `COUNTERS_QUEUE_NAME_MAP` plus `COUNTERS:<oid>` in COUNTERS_DB when **queue flex-counter polling** is enabled. This `/qos` OpenConfig module **reads** those tables only; it does not program schedulers, WRED, or maps. If queue flex-counter polling is disabled, `COUNTERS_QUEUE_NAME_MAP` / `COUNTERS:<oid>` are empty and GET of `/qos` looks empty — clients cannot distinguish “no QoS queues” from “counters not being collected.”
 
 ### 3.1.5 Mapping Table and Unit Tests
 - **OpenConfig → SONiC mapping:** [Section 4](#4-openconfig-to-sonic-mapping-table).
@@ -233,7 +233,7 @@ PORT|Ethernet0
   admin_status: up
 ```
 
-A PORT row is listed under `/qos` only when `COUNTERS_QUEUE_NAME_MAP` has at least one `<port>:<qid>` field for that port.
+A PORT row is listed under `/qos` only when `COUNTERS_QUEUE_NAME_MAP` has at least one `<port>:<qid>` field for that port. Those NAME_MAP and `COUNTERS:<oid>` rows appear only while queue flex-counter polling is on.
 
 ### 3.2.2 APP DB
 No APP DB tables are used for OpenConfig `/qos`.
@@ -427,7 +427,7 @@ Not supported.
 Not supported.
 
 ### 5.3.4 SUBSCRIBE
-Subscribe is SAMPLE only (`subscribe-on-change` disabled on the queue tree). Minimum sample interval is 5 seconds. Wildcard interface and queue keys are permitted.
+Subscribe is SAMPLE only (`subscribe-on-change` disabled on the queue tree). Minimum sample interval is 5 seconds. Platform queue flex-counter poll interval is often longer (for example ~10 seconds). SAMPLE faster than the poll rate can deliver the same counter values repeatedly. Wildcard interface and queue keys are permitted.
 
 ```
 gnmic -a <device>:<port> --insecure --target OC-YANG subscribe \
@@ -439,7 +439,7 @@ gnmic -a <device>:<port> --insecure --target OC-YANG subscribe \
 - GET of a PORT that has no `COUNTERS_QUEUE_NAME_MAP` fields, a PortChannel or dotted subinterface id, or an unknown interface id is rejected (not found).
 - GET of a queue index that is not in `COUNTERS_QUEUE_NAME_MAP` for that port is rejected (not found).
 - GET of a mapped counter leaf whose SAI field is missing on `COUNTERS:<oid>` is rejected (not found). Container GET of `/state` omits that leaf.
-- GET of `/qos` or `/qos/interfaces` with an empty NAME_MAP returns empty JSON (not an error). GET of the unkeyed `interface` or `queue` list in that case is rejected (not found).
+- GET of `/qos` or `/qos/interfaces` with an empty NAME_MAP returns empty JSON (not an error). GET of the unkeyed `interface` or `queue` list in that case is rejected (not found). Empty `/qos` also occurs when queue flex-counter polling is disabled.
 - SET/POST/PUT/PATCH/DELETE on `/qos` configuration paths is not supported (`not-supported` deviations).
 - Unmapped QoS containers (classifiers, schedulers, buffer profiles, and others listed in Scope) are not supported.
 
@@ -461,7 +461,7 @@ Section 7 summarizes generic functional and negative scenarios for REST and gNMI
 
 **Subscribe**
 
-- gNMI Subscribe SAMPLE on `interface[interface-id=*]` / `queue[name=*]` counter leaves.
+- gNMI Subscribe SAMPLE on `interface[interface-id=*]` / `queue[name=*]` counter leaves (interval may be faster than flex-counter poll).
 
 ## 7.2 Negative Test Cases
 

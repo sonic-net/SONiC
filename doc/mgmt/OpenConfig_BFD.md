@@ -83,7 +83,7 @@ BFD operational state is queried under:
 
 # Scope
 - This document describes the high level design of OpenConfig **BFD** operational-state mapping in SONiC.
-- **In scope:** REST and gNMI GET, and gNMI Subscribe, on supported `/bfd` YANG paths. Interface list, `interface-ref`, and peer `state` leaves mapped from STATE_DB `BFD_SESSION_TABLE`. IPv4 and IPv6 peers; dotted interface ids (`Ethernet0.10`) for subinterfaces.
+- **In scope:** REST and gNMI GET, and gNMI Subscribe, on supported `/bfd` YANG paths. Interface list, `interface-ref`, and peer `state` leaves mapped from STATE_DB `BFD_SESSION_TABLE`. IPv4 and IPv6 peers; dotted interface ids (`Ethernet0.10`) for subinterfaces. OpenConfig `local-discriminator` is the **peer IP** (SONiC session identity), not STATE_DB `local_discriminator`.
 - **Out of scope:** SONiC KLISH CLI and native SONiC CLI for BFD; OpenConfig SET/POST/PUT/PATCH/DELETE on `/bfd`; all `/bfd/interfaces/interface/config` and matching interface `state` timer/enable leaves; `micro-bfd-sessions`; peer `subscribed-protocols`, `remote-session-state`, failure/up-transition counters, diagnostic codes, demand/auth/CPI flags, and `echo`/`async` timer containers. Protocol-level `enable-bfd` configuration is documented in the Static Route and BGP HLDs.
 - OpenConfig xpath root:
   `/bfd`
@@ -194,12 +194,12 @@ OpenConfig GET/SUBSCRIBE requests for `/bfd` are handled by translib and the **t
 
 | Layer | Artifact | Role |
 |-------|----------|------|
-| **1. SONiC session table** | STATE_DB `BFD_SESSION_TABLE` | Live BFD sessions written by bfdorch |
+| **1. SONiC session table** | STATE_DB `BFD_SESSION_TABLE` | Live BFD sessions published by bfdorch (FRR bfdd is the protocol engine) |
 | **2. OpenConfig modules** | `openconfig-bfd.yang` | Northbound client model |
 | **3. UMF annotations** | `openconfig-bfd-annot.yang` | XPath → table and field bindings |
 | **4. UMF transformers** | BFD transformers | DbToYang / Subscribe for interfaces, `interface-ref`, and peers |
 | **5. STATE_DB** | `BFD_SESSION_TABLE` | Operational store (GET/Subscribe only) |
-| **6. bfdorch / FRR bfdd** | BFD agent | Runs sessions; publishes STATE_DB |
+| **6. bfdorch / FRR bfdd** | BFD agent | FRR bfdd runs sessions; bfdorch publishes STATE_DB. Row field sets can differ by producer |
 
 ```mermaid
 flowchart LR
@@ -214,7 +214,7 @@ flowchart LR
 ```
 
 ### 3.1.4 Southbound Programming
-Protocol `enable-bfd` (static next-hop, BGP neighbor/peer-group) is programmed into FRR bfdd. bfdorch publishes resulting sessions to STATE_DB. This `/bfd` OpenConfig module **reads** that table only; it does not program FRR.
+Protocol `enable-bfd` (static next-hop, BGP neighbor/peer-group) is programmed into FRR bfdd. bfdorch publishes resulting sessions to STATE_DB. This `/bfd` OpenConfig module **reads** that table only; it does not program FRR. Which optional STATE_DB fields are present (`remote_discriminator`, `remote_min_rx`, and others) can vary by session type and producer. Missing fields are omitted on container GET; leaf GET of a missing field is not found.
 
 ### 3.1.5 Mapping Table and Unit Tests
 - **OpenConfig → SONiC mapping:** [Section 4](#4-openconfig-to-sonic-mapping-table).
@@ -244,7 +244,7 @@ BFD_SESSION_TABLE|default|Ethernet0.10|192.0.2.5
   local_addr:  192.0.2.6
 ```
 
-`remote_min_rx` is stored in **milliseconds**. OpenConfig `remote-minimum-receive-interval` is returned in **microseconds** (`300` → `300000`).
+`remote_min_rx` is stored in **milliseconds**. OpenConfig `remote-minimum-receive-interval` is returned in **microseconds** (`300` → `300000`). The second example row has no `remote_discriminator` / `remote_min_rx`; those OpenConfig leaves are omitted (leaf GET is not found). Multihop or static-route BFD with no interface uses the interface key component as stored in STATE_DB (often empty or a placeholder); that session still appears under `/bfd/interfaces/interface[id=<that-component>]`.
 
 ### 3.2.4 ASIC DB
 No ASIC DB tables are used for OpenConfig `/bfd`.
@@ -259,7 +259,8 @@ No COUNTER DB tables are used.
 **Conventions:**
 - Each subsection maps one OpenConfig container or list. Paths are shown as an indented tree; placeholders: `<ifname>`, `<peer>`.
 - This mapping is **operational state**, not a config replica. GET and Subscribe read STATE_DB. CONFIG_DB and APPL_DB are not used.
-- VRF is part of the Redis key and is **not** an OpenConfig leaf. A GET that specifies interface and peer locates the matching STATE_DB row (any VRF).
+- VRF is part of the Redis key and is **not** an OpenConfig leaf. A GET that specifies interface and peer locates the matching STATE_DB row (**any VRF**). The same peer IP in two VRFs can collide or return an arbitrary row.
+- The OpenConfig interface list is **derived** from distinct `{interface}` key components of `BFD_SESSION_TABLE`, not a dedicated DB table. Subscribe ON_CHANGE is on session rows; the first session for an interface creates the OpenConfig interface path, and the last session delete removes it (path mapping from the session key).
 
 ## 4.1 BFD Interface
 **OpenConfig path:**
@@ -271,7 +272,7 @@ No COUNTER DB tables are used.
 ```
 | OpenConfig leaf | DB Name | Table:Field | Notes |
 |-----------------|---------|-------------|-------|
-| id (list key) | STATE_DB | BFD_SESSION_TABLE:key component `{interface}` | One interface list entry per distinct interface that has at least one session |
+| id (list key) | STATE_DB | BFD_SESSION_TABLE:key component `{interface}` | One interface list entry per distinct interface that has at least one session. Not a real Redis key; derived from session rows |
 | id (config/state) | STATE_DB | BFD_SESSION_TABLE:key component `{interface}` | Mirrored from the list key on GET |
 
 GET of `/bfd` or `/bfd/interfaces` with no sessions returns empty JSON. GET of `interface[id=<ifname>]` with no matching session is not found. Interface `enabled`, addresses, and timer leaves under `config`/`state` are not supported.
@@ -298,7 +299,7 @@ GET of `/bfd` or `/bfd/interfaces` with no sessions returns empty JSON. GET of `
 ```
 | OpenConfig leaf | DB Name | Table:Field | Notes |
 |-----------------|---------|-------------|-------|
-| local-discriminator (list key) | STATE_DB | BFD_SESSION_TABLE:key component `{peer-ip}` | OpenConfig key is the **peer IP address**, not STATE_DB field `local_discriminator` |
+| local-discriminator (list key) | STATE_DB | BFD_SESSION_TABLE:key component `{peer-ip}` | OpenConfig list key is the **peer IP**, not the IEEE/BFD local discriminator. STATE_DB `local_discriminator` is unmapped. A collector that treats this leaf as a discriminator ID receives a peer IP |
 
 The `peers` list is `config false`. IPv4 and IPv6 peer addresses are supported.
 
@@ -311,7 +312,7 @@ The `peers` list is `config false`. IPv4 and IPv6 peer addresses are supported.
 |-----------------|---------|-------------|-------|
 | local-address | STATE_DB | BFD_SESSION_TABLE:local_addr | Source address of the session |
 | remote-address | STATE_DB | BFD_SESSION_TABLE:key `{peer-ip}` | Same as list key |
-| local-discriminator | STATE_DB | BFD_SESSION_TABLE:key `{peer-ip}` | Same as list key (peer IP string) |
+| local-discriminator | STATE_DB | BFD_SESSION_TABLE:key `{peer-ip}` | Same as list key (peer IP string). Not STATE_DB `local_discriminator` |
 | remote-discriminator | STATE_DB | BFD_SESSION_TABLE:remote_discriminator | Omitted (not found) when the field is absent on the row |
 | session-state | STATE_DB | BFD_SESSION_TABLE:state | `Up`/`up`/`UP`→`UP`; `Down`/`down`/`DOWN`→`DOWN`; `Init`/`init`/`INIT`→`INIT`; `Admin_Down` / `Admin Down` / `admin_down` / `ADMIN_DOWN` / `shutdown`→`ADMIN_DOWN` |
 | remote-minimum-receive-interval | STATE_DB | BFD_SESSION_TABLE:remote_min_rx | STATE_DB milliseconds × 1000 → OpenConfig microseconds; omitted (not found) when the field is absent |
@@ -398,7 +399,7 @@ Not supported.
 Not supported.
 
 ### 5.3.4 SUBSCRIBE
-Subscribe is supported on the BFD interface and peer trees (STATE_DB `BFD_SESSION_TABLE` on-change). Wildcard interface and peer keys are permitted.
+Subscribe is supported on the BFD interface and peer trees (STATE_DB `BFD_SESSION_TABLE` on-change). Wildcard interface and peer keys are permitted. The OpenConfig interface list is derived from session keys: a Subscribe create/delete for `/bfd/interfaces/interface[id=…]` is emitted when the first session for that interface appears or the last session is removed.
 
 ```
 gnmic -a <device>:<port> --insecure --target OC-YANG subscribe \

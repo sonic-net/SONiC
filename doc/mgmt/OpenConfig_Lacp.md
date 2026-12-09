@@ -82,7 +82,7 @@ LACP is configured and queried under:
 
 # Scope
 - This document describes the high level design of OpenConfig **LACP** mapping in SONiC.
-- **In scope:** REST and gNMI GET, gNMI Subscribe (ON_CHANGE), and PATCH/DELETE of `config/system-id-mac`, on supported `/lacp` YANG paths. Interface list membership is CONFIG_DB `PORTCHANNEL`. Interface and member operational state is STATE_DB `LAG_TABLE` / `LAG_MEMBER_TABLE`.
+- **In scope:** REST and gNMI GET, gNMI Subscribe (ON_CHANGE), and PATCH/DELETE of `config/system-id-mac`, on supported `/lacp` YANG paths. Interface list membership is every CONFIG_DB `PORTCHANNEL` row (including static / non-LACP aggregates). Interface operational state is STATE_DB `LAG_TABLE`. Members are STATE_DB `LAG_MEMBER_TABLE` (not CONFIG_DB `PORTCHANNEL_MEMBER`).
 - **Out of scope:** SONiC KLISH CLI and native SONiC CLI for LACP; creating or deleting PortChannel objects through `/lacp`; `/lacp/config` and `/lacp/state`; interface config `interval`, `lacp-mode`, `fallback`, `fallback-timeout`, `system-priority`; interface state `system-priority`, `fallback-timeout`; member config `port-priority`; member state `oper-key`, `partner-key`, `port-priority`, `partner-port-priority`, `last-change`, and `counters`; OpenConfig if-aggregate `lag-speed` / `min-links` (interfaces model, not `/lacp`).
 - OpenConfig xpath root:
   `/lacp`
@@ -219,7 +219,7 @@ flowchart LR
 ```
 
 ### 3.1.4 Southbound Programming
-teamsyncd (teamd) publishes `LAG_TABLE` and `LAG_MEMBER_TABLE` in STATE_DB. orchagent programs the SAI LAG from CONFIG_DB `PORTCHANNEL`. OpenConfig SET of `system-id-mac` writes `PORTCHANNEL.system_mac` only; it does not write STATE_DB.
+teamsyncd (teamd) publishes `LAG_TABLE` and `LAG_MEMBER_TABLE` in STATE_DB. orchagent programs the SAI LAG from CONFIG_DB `PORTCHANNEL`. OpenConfig SET of `system-id-mac` writes `PORTCHANNEL.system_mac`. **teammgr** consumes that field and applies it as the LAG system MAC in the kernel (`setLagSysmac`). Invalid MACs are rejected by YANG type `yang:mac-address` (SONiC `sonic-portchannel.yang`). Changing `system-id-mac` on a **live** LAG can cause LACP to renegotiate and can drop traffic. DELETE of the leaf clears `system_mac` from CONFIG_DB; it does not delete the PortChannel.
 
 ### 3.1.5 Mapping Table and Unit Tests
 - **OpenConfig → SONiC mapping:** [Section 4](#4-openconfig-to-sonic-mapping-table).
@@ -287,7 +287,7 @@ No COUNTER DB tables are used. Member `counters` under `/lacp` are not supported
 ```
 | OpenConfig leaf | DB Name | Table:Field | Notes |
 |-----------------|---------|-------------|-------|
-| name (list key) | CONFIG_DB | PORTCHANNEL:`<lag>` | Listed for every PORTCHANNEL row |
+| name (list key) | CONFIG_DB | PORTCHANNEL:`<lag>` | Listed for every PORTCHANNEL row, including static (non-LACP) LAGs |
 | name (config/state) | CONFIG_DB | PORTCHANNEL key | Mirrored from the list key on GET |
 
 GET of `interface[name=<lag>]` when the PortChannel is not in CONFIG_DB is not found, even if `LAG_TABLE` has a row.
@@ -300,7 +300,7 @@ GET of `interface[name=<lag>]` when the PortChannel is not in CONFIG_DB is not f
 | OpenConfig leaf | DB Name | Table:Field | Notes |
 |-----------------|---------|-------------|-------|
 | name | CONFIG_DB | PORTCHANNEL key | List-key mirror |
-| system-id-mac | CONFIG_DB | PORTCHANNEL:`system_mac` | PATCH writes the field; DELETE clears it |
+| system-id-mac | CONFIG_DB | PORTCHANNEL:`system_mac` | PATCH writes the field; DELETE clears it. Format must be `yang:mac-address`. teammgr applies it to the live LAG; a change on an up LAG can renegotiate LACP and drop traffic |
 
 `interval`, `lacp-mode`, `fallback`, `fallback-timeout`, and `system-priority` under config are not supported.
 
@@ -312,8 +312,8 @@ GET of `interface[name=<lag>]` when the PortChannel is not in CONFIG_DB is not f
 | OpenConfig leaf | DB Name | Table:Field | Notes |
 |-----------------|---------|-------------|-------|
 | name | CONFIG_DB | PORTCHANNEL key | List-key mirror |
-| interval | STATE_DB | LAG_TABLE:`runner.fast_rate` | `true` → `FAST`; other non-empty → `SLOW`; absent → omit |
-| lacp-mode | STATE_DB | LAG_TABLE:`runner.active` | `true` → `ACTIVE`; other non-empty → `PASSIVE`; absent → omit |
+| interval | STATE_DB | LAG_TABLE:`runner.fast_rate` | `true` → `FAST`; other non-empty → `SLOW`; absent → omit. Static LAGs with an unrecognized non-empty value look like `SLOW` |
+| lacp-mode | STATE_DB | LAG_TABLE:`runner.active` | `true` → `ACTIVE`; other non-empty → `PASSIVE`; absent → omit. Static LAGs with an unrecognized non-empty value look like `PASSIVE` |
 | system-id-mac | STATE_DB | LAG_TABLE:`team_device.ifinfo.dev_addr` | Live actor MAC; not `PORTCHANNEL.system_mac` |
 | fallback | STATE_DB | LAG_TABLE:`runner.fallback` | `true`/`false`; absent → omit |
 
@@ -328,8 +328,8 @@ GET of `interface[name=<lag>]` when the PortChannel is not in CONFIG_DB is not f
 ```
 | OpenConfig leaf | DB Name | Table:Field | Notes |
 |-----------------|---------|-------------|-------|
-| interface (list key) | STATE_DB | LAG_MEMBER_TABLE key `{lag}\|{member}` | Member port name |
-| interface (config/state) | STATE_DB | same key component | Mirrored from the list key on GET |
+| interface (list key) | STATE_DB | LAG_MEMBER_TABLE key `{lag}\|{member}` | Members come from STATE_DB, not CONFIG_DB `PORTCHANNEL_MEMBER`. Configured-but-not-yet-synced members are omitted; a stale STATE_DB row can still appear |
+| interface (config/state) | STATE_DB | same key component | List-key mirror on GET — not writable member config |
 
 `port-priority` under member config is not supported.
 
