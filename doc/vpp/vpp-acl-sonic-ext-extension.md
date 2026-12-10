@@ -7,6 +7,7 @@
 | v0.1 | 12/08/2026 | Yue Gao (yuega2@cisco.com) | Initial draft. A single generic ACL plugin hook patch (rule extension index, hook table with `fill` / `match` / `action` / `hash_mask` / `hash_fill`, per-packet extension data) replaces the feature patches 0018 (ingress port), 0019 (mirror), 0025 (outer VLAN) and the proposed 0030 (VXLAN inner source MAC rewrite). Rule features, API, validation and storage move to `sonic_ext`, attached through the `sonic_acl_add_replace` wrapper; upstream `acl_types.api` is unchanged. Extension qualifiers join the tuplemerge hash by borrowing key bytes the rule's upstream mask leaves at 0, identified by an opaque layout ID (§5.6). 0030 becomes a single lookup in the ACL egress node (§7.1). |
 | v0.2 | 12/08/2026 | Yue Gao (yuega2@cisco.com) | Rollout phases 1–5 implemented as one change set: hook patch `0016-acl-sonic-extension-hooks.patch`, `sonic_ext` ACL extension module, 0018/0019/0025 removed, sairedis on `sonic_acl_add_replace`. Design updated to the implementation: `validate_bind()` is called per extended rule, and the ACL plugin itself keeps `ACL_EXT_F_NO_REFLECT` / `ACL_EXT_F_MATCH` rules out of contexts with permit+reflect rules (§4.1.3, §5.3, §6.4); `ACL_EXT_PKT_F_NO_SESSION`, the per-worker `ext_cur_pkt` and the `ext_n_contexts` gate (§5.4); `acl_ext_get_list()` end-of-pool contract and hook registration at main-loop enter (§5.2); the API carries no VXLAN fields until phase 6 (§6.1); `sonic-ext { acl-ext off }` (§6.6); sairedis drops the deferred flag on egress tables (§8). |
 | v0.3 | 12/09/2026 | Yue Gao (yuega2@cisco.com) | VXLAN rewrite rules are split into outer IPv4 and IPv6 rules by sairedis, not by `sonic_ext`, so SAI entry counters stay correct. `sonic_acl_add_replace` installs rules one to one and in order; `DERIVED` is removed (§6.2, §6.3, §6.5, §7.1, §8). Inner IP fields don't decide the outer family, so both outer families are emitted for any inner family (§7.1, §8). |
+| v0.4 | 12/10/2026 | Yue Gao (yuega2@cisco.com) | Review feedback. `action()` receives the packet's `fill()` data as an explicit `pkt` argument, with a documented lifetime; the current-packet pointer stays private to the ACL plugin and is the per-worker `ext_cur_pkt` (§4.1.4, §5.3, §5.4, §5.5, §7.1). Every mask-type assignment path is listed, including `split_partition()`, with how borrowed bits behave in a split (§5.6.4); forced-split test EXT-15. §8 covers table-level family inference and the inner-to-outer prefix mapping, scoped to rewrite tables, with a sairedis unit case. |
 
 ## Table of Contents
 
@@ -282,7 +283,7 @@ frame in two passes over per-worker arrays indexed by packet position `i`.
    │    hit → process_established_session() → action ─────────────┐
    │                                                               │
    ├─ RULE LOOKUP  (no session, or session lookup skipped)         │
-   │    acl_ext_cur_pkt = &pw->ext_pkts[i]                         │ [new]
+   │    pw->ext_cur_pkt = &pw->ext_pkts[i]                         │ [new]
    │    acl_plugin_match_5tuple_inline()                           │
    │    │                                                          │
    │    ├─ choose LINEAR if                                        │
@@ -294,7 +295,7 @@ frame in two passes over per-worker arrays indexed by packet position `i`.
    │    │    for each mask type applied to lc_index:               │
    │    │      key = fa_5tuples[i] & mask                          │ [upstream]
    │    │      key.pkt.mask_type_index_lsb = mask type             │ [upstream]
-   │    │      ◆ hash_fill(acl_ext_cur_pkt, mte->ext_layout,       │
+   │    │      ◆ hash_fill(pw->ext_cur_pkt, mte->ext_layout,       │
    │    │                  is_ip6, &mte->mask, &key)               │
    │    │               [mask type: ext_layout != 0]               │
    │    │          returns 0 → skip this mask type for the packet  │
@@ -303,7 +304,7 @@ frame in two passes over per-worker arrays indexed by packet position `i`.
    │    │      the current best:                                   │
    │    │        single_rule_match_5tuple(rule, fa_5tuples[i])     │
    │    │          addresses, proto                                │ [upstream]
-   │    │          ◆ match(r->ext_index, tuple, acl_ext_cur_pkt)   │
+   │    │          ◆ match(r->ext_index, tuple, pw->ext_cur_pkt)   │
    │    │                              [rule: ACL_EXT_F_MATCH]     │
    │    │          non-first-fragment shortcut, ports, TCP flags   │ [upstream]
    │    │        best = lowest applied index                       │ [upstream]
@@ -312,17 +313,19 @@ frame in two passes over per-worker arrays indexed by packet position `i`.
    │    └─ LINEAR: for each ACL in binding order,                  │
    │         single_acl_match_5tuple(): for each rule              │
    │           addresses, proto                                    │ [upstream]
-   │           ◆ match(r->ext_index, tuple, acl_ext_cur_pkt)       │
+   │           ◆ match(r->ext_index, tuple, pw->ext_cur_pkt)       │
    │                                  [rule: ACL_EXT_F_MATCH]      │
    │           non-first-fragment shortcut, ports, TCP flags       │ [upstream]
    │         first matching rule wins                              │ [upstream]
    │                                                               │
    │    result: action (0 deny / 1 permit / 2 permit+reflect),     │
    │            match_acl_in_index, match_rule_index               │
+   │    pw->ext_cur_pkt = NULL                                     │ [new]
    │    ├─ per-ACE counters                                        │ [upstream]
    │    └─ action == 2: acl_fa_add_session(fa_5tuples[i])          │ [upstream]
    │                                                               │
-   ├─ ◆ action(vm, b, r->ext_index, sw_if_index, is_input, action) │
+   ├─ ◆ action(vm, b, r->ext_index, sw_if_index, is_input,         │
+   │           action, &pw->ext_pkts[i])                           │
    │        [winning rule: ACL_EXT_F_ACTION;                       │
    │         only after a RULE LOOKUP, never for a session hit]    │
    │        e.g. mirror: deferred stamp or immediate clone;        │
@@ -498,9 +501,12 @@ typedef struct
 
   /* [winning rule: ACL_EXT_F_ACTION] After a rule lookup decides, never
    * for a session hit. May modify the packet or take ownership of a
-   * clone. Returns the final action: 0 = deny, 1 = permit. */
+   * clone. Returns the final action: 0 = deny, 1 = permit. pkt is the
+   * packet's fill () data (see 5.4): never NULL, valid == 0 if fill ()
+   * didn't run for this context, and valid only during the call. */
   int (*action) (vlib_main_t *vm, vlib_buffer_t *b, u32 ext_index,
-                 u32 sw_if_index, int is_input, int action);
+                 u32 sw_if_index, int is_input, int action,
+                 const acl_ext_pkt_t *pkt);
 
   /* [rule: ACL_EXT_F_HASH] At ACL add, after the upstream mask is built.
    * Sets native and borrowed key bits; returns an opaque layout ID for the
@@ -770,20 +776,36 @@ the ACL hook patch. Until then, running out of space is handled by raising
 The matchers in `public_inlines.h` don't take a buffer or a per-worker
 pointer, and changing their signatures would break other plugins that use
 the ACL exported methods. The dataplane loop therefore publishes the
-current packet's data through a thread-local pointer just before matching:
+current packet's data through a pointer in the worker's state,
+`pw->ext_cur_pkt`, set just around the lookup:
 
 ```c
-/* public_inlines.h */
-extern __thread const acl_ext_pkt_t *acl_ext_cur_pkt;
+/* fa_node.h, acl_fa_per_worker_data_t */
+const acl_ext_pkt_t *ext_cur_pkt;
 
-/* dataplane_node.c, before acl_plugin_match_5tuple_inline() */
-acl_ext_cur_pkt = pw->ext_pkts + i;
+/* dataplane_node.c, around acl_plugin_match_5tuple_inline() */
+pw->ext_cur_pkt = &ext_pkt[0];
+is_match = acl_plugin_match_5tuple_inline (...);
+pw->ext_cur_pkt = 0;
 ```
 
 The pointer is `NULL` for callers outside the ACL dataplane, such as other
 plugins using `acl_plugin_match_5tuple`. In that case a rule with
 `ACL_EXT_F_MATCH` **fails closed**: it does not match. That is the safe
 choice for qualifiers, because matching without them would over-match.
+
+The pointer is private to the ACL plugin and only set during the lookup,
+so owners never read it. `match()` and `hash_fill()` get it as their `pkt`
+argument; `action()` gets the same data explicitly, as its own `pkt`
+argument, after the pointer is cleared.
+
+**Lifetime.** `pkt` points into the worker's `ext_pkts[]`, which the next
+frame overwrites. It is valid only for the duration of the callback, and
+the owner must not keep it. When extensions are on, the ACL plugin clears
+`valid` and `acl_flags` for every packet before `fill()`, so a context
+whose rules read no fields (a mirror-only context) still passes defined
+data, with `valid == 0`. Offsets stored by `fill()` refer to the buffer as
+pass 1 saw it; `current_data` doesn't move between pass 1 and `action()`.
 
 ### 5.5 Dataplane Call Sites
 
@@ -793,12 +815,12 @@ All call sites are behind a flag that is zero for non-extended bindings.
 |---|---|---|
 | `acl_fa_node_common_prepare_fn` | `ctx->ext_flags & ACL_EXT_F_MATCH` | clear `ext_pkts[i].valid` and `.acl_flags` |
 | same | `ctx->ext_fields != 0` | `fill(..., ctx->ext_fields, &ext_pkts[i])` |
-| `acl_plugin_match_5tuple_inline`, matcher choice | `acl_ext_cur_pkt && (acl_ext_cur_pkt->acl_flags & ACL_EXT_PKT_F_FORCE_LINEAR)` | use linear matcher |
-| `multi_acl_match_get_applied_ace_index`, per mask type | `mte->ext_layout != 0` | `hash_fill()` on the temporary lookup key; skip the mask type if `acl_ext_cur_pkt` is `NULL` or `hash_fill()` returns 0 |
+| `acl_plugin_match_5tuple_inline`, matcher choice | `pkt_5tuple->pkt.ext_force_linear`, set in pass 1 when `fill()` returned `ACL_EXT_PKT_F_FORCE_LINEAR` | use linear matcher |
+| `multi_acl_match_get_applied_ace_index`, per mask type | `mte->ext_layout != 0` | `hash_fill()` on the temporary lookup key; skip the mask type if `pw->ext_cur_pkt` is `NULL` or `hash_fill()` returns 0 |
 | `single_rule_match_5tuple` (hash verify) | `r->ext_flags & ACL_EXT_F_MATCH` | `match()`, after the protocol check and before the non-first-fragment shortcut |
 | `single_acl_match_5tuple` (linear) | `r->ext_flags & ACL_EXT_F_MATCH` | `match()`, at the same point |
 | `acl_fa_inner_node_fn`, session shortcut | `ctx->ext_flags & ACL_EXT_F_MATCH` | skip cached-session fast path |
-| `acl_fa_inner_node_fn`, after decision | winning `r->ext_flags & ACL_EXT_F_ACTION` | `action()` |
+| `acl_fa_inner_node_fn`, after decision | winning `r->ext_flags & ACL_EXT_F_ACTION` | `action(..., &ext_pkts[i])` |
 
 The session-cache rule is the same one 0025 uses for VLAN today: a cached
 session doesn't remember the qualifier, so contexts with qualifiers always
@@ -913,8 +935,9 @@ New state:
 
 #### 5.6.4 Rule side: changes to tuplemerge
 
-1. `hash_acl_add()` calls `hash_mask()` and stores the returned
-   `ext_layout` in the rule's `hash_ace_info_t`.
+1. `hash_acl_add()` calls `hash_mask()` and creates the rule's base mask
+   type with the returned `ext_layout`, so the layout travels with
+   `base_mask_type_index`.
 2. **Placement requires an equal layout.** `tm_assign_mask_type_index()` may
    put a rule in an existing mask type only if the mask type's
    `ext_layout` equals the rule's. Without this, an ordinary TCP-port rule
@@ -941,6 +964,42 @@ New state:
    written from the first byte of its 16-byte half), so the relaxation
    heuristics stay meaningful.
 
+**Every mask-type assignment path.** A rule's mask type is chosen in four
+places, and each one must carry `ext_layout`. A rebase that adds or
+changes a path must keep it:
+
+| Path | Layout handling |
+|---|---|
+| `hash_acl_add()` | `assign_mask_type_index(mask, ext_layout)` for the base mask type, with the layout `hash_mask()` returned |
+| `assign_mask_type_index_to_pae()` (apply) | reads the layout from the base mask type, and passes it to `tm_assign_mask_type_index()`, or to `assign_mask_type_index()` when tuplemerge is off |
+| `tm_assign_mask_type_index()` | reuses an applied mask type only if the layouts are equal; otherwise relaxes the mask and creates a mask type with the rule's layout |
+| `split_partition()` | the narrower mask type gets the layout of the mask type that overflowed |
+
+`find_mask_type_index()` compares the layout as part of mask-type identity
+(item 4), so no path can reuse a mask type with equal mask bytes but a
+different layout. `remake_hash_applied_mask_info_vec()`,
+`move_applied_ace_hash_entry()` and `deactivate_applied_ace_hash_entry()`
+copy or clear an existing `mask_type_index` and assign nothing new.
+
+**Collision splits.** When a collision list grows past
+`tuple_merge_split_threshold`, `split_partition()` builds a narrower mask
+from the colliding rules' base masks and moves the rules whose own mask
+contains it. All colliding rules are in one mask type, so they share its
+layout, and the new mask type takes that layout; the layout doesn't depend
+on the computed mask. Two details matter for extensions:
+
+- The narrower mask is reduced field by field over upstream fields only:
+  addresses, ports, protocol, and `pkt` as one word. Borrowed bits in the
+  IPv4 pads and in `l4.lsb_of_sw_if_index` keep the first colliding rule's
+  mask instead of the intersection. A rule is moved only if
+  `first_mask_contains_second_mask()` holds, which compares the pads bit
+  by bit (item 3) and `l4` and `pkt` as whole words. So a rule without
+  those bits stays in the old mask type, with a correct key. A split can
+  be less effective, but never makes a lookup miss.
+- The split chooses its dimension among upstream fields only, and builds
+  the narrower address with `ensure_ip6_min_addr()` / IPv4 shifts, which
+  assume prefix-shaped masks. That is another reason for item 6.
+
 #### 5.6.5 Packet side: the lookup loop
 
 In `multi_acl_match_get_applied_ace_index()`, after the existing
@@ -951,8 +1010,8 @@ if (PREDICT_FALSE (mte->ext_layout))
   {
     /* caller outside the ACL dataplane, or no rule in this mask type can
      * match the packet: skip the mask type (fail-closed) */
-    if (PREDICT_FALSE (!acl_ext_cur_pkt) ||
-        !am->ext_hooks.hash_fill (acl_ext_cur_pkt, mte->ext_layout,
+    if (PREDICT_FALSE (!pw->ext_cur_pkt) ||
+        !am->ext_hooks.hash_fill (pw->ext_cur_pkt, mte->ext_layout,
                                   match->pkt.is_ip6, &mte->mask, kv_key))
       continue;
   }
@@ -1610,14 +1669,16 @@ port after it. `match()` checks the rest, in both matchers:
 
 - `SONIC_ACL_FIELD_VNI` is valid. This covers outer UDP, the I flag and
   complete headers, and also rejects non-first fragments, which `fill()`
-  never accepts, and callers with `acl_ext_cur_pkt == NULL`;
+  never accepts, and callers with `pw->ext_cur_pkt == NULL`;
 - `(vni ^ e->vxlan_vni) & e->vxlan_vni_mask == 0`;
 - the inner family, if the rule has an inner prefix, and the masked inner
   source and destination.
 
 `action()` runs only for the winning rule, after a rule lookup. It reads
-the offsets that `fill()` stored through `acl_ext_cur_pkt`, which is valid
-because `current_data` doesn't move between pass 1 and the action. It
+the offsets that `fill()` stored from its `pkt` argument (see
+[Section 5.4](#54-per-packet-extension-data) for its lifetime), and checks
+`SONIC_ACL_FIELD_VNI` in `pkt->valid` before using them. The offsets are
+valid because `current_data` doesn't move between pass 1 and the action. It
 updates the outer UDP checksum incrementally unless the checksum is 0 or
 offloaded, writes the new inner source MAC (0030's
 `acl_vxlan_rewrite_inner_src_mac()`), and returns 1. Matched rewrite rules
@@ -1716,15 +1777,42 @@ requirements come from `fill()`, not from rule fields.
   existing upstream translation with `proto` 17. `expandAclRuleVariants()`
   splits the entry into an outer IPv4 and an outer IPv6 rule, each with
   the extension (see
-  [Section 7.1](#71-patch-0030-vxlan-inner-source-mac-rewrite)). Two
-  changes to the existing translation are needed for these entries:
-  - `getAclRuleIpFamily()` today treats `INNER_SRC_IP` / `INNER_DST_IP`
-    as IPv4 and their IPv6 variants as IPv6, which would emit only one
-    outer family. For a VXLAN rewrite entry the inner fields are excluded
-    from the outer family, so an inner IPv4 prefix still gets an outer
-    IPv6 rule and vice versa.
-  - `proto` 17 is set before `expandAclRuleVariants()`, so the port-only
-    TCP/UDP fan-out doesn't add a TCP rule.
+  [Section 7.1](#71-patch-0030-vxlan-inner-source-mac-rewrite)).
+  The existing translation treats inner IP fields as outer fields in three
+  places, and each must change for rewrite tables and entries:
+  - **Table-level family.** `acl_table_get_ip_version()` counts
+    `SAI_ACL_TABLE_ATTR_FIELD_INNER_SRC_IP` / `_INNER_DST_IP` as IPv4 and
+    their IPv6 variants as IPv6. A rewrite table that enables only inner
+    IPv4 fields would get `has_v4 = 1, has_v6 = 0`, and
+    `expandAclRuleVariants()` would emit only the outer IPv4 rule for an
+    entry with no outer family. For a rewrite table, the inner fields don't
+    count toward the table's family, so the table admits both outer
+    families.
+  - **Entry-level family.** `getAclRuleIpFamily()` treats the inner entry
+    fields the same way. For a rewrite entry they are excluded, so an inner
+    IPv4 prefix still gets an outer IPv6 rule and vice versa.
+  - **Prefix mapping.** `acl_ip_field_to_vpp_acl()` writes
+    `INNER_SRC_IP` / `INNER_DST_IP` (and the IPv6 variants) into the VPP
+    rule's outer `src_prefix` / `dst_prefix`. For a rewrite entry they go
+    into the extension; the outer prefixes stay `0/0`, as `sonic_ext`
+    validation requires.
+
+  The current behavior serves the tunnel-termination and regular ACL
+  tables, so the change is scoped to rewrite tables (action list includes
+  `SET_INNER_SRC_MAC`) and rewrite entries (`ACTION_SET_INNER_SRC_MAC`).
+  `proto` 17 is set before `expandAclRuleVariants()`, so the port-only
+  TCP/UDP fan-out doesn't add a TCP rule.
+
+  The table-field classification moves out of `acl_table_get_ip_version()`,
+  which reads the table through `get_max()`, into a free function in
+  `SwitchVppAclRules.cpp` that takes the attribute list, like
+  `getAclRuleIpFamily()`. A `TestSwitchVppAclRules` case then covers the
+  whole translation step: a rewrite table with only inner IPv4 fields and
+  an entry with an inner IPv4 prefix, a VNI and `L4_DST_PORT` must produce
+  exactly two rules, outer IPv4 then outer IPv6, each with outer prefixes
+  `0/0`, `proto` 17, the configured port, and the inner prefix in its
+  extension. The VPP dual-stack test (EXT-11) can't check this, because it
+  programs VPP directly.
 - **Counters.** All expansion stays in sairedis. An entry's VPP rules are
   contiguous from `vpp_rule_base_index`, and `getAclEntryStats()` sums the
   per-rule counters over `num_rules`. This already covers the IPv4/IPv6,
@@ -1829,7 +1917,7 @@ rewrite rule for each VXLAN packet.
 | `vppbld/plugins/tests/sonic_ext/test_sonic_ext_everflow.py`, `test_native_vlan_filter.py`, `test_sonic_ext_trim.py` | Use `sonic_acl_add_replace` |
 | `src/sonic-sairedis/vslib/vpp/vppxlate/SaiVppXlate.[ch]` | Use `sonic_acl_add_replace`, upstream `acl_add_replace` when the API is absent; unpacked mirror fields |
 | `src/sonic-sairedis/vslib/vpp/SwitchVppAcl.cpp` | Drop packed `mirror_action` encoding; phase 6: map VXLAN rewrite attributes and split the entry into outer IPv4 and IPv6 rules |
-| `src/sonic-sairedis/unittest/vslib/TestSwitchVppAclRules.cpp` | Unpacked mirror fields |
+| `src/sonic-sairedis/unittest/vslib/TestSwitchVppAclRules.cpp` | Unpacked mirror fields; phase 6: rewrite table with only inner IPv4 fields expands into outer IPv4 and IPv6 rules |
 
 ---
 
@@ -1853,6 +1941,7 @@ rewrite rule for each VXLAN packet.
 | EXT-12 | VXLAN rewrite on a switch with no local VTEP (`vxlan-input` not registered); rules with and without `L4_DST_PORT`; VXLAN on 4789 and on another port | Rewrite applies to transit VXLAN. A rule with `L4_DST_PORT` matches only that port; a rule without it matches VXLAN on any UDP port |
 | EXT-13 | Packets that must not be rewritten: VXLAN with the I flag clear, plain UDP to the VXLAN port with too short a payload, other UDP and TCP traffic, non-first IPv4 fragments of a VXLAN packet | No rewrite; ordinary rules in the same list still match as before |
 | EXT-14 | Rewrite rule before and after an ordinary rule that matches the same VXLAN packet | First match wins in both orders, same as PR #358 |
+| EXT-15 | Forced collision split: `acl-plugin { tuple merge split threshold 2 }`, nested source prefixes that collide in the shortest prefix's relaxed mask type, mixing VLAN, ingress-port and plain rules (phase 6: rewrite rules too); classify packets with hash and linear matching | The rules occupy more than one mask type after the split; identical rule hit, counters and forwarding in both modes; the hit is counted on the hash path. Implemented in phases 1–5 as `TestSonicAclExtSplit` |
 
 ### 12.2 Negative
 
