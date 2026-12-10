@@ -249,7 +249,15 @@ First, the config-engine lock is raised to Make's newer versions (P2). One gap r
 | `redis` | Debian and pip | pip only, in the lock |
 | `cffi` | Debian only, needed by `libyang` but not declared | pip, in the lock |
 
-A CI check fails if a Debian `python3-*` package and a lock entry share a name.
+Some packages stay with Debian. The lock holds Debian's version of each, and the overlap check allows only these:
+
+| Package | Why Debian keeps it |
+|---------|---------------------|
+| `cryptography`, `bcrypt` | Debian's `cryptography` uses the system (FIPS) OpenSSL; PyPI's wheel bundles its own |
+| `PyYAML`, `setuptools`, `wcwidth` (host) | Debian packages the image needs depend on them |
+| `cffi`, `PyNaCl`, `lxml` on armhf | PyPI has no armhf wheels |
+
+A CI check fails if any other Debian `python3-*` package shares a name with a lock entry.
 
 #### 7.3 Rust
 
@@ -315,8 +323,8 @@ flowchart TB
     H1["H1. Universal host lock"] --> H2["H2. Make host reads it"]
     H2 --> H5["H5. redis 8.2.0"]
     H2 --> H6["H6. azure-storage-file-share"]
-    H2 --> H7["H7. pip owns host lock packages"]
     H2 --> H8["H8. VS test wheelhouse from the lock"]
+    H8 --> H7["H7. pip owns host lock packages"]
     H1 --> H4["H4. Bazel VS reads it"]
     H7 --> H9["H9. Bot updates the host lock"]
     H8 --> H9
@@ -432,8 +440,8 @@ Every PR, in merge order. **Merge after** lists what must merge first. **Can mer
 | H4 | [#31607](https://github.com/sonic-net/sonic-buildimage/pull/31607) (draft) | `sonic-buildimage` | Bazel's VS build reads the host lock | H1, H3 and its registry release | H2, H5-H8, P, R |
 | H5 | [#31601](https://github.com/sonic-net/sonic-buildimage/pull/31601) | `sonic-buildimage` | `redis` to 8.2.0 | H2 | H6, H7, H8 |
 | H6 | [#31602](https://github.com/sonic-net/sonic-buildimage/pull/31602) | `sonic-buildimage` | Core uploader moves off end-of-life `azure-storage` to `azure-storage-file-share` | H2 | H5, H7, H8 |
-| H7 | Not opened yet | `sonic-buildimage` | Host: `pip` owns lock packages (Debian also installs 18 of them) | H2 | H5, H6, H8 |
-| H8 | Not opened yet | `sonic-buildimage` | VS test host's offline wheelhouse (`vs_host_pypi.lock`) is generated from the host lock | H2 | H5, H6, H7 |
+| H7 | [#31615](https://github.com/sonic-net/sonic-buildimage/pull/31615) (draft) | `sonic-buildimage` | Host: `pip` owns lock packages: drop 6 duplicate `python3-*` packages | H8 | H5, H6 |
+| H8 | [#31613](https://github.com/sonic-net/sonic-buildimage/pull/31613) (draft) | `sonic-buildimage` | VS test host's offline wheelhouse is built from the host lock, not a hand copy | H2 | H5, H6 |
 | H9 | Not opened yet | `sonic-buildimage` | Update bot keeps the host lock current | H7, H8 | P, R |
 | G2 | [#31603](https://github.com/sonic-net/sonic-buildimage/pull/31603) (draft) | `sonic-buildimage` | The 4 `runtime_lock` locks become uv locks ([7.2](#72-python)) | P1, H3 and its registry release | P2-P7, H, R |
 | R1 | [#1348](https://github.com/sonic-net/sonic-swss-common/pull/1348) | `sonic-swss-common` | Own Rust hub, bindings hook, checks | - | P, H, G2 |
