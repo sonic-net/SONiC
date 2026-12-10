@@ -105,6 +105,17 @@ Bazel ships a `tokio` below the RUSTSEC-2026-0386 fix (1.51.6), and no Renovate 
 | A package is installed twice | `PyYAML`: Debian 6.0.2, then pip 6.0.4 over it |
 | Bazel misses Rust security fixes | `tokio` 1.38.2, above |
 
+**People hit this too, not only Renovate.** A person bumping a version by hand edits the same files and gets the same failures. It gets worse once Bazel checks are required on PRs: a change Make accepts can fail Bazel, and the fix is often somewhere the person did not touch, or in another repo.
+
+| A person changes | Make | Bazel, once required | What they must also do today |
+|------------------|------|----------------------|------------------------------|
+| A pin in a `Dockerfile.j2` | New version | Passes, old version | Nothing fails; the two builds silently ship different versions |
+| A pin in a `.in` that other `.in` files copy with `-r` | - | Lock cannot be generated: `uv` reports the two copies conflict | Find and edit every copy |
+| Code in `sonic-py-common`, no dependency change | Passes | PMON lock check fails | Run a Bazel lock refresh they did not know about |
+| A crate in `sonic-swss-common`'s `Cargo.toml` | Passes (cargo) | Bazel still builds `rust/deps`' version | Update `rust/deps` in `sonic-build-infra`, release it, then every consumer. `rust/deps` is shared, so one repo's bump can break another's build. [sonic-swss-common#1309](https://github.com/sonic-net/sonic-swss-common/pull/1309) (`rand` 0.10) cannot merge until [#1348](https://github.com/sonic-net/sonic-swss-common/pull/1348) |
+
+The last row can deadlock: when two repos need different versions of one crate, `rust/deps` holds only one, so no merge order passes. After this design, each row is one edit to one manifest plus the regenerated lock, and the CI check prints the command when a lock is stale.
+
 **Why it breaks:**
 
 1. **Copies.** One version is written in several `.in` files, joined by `-r`. Renovate only edits the files named in a lock's header, so it updates one copy and the others conflict.
@@ -446,6 +457,7 @@ Other actions:
 | Item | When | Owner |
 |------|------|-------|
 | Make the Python lock check required on `master` | After P1 | `sonic-buildimage` maintainers |
+| Make Bazel build checks required on `master` | After P1, G2 and R1-R8; before that, the cases in [4](#4-overview) block people's PRs | `sonic-buildimage` maintainers |
 | Remove `sonic-swss-common`'s public Rust targets that released modules still use | After R11 | `sonic-swss-common` maintainers |
 
 ### 15. References
