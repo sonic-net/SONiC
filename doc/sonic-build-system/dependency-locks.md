@@ -419,7 +419,7 @@ Every PR, in merge order. **Merge after** lists what must merge first. **Can mer
 | H1 | [#31598](https://github.com/sonic-net/sonic-buildimage/pull/31598) | `sonic-buildimage` | Universal host lock and its check | - | All P, R |
 | H2 | [#31600](https://github.com/sonic-net/sonic-buildimage/pull/31600) | `sonic-buildimage` | Make's host build reads the host lock | H1 | P |
 | H3 | [sonic-build-infra#38](https://github.com/sonic-net/sonic-build-infra/pull/38) | `sonic-build-infra` | Mode that checks an existing lock | - | Everything |
-| H4 | Not opened yet (draft) | `sonic-buildimage` | Bazel's VS build reads the host lock | H1, H3 and its registry release | H5, H6 |
+| H4 | [#31607](https://github.com/sonic-net/sonic-buildimage/pull/31607) (draft) | `sonic-buildimage` | Bazel's VS build reads the host lock | H1, H3 and its registry release | H5, H6 |
 | H5 | [#31601](https://github.com/sonic-net/sonic-buildimage/pull/31601) | `sonic-buildimage` | `redis` to 8.2.0 | H2 | H6 |
 | H6 | [#31602](https://github.com/sonic-net/sonic-buildimage/pull/31602) | `sonic-buildimage` | Core uploader moves off end-of-life `azure-storage` to `azure-storage-file-share` | H2 | H5 |
 | G1 | Not needed | `sonic-build-infra` | None: G2 makes these ordinary `uv` locks, and H3 checks them. [sonic-build-infra#29](https://github.com/sonic-net/sonic-build-infra/pull/29) can close once G2 is accepted | - | - |
