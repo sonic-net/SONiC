@@ -159,8 +159,18 @@ flowchart LR
   M -->|ecosystem tool| L["Lock<br/>requirements_lock.txt / Cargo.lock / go.sum"]
   L --> B["Bazel build"]
   L --> K["Make build"]
-  C["CI check"] -.->|regenerates and compares| L
+  C["CI check"] -.->|lock still matches manifest?| L
 ```
+
+Every lock is checked in. The CI check never picks up newer releases, so it gives the same answer on the developer's machine and in CI:
+
+| Ecosystem | Check | Why it is stable |
+|-----------|-------|------------------|
+| Python | Rerun the lock's header command and compare | uv keeps every version already in the lock; only `--upgrade-package` moves one |
+| Rust | `cargo metadata --locked` | Fails if `Cargo.lock` would have to change; never updates it |
+| Go | Go's `go.sum` checksums | Verifies the versions in `go.mod`; never updates them |
+
+Versions move only in a PR that edits a manifest or runs an update command.
 
 No runtime code changes; nothing changes on the switch.
 
@@ -504,7 +514,7 @@ Other actions:
 
 | Practice in this design | Source | What it says |
 |-------------------------|--------|--------------|
-| Versions in a manifest; a generated lock with hashes | [pip: Repeatable installs](https://pip.pypa.io/en/stable/topics/repeatable-installs/), [pip-tools](https://github.com/jazzband/pip-tools), [uv pip compile](https://docs.astral.sh/uv/pip/compile/) | Pin every package, add hashes, and generate the pinned file from a `.in` file |
+| Versions in a manifest; a generated lock with hashes | [pip: Repeatable installs](https://pip.pypa.io/en/stable/topics/repeatable-installs/), [pip-tools](https://github.com/jazzband/pip-tools), [uv pip compile](https://docs.astral.sh/uv/pip/compile/) | Pin every package, add hashes, and generate the pinned file from a `.in` file. uv: "If a dependency is pinned it will not be upgraded on a subsequent compile run" |
 | Python lock files are now a packaging standard | [PEP 751](https://peps.python.org/pep-0751/) | Defines a lock file format so installs are reproducible |
 | Rust: `Cargo.toml` is written by people, `Cargo.lock` by cargo | [Cargo book: Cargo.toml vs Cargo.lock](https://doc.rust-lang.org/cargo/guide/cargo-toml-vs-cargo-lock.html) | "`Cargo.lock` ... is maintained by Cargo and should not be manually edited" |
 | CI fails when a lock does not match its manifest | [cargo metadata `--locked`](https://doc.rust-lang.org/cargo/commands/cargo-metadata.html) | Cargo exits with an error if the lock would change |
