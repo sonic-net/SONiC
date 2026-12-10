@@ -423,7 +423,7 @@ Every PR, in merge order. **Merge after** lists what must merge first. **Can mer
 | H5 | [#31601](https://github.com/sonic-net/sonic-buildimage/pull/31601) | `sonic-buildimage` | `redis` to 8.2.0 | H2 | H6 |
 | H6 | [#31602](https://github.com/sonic-net/sonic-buildimage/pull/31602) | `sonic-buildimage` | Core uploader moves off end-of-life `azure-storage` to `azure-storage-file-share` | H2 | H5 |
 | G1 | Not needed | `sonic-build-infra` | None: G2 makes these ordinary `uv` locks, and H3 checks them. [sonic-build-infra#29](https://github.com/sonic-net/sonic-build-infra/pull/29) can close once G2 is accepted | - | - |
-| G2 | Not opened yet (draft) | `sonic-buildimage` | The 4 `runtime_lock` locks become `uv` locks: hand-owned `roots.in`, generated `requires.in`, checked by H3 | P1, H3 and its registry release | P, H |
+| G2 | [#31603](https://github.com/sonic-net/sonic-buildimage/pull/31603) (draft) | `sonic-buildimage` | The 4 `runtime_lock` locks become `uv` locks: hand-owned `roots.in`; generated `requires.in` and `provided.txt` (what Debian and SONiC wheels install); checked by H3 | P1, H3 and its registry release | P, H |
 | R1 | [#1348](https://github.com/sonic-net/sonic-swss-common/pull/1348) | `sonic-swss-common` | Own Rust hub, bindings hook, checks | - | All P, H, G |
 | R2 | After R1 | `sonic-buildimage` | Submodule update to R1 | R1 | R3 |
 | R3 | After R1 | `sonic-bazel-registry` | Release `sonic-swss-common` with R1 | R1 | R2 |
