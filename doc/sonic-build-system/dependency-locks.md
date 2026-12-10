@@ -13,8 +13,9 @@
   - [7.2 Python](#72-python)
   - [7.3 Rust](#73-rust)
   - [7.4 Go](#74-go)
-  - [7.5 What a version update looks like](#75-what-a-version-update-looks-like)
-  - [7.6 Rollout](#76-rollout)
+  - [7.5 Debian packages](#75-debian-packages)
+  - [7.6 What a version update looks like](#76-what-a-version-update-looks-like)
+  - [7.7 Rollout](#77-rollout)
 - [8. SAI API](#8-sai-api)
 - [9. Configuration and management](#9-configuration-and-management)
 - [10. Warmboot and Fastboot Design Impact](#10-warmboot-and-fastboot-design-impact)
@@ -39,6 +40,7 @@ In scope, on `master`:
 | Python | `sonic-buildimage` |
 | Rust | `sonic-swss-common`, `sonic-host-services`, `sonic-swss`, `sonic-dash-ha`, `sonic-buildimage`, `sonic-build-infra`, `sonic-bazel-registry` |
 | Go | Done; listed for completeness ([7.4](#74-go)) |
+| Debian packages | `sonic-buildimage`, `sonic-build-infra` ([7.5](#75-debian-packages)) |
 
 Out of scope:
 
@@ -46,7 +48,6 @@ Out of scope:
 |------|-----|
 | Release branches | They get security updates only ([dependency hygiene HLD](https://github.com/sonic-net/SONiC/pull/2531)) |
 | bookworm and bullseye containers | They keep Make's pins and the version freeze |
-| Debian packages | The version freeze moves them |
 | Hand-pinned toolchains and downloads | Covered by the dependency hygiene HLD |
 
 ### 3. Definitions/Abbreviations
@@ -77,6 +78,7 @@ Out of scope:
 | Python | `Dockerfile.j2` pins, version freeze | Locks built from `.in` files chained with `-r` | A version change is made in several places; the builds ship different versions |
 | Rust | Each repo's `Cargo.lock` | One shared set, `rust/deps` in `sonic-build-infra` | A crate change needs a PR in another repo and a release |
 | Go | `go.sum` | `go.sum` | Same source (fixed) |
+| Debian | Snapshot of 2026-11-28 and version pins in `files/build/versions*`, moved weekly | Snapshot of 2026-07-27 and versions in `sonic-build-infra`'s APT lock, moved by hand | Bazel images miss four months of Debian fixes, and nothing reports it |
 
 **What a developer hits today:**
 
@@ -173,6 +175,8 @@ No runtime code changes; nothing changes on the switch.
 | Bazel reads it through | `rules_python` hub | `rules_rs` hub | `rules_go` `go_deps` |
 | Make reads it through | pip hook | cargo | go |
 | CI check | Regenerate and compare | 7.3's checks | Go's own `h1:` checksums |
+
+Debian packages follow the same rule with a snapshot date and version pins ([7.5](#75-debian-packages)).
 
 #### 7.2 Python
 
@@ -293,7 +297,34 @@ A CI check fails if any other Debian `python3-*` package shares a name with a lo
 
 Already one source. [sonic-buildimage#31555](https://github.com/sonic-net/sonic-buildimage/pull/31555) removed the second lock (a ZIP digest list); Bazel and Make both read `go.sum`.
 
-#### 7.5 What a version update looks like
+#### 7.5 Debian packages
+
+Debian versions are set in two layers, and Make and Bazel each have their own copy of both:
+
+| Layer | Make reads | Bazel reads |
+|-------|-----------|-------------|
+| Snapshot: which day of the Debian archive | `files/build/versions/default/versions-mirror` (`debian==20261128T000915Z`) | `sonic-build-infra` `apt/sources.json` (`debian/20260727T143429Z`) |
+| Version pins: the exact version of each package | `files/build/versions*/**/versions-deb-*` | `sonic-build-infra` `apt/apt.lock.json` |
+| Updated by | The weekly "Upgrade SONiC package versions" PR | Hand edits; nothing moves the snapshot |
+
+Today, in `trixie`:
+
+| Package | Make | Bazel |
+|---------|------|-------|
+| `openssl` | 3.5.7-1~deb13u3+fips | 3.5.6-1~deb13u2 |
+| `curl` | 8.14.1-2+deb13u7 | 8.14.1-2+deb13u4 |
+| `libexpat1` | 2.9.0-1~deb13u1 | 2.7.1-2 |
+| `python3.13` | 3.13.5-2+deb13u5 | 3.13.5-2+deb13u4 |
+
+**After:**
+
+- One snapshot date, written once. Both builds read it.
+- The PR that moves the snapshot regenerates both Make's version pins and Bazel's APT lock from it.
+- A CI check fails when the two snapshots differ, or when a package both builds install has two versions.
+
+Open question: Bazel's APT lock lives in `sonic-build-infra` and every repo shares it, so moving it takes a `sonic-build-infra` PR and a release, as with Rust's `rust/deps`. Keeping it there or moving it to `sonic-buildimage` decides whether one weekly PR can move both builds.
+
+#### 7.6 What a version update looks like
 
 | Update | The PR |
 |--------|--------|
@@ -302,7 +333,7 @@ Already one source. [sonic-buildimage#31555](https://github.com/sonic-net/sonic-
 | Python `grpcio` with `grpcio-tools` | Moves both together; `protobuf` stays within their bounds (<6) |
 | Rust `tokio` in `sonic-host-services` | Edits that repo's `Cargo.lock`; cargo and Bazel both build it |
 
-#### 7.6 Rollout
+#### 7.7 Rollout
 
 Each box is one PR from [section 14](#14-openaction-items). Arrows are merge order. Every PR passes on its own. The tracks are independent except where an arrow crosses them.
 
@@ -444,6 +475,8 @@ Every PR, in merge order. **Merge after** lists what must merge first. **Can mer
 | H8 | [#31613](https://github.com/sonic-net/sonic-buildimage/pull/31613) (draft) | `sonic-buildimage` | VS test host's offline wheelhouse is built from the host lock, not a hand copy | H2 | H5, H6 |
 | H9 | Not opened yet | `sonic-buildimage` | Update bot keeps the host lock current | H7, H8 | P, R |
 | G2 | [#31603](https://github.com/sonic-net/sonic-buildimage/pull/31603) (draft) | `sonic-buildimage` | The 4 `runtime_lock` locks become uv locks ([7.2](#72-python)) | P1, H3 and its registry release | P2-P7, H, R |
+| D1 | Not opened yet | `sonic-build-infra` | Bazel's APT lock moves to Make's current snapshot | - | P, H, R |
+| D2 | Not opened yet | `sonic-buildimage` | Use D1; check that both snapshots and shared package versions match; the weekly upgrade PR moves both | D1 and its registry release | P, H, R |
 | R1 | [#1348](https://github.com/sonic-net/sonic-swss-common/pull/1348) | `sonic-swss-common` | Own Rust hub, bindings hook, checks | - | P, H, G2 |
 | R2 | [#31605](https://github.com/sonic-net/sonic-buildimage/pull/31605) (draft) | `sonic-buildimage` | Submodule update to R1 | R1 | R3 |
 | R3 | [sonic-bazel-registry#62](https://github.com/sonic-net/sonic-bazel-registry/pull/62) (draft) | `sonic-bazel-registry` | Release `sonic-swss-common` with R1 | R1 | R2 |
