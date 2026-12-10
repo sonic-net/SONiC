@@ -422,7 +422,7 @@ Every PR, in merge order. **Merge after** lists what must merge first. **Can mer
 | P2 | [#31604](https://github.com/sonic-net/sonic-buildimage/pull/31604) (draft) | `sonic-buildimage` | Raise config-engine lock to Make's versions (`protobuf` stays 5.x) | P1 | P3, P4, H, R |
 | P3 | [#31596](https://github.com/sonic-net/sonic-buildimage/pull/31596) | `sonic-buildimage` | Lock check fails on the same pin in two `.in` files | P1 | P2, P4, H, R |
 | P4 | [#31597](https://github.com/sonic-net/sonic-buildimage/pull/31597) | `sonic-buildimage` | `grpcio` and `grpcio-tools` move together; `protobuf` and `jinjanator-plugins` lose their own pin | P1 | P2, P3, H, R |
-| P5 | Not opened yet | `sonic-buildimage`, `sonic-build-infra` | `pip` owns lock packages: drop duplicate `python3-*`; `cffi` and `redis` into the lock; overlap check | P2 | P3, P4, H, R |
+| P5 | [#31611](https://github.com/sonic-net/sonic-buildimage/pull/31611) (draft) | `sonic-buildimage`, `sonic-build-infra` | `pip` owns lock packages: drop duplicate `python3-*`; `cffi` and `redis` into the lock; overlap check | P2 | P3, P4, H, R |
 | P6 | Not opened yet | `sonic-buildimage` | Make reads the lock: base and config-engine images | P5 | H, R |
 | P7 | Not opened yet | `sonic-buildimage` | Make reads the lock: database, orchagent, snmp | P6 | H, R |
 | H1 | [#31598](https://github.com/sonic-net/sonic-buildimage/pull/31598) | `sonic-buildimage` | Universal host lock | - | P, R, H3 |
@@ -456,7 +456,6 @@ Other actions:
 | Make the Python lock check required on `master` | After P1 | `sonic-buildimage` maintainers |
 | Make Bazel build checks required on `master` | TSC target 2026-12-18. Until P1 and G2 merge, Python PRs hit the cases in [4](#4-overview); until R1-R8 merge, Rust crate changes do | `sonic-buildimage` maintainers |
 | Update bot settings: stop edits to Python locks alone (`sonic-pipelines`) | After P7, H4, H9, G2 | `sonic-pipelines` maintainers |
-| Close [sonic-build-infra#29](https://github.com/sonic-net/sonic-build-infra/pull/29): G2 makes it unneeded | Once G2 is accepted | Author |
 | Remove `sonic-swss-common`'s public Rust targets that released modules still use | After R11 | `sonic-swss-common` maintainers |
 
 ### 15. References
