@@ -22,6 +22,7 @@
 - [12. Restrictions/Limitations](#12-restrictionslimitations)
 - [13. Testing Requirements/Design](#13-testing-requirementsdesign)
 - [14. Open/Action items](#14-openaction-items)
+- [15. References](#15-references)
 
 ### 1. Revision
 
@@ -92,7 +93,47 @@ sonic-build-infra rust/deps       tokio 1.38.2   <- what Bazel builds
 
 Bazel ships a `tokio` below the RUSTSEC-2026-0386 fix (1.51.6), and no Renovate PR can change that. All 9 Rust locks differ from `rust/deps`.
 
+**What is broken today:**
+
+| Symptom | Example |
+|---------|---------|
+| Renovate's Python PRs fail, security fixes included | [#31331](https://github.com/sonic-net/sonic-buildimage/pull/31331) (`wheel` security fix) cannot generate its lock |
+| A code-only change breaks a lock check | Editing `sonic-py-common`'s code, with no dependency change, makes the PMON lock check fail until someone refreshes the lock by hand |
+| Make and Bazel ship different versions | config-engine's Bazel lock is older than Make's pins and still on end-of-life `protobuf` 5.x |
+| Some pins are never updated | Host image: `redis==3.5.3`, end-of-life `azure-storage==0.36.0` |
+| Hand-made locks drift | [#31488](https://github.com/sonic-net/sonic-buildimage/pull/31488) fixes `bitarray` drift by hand |
+| A package is installed twice | `PyYAML`: Debian 6.0.2, then pip 6.0.4 over it |
+| Bazel misses Rust security fixes | `tokio` 1.38.2, above |
+
+**Why it breaks:**
+
+1. **Copies.** One version is written in several `.in` files, joined by `-r`. Renovate only edits the files named in a lock's header, so it updates one copy and the others conflict.
+2. **Two sources.** Make reads `Dockerfile.j2` pins and the version freeze; Bazel reads locks. Renovate updates one, and the other falls behind.
+3. **Locks no tool can regenerate.** Some locks were made by hand. Others come from a generator that needs a Bazel build, which Renovate cannot run.
+4. **Rust versions live in another repo.** Renovate updates each repo's `Cargo.lock`; Bazel reads `rust/deps` in `sonic-build-infra` instead.
+
 **This design:** for every ecosystem, the version lives in the manifest, the lock is generated and checked, and both builds read the same lock.
+
+**Why this approach:**
+
+- **Renovate's built-in managers do the work** (`pip-compile`, `cargo`, `gomod`). No custom bot, no workflow that commits to Renovate's branches.
+- **Every lock can be regenerated from a plain checkout**, using only published releases. Renovate runs no build, so a lock that needs one cannot be updated.
+- **Make and Bazel ship the same versions**, so a change is tested once, and "works in Make, fails in Bazel" goes away.
+- **CI catches drift on the PR that causes it**, not later in a build.
+- **Go already works this way** ([#31555](https://github.com/sonic-net/sonic-buildimage/pull/31555)); this applies the same rule to Python and Rust.
+- **Small steps.** Each rollout PR passes on its own, and nothing changes on the switch.
+
+Each point follows the tools' own guidance; see [15. References](#15-references).
+
+**Ruled out:**
+
+| Option | Why not |
+|--------|---------|
+| A workflow that fixes up Renovate's branches | Tried for `go.sum` in `sonic-gnmi`: six fixes ([#847](https://github.com/sonic-net/sonic-gnmi/pull/847) to [#892](https://github.com/sonic-net/sonic-gnmi/pull/892)), then removed ([#906](https://github.com/sonic-net/sonic-gnmi/pull/906), [sonic-mgmt-framework#192](https://github.com/sonic-net/sonic-mgmt-framework/pull/192)). Renovate stops rebasing a branch someone else committed to, so its PRs needed admin merges |
+| Turn Renovate off for locks and refresh them by hand | That is today: security fixes wait for a person, and locks drift |
+| Bazel reads Make's version freeze | The freeze is written after a build, has no hashes, and no tool updates it |
+| Keep `runtime_lock`'s own lock format | Renovate cannot regenerate it without a Bazel build |
+| One shared Rust crate set | See [7.3](#73-rust) |
 
 ### 5. Requirements
 
@@ -184,7 +225,7 @@ wheel                  <- no version; the lock records it
 | Lock has no header, or one Renovate cannot run | Which lock |
 | Header uses a source outside the repo, or `-r` / `-c` | Which source |
 
-Locks from other generators (4 `runtime_lock` locks, `docker-snmp`) are skipped until they write a readable header.
+The 4 `runtime_lock` locks become ordinary uv locks, checked the same way (G2 in [14](#14-openaction-items)). `docker-snmp`'s lock is skipped until it has a header Renovate can run.
 
 **Make reads the lock.**
 
@@ -402,3 +443,18 @@ Other actions:
 |------|------|-------|
 | Make the Python lock check required on `master` | After P1 | `sonic-buildimage` maintainers |
 | Remove `sonic-swss-common`'s public Rust targets that released modules still use | After R11 | `sonic-swss-common` maintainers |
+
+### 15. References
+
+| Practice in this design | Source | What it says |
+|-------------------------|--------|--------------|
+| Versions in a manifest; a generated lock with hashes | [pip: Repeatable installs](https://pip.pypa.io/en/stable/topics/repeatable-installs/), [pip-tools](https://github.com/jazzband/pip-tools), [uv pip compile](https://docs.astral.sh/uv/pip/compile/) | Pin every package, add hashes, and generate the pinned file from a `.in` file |
+| Python lock files are now a packaging standard | [PEP 751](https://peps.python.org/pep-0751/) | Defines a lock file format so installs are reproducible |
+| Rust: `Cargo.toml` is written by people, `Cargo.lock` by cargo | [Cargo book: Cargo.toml vs Cargo.lock](https://doc.rust-lang.org/cargo/guide/cargo-toml-vs-cargo-lock.html) | "`Cargo.lock` ... is maintained by Cargo and should not be manually edited" |
+| CI fails when a lock does not match its manifest | [cargo metadata `--locked`](https://doc.rust-lang.org/cargo/commands/cargo-metadata.html) | Cargo exits with an error if the lock would change |
+| Bazel reads the same lock as the language tool | [rules_python: Lock](https://rules-python.readthedocs.io/en/latest/pypi/lock.html), [rules_rust crate_universe](https://bazelbuild.github.io/rules_rust/crate_universe_bzlmod.html) | Bazel builds from `uv pip compile` output and from `Cargo.lock` |
+| Go: `go.sum` is the one lock | [Go modules reference](https://go.dev/ref/mod#go-sum-files) | `go.sum` holds the checksums every build verifies |
+| Renovate only edits a lock header's source files | [Renovate pip-compile manager](https://docs.renovatebot.com/modules/manager/pip-compile/) | Reads the header's positional source files and `--output-file`; files pulled in with `-r` are not among them |
+| No commits on Renovate's branches | [Renovate: Updating and rebasing](https://docs.renovatebot.com/updating-rebasing/) | "If you push a new commit to a Renovate branch ... Renovate stops all updates of that branch" |
+| One owner per Python package, pip or the OS | [PEP 668](https://peps.python.org/pep-0668/) | Documents the conflicts when an OS package manager and pip manage the same packages |
+| Check lock files in | [OpenSSF Scorecard: Pinned-Dependencies](https://github.com/ossf/scorecard/blob/main/docs/checks.md#pinned-dependencies) | Check in lock files; they hold signatures for the whole dependency tree |
