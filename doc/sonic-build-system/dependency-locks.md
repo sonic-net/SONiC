@@ -369,14 +369,14 @@ Every PR, in merge order. **Merge after** lists what must merge first. **Can mer
 |---|----|------|--------|-------------|---------------------|
 | P1 | [#31583](https://github.com/sonic-net/sonic-buildimage/pull/31583) | `sonic-buildimage` | One `.in` per pin, generated locks, lock check | - | All H, G1, R1 |
 | P2 | Not opened yet | `sonic-buildimage` | Raise config-engine lock to Make's versions; `protobuf` 6 | P1 | P3, P4 |
-| P3 | Not opened yet | `sonic-buildimage` | Lock check fails on the same pin in two `.in` files | P1 | P2, P4 |
-| P4 | Not opened yet | `sonic-buildimage` | Group `grpcio`/`grpcio-tools`/`protobuf` and `jinjanator`/`jinjanator-plugins` | P1 | P2, P3 |
+| P3 | [#31596](https://github.com/sonic-net/sonic-buildimage/pull/31596) | `sonic-buildimage` | Lock check fails on the same pin in two `.in` files | P1 | P2, P4 |
+| P4 | [#31597](https://github.com/sonic-net/sonic-buildimage/pull/31597) | `sonic-buildimage` | Move `grpcio` and `grpcio-tools` in one PR; `protobuf` and `jinjanator-plugins` follow their bounds | P1 | P2, P3 |
 | P5 | Not opened yet | `sonic-buildimage` | `pip` owns lock packages: drop duplicate `python3-*`, `cffi` and `redis` into the lock, overlap check | P2 | P3, P4 |
 | P6 | Not opened yet | `sonic-buildimage` | Make reads the lock: base and config-engine images | P5 | - |
 | P7 | Not opened yet | `sonic-buildimage` | Make reads the lock: database, orchagent, snmp | P6 | - |
-| H1 | Not opened yet | `sonic-buildimage` | Universal host lock and its check | - | All P, G1, R |
+| H1 | [#31598](https://github.com/sonic-net/sonic-buildimage/pull/31598) | `sonic-buildimage` | Universal host lock and its check | - | All P, G1, R |
 | H2 | Not opened yet | `sonic-buildimage` | Make's host build reads the host lock | H1 | P |
-| H3 | Not opened yet | `sonic-build-infra` | Mode that checks an existing lock | - | Everything |
+| H3 | [sonic-build-infra#38](https://github.com/sonic-net/sonic-build-infra/pull/38) | `sonic-build-infra` | Mode that checks an existing lock | - | Everything |
 | H4 | Not opened yet (draft) | `sonic-buildimage` | Bazel's VS build reads the host lock | H1, H3 and its registry release | H5, H6 |
 | H5 | Not opened yet | `sonic-buildimage` | `redis` to a current release | H2 | H6 |
 | H6 | Not opened yet | `sonic-buildimage` | `azure-storage` to `azure-storage-blob` | H2 | H5 |
