@@ -371,6 +371,7 @@ No increase. Duplicate Python packages are installed once.
 |------------|--------|
 | Python build tools have no pin | A lock refresh can move them across a major (e.g. `pytest` 9). Each refresh is a reviewed PR |
 | Duplicate Python pins not caught yet | Until P3 lands |
+| The lock check compares versions, not hashes, for packages with no pin | A hand-edited version with old hashes passes the check; installs still fail on the hash mismatch |
 | CI pins uv; Renovate uses the newest | A uv output change fails Renovate's lock PRs until CI's uv moves |
 | Rust crates are compiled once per repo hub | Longer clean builds; `serde` and `tokio` build in each hub |
 | Rust hub annotation names `@@sonic-swss-common+` | Bazel does not promise that name; a change fails loudly at analysis time |
@@ -422,6 +423,9 @@ Every PR, in merge order. **Merge after** lists what must merge first. **Can mer
 | H4 | [#31607](https://github.com/sonic-net/sonic-buildimage/pull/31607) (draft) | `sonic-buildimage` | Bazel's VS build reads the host lock | H1, H3 and its registry release | H5, H6 |
 | H5 | [#31601](https://github.com/sonic-net/sonic-buildimage/pull/31601) | `sonic-buildimage` | `redis` to 8.2.0 | H2 | H6 |
 | H6 | [#31602](https://github.com/sonic-net/sonic-buildimage/pull/31602) | `sonic-buildimage` | Core uploader moves off end-of-life `azure-storage` to `azure-storage-file-share` | H2 | H5 |
+| H7 | Not opened yet | `sonic-buildimage` | Host: `pip` owns lock packages (Debian also installs 18 of them) | H2 | H4, H8 |
+| H8 | Not opened yet | `sonic-buildimage` | VS test host's offline wheelhouse (`vs_host_pypi.lock`) is generated from the host lock | H2 | H4, H7 |
+| H9 | Not opened yet | `sonic-buildimage` | Renovate updates the host lock | H7, H8 | P, R |
 | G1 | Not needed | `sonic-build-infra` | None: G2 makes these ordinary `uv` locks, and H3 checks them. [sonic-build-infra#29](https://github.com/sonic-net/sonic-build-infra/pull/29) can close once G2 is accepted | - | - |
 | G2 | [#31603](https://github.com/sonic-net/sonic-buildimage/pull/31603) (draft) | `sonic-buildimage` | The 4 `runtime_lock` locks become `uv` locks: hand-owned `roots.in`; generated `requires.in` and `provided.txt` (what Debian and SONiC wheels install); checked by H3 | P1, H3 and its registry release | P, H |
 | R1 | [#1348](https://github.com/sonic-net/sonic-swss-common/pull/1348) | `sonic-swss-common` | Own Rust hub, bindings hook, checks | - | All P, H, G |
@@ -435,7 +439,7 @@ Every PR, in merge order. **Merge after** lists what must merge first. **Can mer
 | R9 | After R8 | `sonic-swss-common` | CI builds from its own lock only | R8 | - |
 | R10 | After R9 | `sonic-bazel-registry` | Release `sonic-swss-common` with R9 | R9 | R11 |
 | R11 | After R9 | `sonic-build-infra` | Remove `rust/deps` | R8, R9 | R10 |
-| L1 | Last | `sonic-pipelines` | Preset stops Python lock-only edits | P7, H4, G2 | R |
+| L1 | Last | `sonic-pipelines` | Preset stops Python lock-only edits | P7, H4, H9, G2 | R |
 
 Other actions:
 
