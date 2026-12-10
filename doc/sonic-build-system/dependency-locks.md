@@ -270,13 +270,13 @@ A CI check fails if a Debian `python3-*` package and a lock entry share a name.
 
 **`sonic-swss-common` inside each consumer.** Its `build.rs` accepts `SWSS_COMMON_BINDINGS`, so Bazel passes in the bindings it generated instead of running bindgen. Without the variable, cargo builds as before.
 
-**Checks:**
+**Checks in each repo's CI** (one line each):
 
-| Check | Where | Fails when |
-|-------|-------|------------|
-| `cargo metadata --locked` | cargo builds | `Cargo.lock` does not match `Cargo.toml` |
-| One copy | `sonic-swss-common`'s Bazel CI | A Rust binary links two versions of `serde_core` or `tokio`, or a crate from outside the repo's hub |
-| Same commit | Each consumer's Bazel CI | The `swss-common` git revision in `Cargo.lock` differs from the `sonic-swss-common` Bazel module's commit |
+| Check | Fails when |
+|-------|------------|
+| `cargo metadata --locked` | `Cargo.lock` does not match `Cargo.toml` (Bazel does not notice a dependency missing from the lock) |
+| One copy | A Rust binary links two versions of `serde_core` or `tokio`, or a crate from outside the repo's hub |
+| Same commit | The `swss-common` git revision in `Cargo.lock` differs from the `sonic-swss-common` Bazel module's commit |
 
 #### 7.4 Go
 
