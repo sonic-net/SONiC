@@ -238,7 +238,7 @@ wheel                  <- no version; the lock records it
 | Make, trixie containers | `Dockerfile.j2` pins + version freeze | Same lock, via the pip hook; freeze for everything else |
 | Host image | Pins in `sonic_debian_extension.j2`, nothing updates them | One universal lock, read by Make and by Bazel's VS build |
 
-First, the config-engine lock is raised to Make's newer versions. `protobuf` stays on 5.x for now: `sonic-ycabled` (in `sonic-platform-daemons`) requires `grpcio-tools==1.71.0` and `protobuf<6`, and `docker-sonic-mgmt` caps `protobuf<6` for `snappi`.
+First, the config-engine lock is raised to Make's newer versions, so Make can read it without changing what it installs. Major upgrades, such as `protobuf` 6, are separate changes.
 
 **Packages Debian also installs.** `pip` owns every package in a lock. The system Python and `break-system-packages` stay.
 
@@ -419,7 +419,7 @@ Every PR, in merge order. **Merge after** lists what must merge first. **Can mer
 | # | PR | Repo | Change | Merge after | Can merge alongside |
 |---|----|------|--------|-------------|---------------------|
 | P1 | [#31583](https://github.com/sonic-net/sonic-buildimage/pull/31583) | `sonic-buildimage` | One `.in` per pin, generated locks, lock check | - | H, R |
-| P2 | [#31604](https://github.com/sonic-net/sonic-buildimage/pull/31604) (draft) | `sonic-buildimage` | Raise config-engine lock to Make's versions (`protobuf` stays 5.x) | P1 | P3, P4, H, R |
+| P2 | [#31604](https://github.com/sonic-net/sonic-buildimage/pull/31604) (draft) | `sonic-buildimage` | Raise config-engine lock to Make's versions | P1 | P3, P4, H, R |
 | P3 | [#31596](https://github.com/sonic-net/sonic-buildimage/pull/31596) | `sonic-buildimage` | Lock check fails on the same pin in two `.in` files | P1 | P2, P4, H, R |
 | P4 | [#31597](https://github.com/sonic-net/sonic-buildimage/pull/31597) | `sonic-buildimage` | `grpcio` and `grpcio-tools` move together; `protobuf` and `jinjanator-plugins` lose their own pin | P1 | P2, P3, H, R |
 | P5 | [#31611](https://github.com/sonic-net/sonic-buildimage/pull/31611) (draft) | `sonic-buildimage`, `sonic-build-infra` | `pip` owns lock packages: drop duplicate `python3-*`; `cffi` and `redis` into the lock; overlap check | P2 | P3, P4, H, R |
