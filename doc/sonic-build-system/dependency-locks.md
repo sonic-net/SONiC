@@ -247,7 +247,7 @@ Already one source. [sonic-buildimage#31555](https://github.com/sonic-net/sonic-
 |--------|---------------|
 | Python `Jinja2` 3.1.6 → 3.1.7 (pinned in one `.in`) | Edits that `.in`, regenerates every lock holding `Jinja2` |
 | Python `wheel` security fix (no `.in` pins it) | Regenerates every lock holding `wheel` |
-| Python `grpcio-tools` with `protobuf` | One grouped PR (they must move together) |
+| Python `grpcio` with `grpcio-tools` | One grouped PR; `protobuf` follows their bounds |
 | Rust `tokio` in `sonic-host-services` | Edits that repo's `Cargo.lock`; cargo and Bazel both build it |
 
 #### 7.6 Rollout
@@ -268,11 +268,12 @@ flowchart TB
     H1["H1. Universal host lock + check"] --> H2["H2. Make host reads it"]
     H2 --> H3["H3. Check-lock mode<br/>sonic-build-infra"]
     H3 --> H4["H4. Bazel VS reads it"]
-    H4 --> H5["redis, azure-storage-blob"]
+    H4 --> H5["redis, azure-storage-file-share"]
   end
   subgraph Gen["Other generators"]
-    G1["Readable headers<br/>sonic-build-infra runtime_lock"] --> G2["Those locks join the check"]
+    G2["runtime_lock locks become uv locks<br/>checked by H3"]
   end
+  H3 --> G2
   A5 --> P["Last: preset stops lock-only edits<br/>sonic-pipelines"]
   H5 --> P
   G2 --> P
@@ -367,28 +368,28 @@ Every PR, in merge order. **Merge after** lists what must merge first. **Can mer
 
 | # | PR | Repo | Change | Merge after | Can merge alongside |
 |---|----|------|--------|-------------|---------------------|
-| P1 | [#31583](https://github.com/sonic-net/sonic-buildimage/pull/31583) | `sonic-buildimage` | One `.in` per pin, generated locks, lock check | - | All H, G1, R1 |
+| P1 | [#31583](https://github.com/sonic-net/sonic-buildimage/pull/31583) | `sonic-buildimage` | One `.in` per pin, generated locks, lock check | - | All H, R1 |
 | P2 | Not opened yet | `sonic-buildimage` | Raise config-engine lock to Make's versions; `protobuf` 6 | P1 | P3, P4 |
 | P3 | [#31596](https://github.com/sonic-net/sonic-buildimage/pull/31596) | `sonic-buildimage` | Lock check fails on the same pin in two `.in` files | P1 | P2, P4 |
 | P4 | [#31597](https://github.com/sonic-net/sonic-buildimage/pull/31597) | `sonic-buildimage` | Move `grpcio` and `grpcio-tools` in one PR; `protobuf` and `jinjanator-plugins` follow their bounds | P1 | P2, P3 |
 | P5 | Not opened yet | `sonic-buildimage` | `pip` owns lock packages: drop duplicate `python3-*`, `cffi` and `redis` into the lock, overlap check | P2 | P3, P4 |
 | P6 | Not opened yet | `sonic-buildimage` | Make reads the lock: base and config-engine images | P5 | - |
 | P7 | Not opened yet | `sonic-buildimage` | Make reads the lock: database, orchagent, snmp | P6 | - |
-| H1 | [#31598](https://github.com/sonic-net/sonic-buildimage/pull/31598) | `sonic-buildimage` | Universal host lock and its check | - | All P, G1, R |
-| H2 | Not opened yet | `sonic-buildimage` | Make's host build reads the host lock | H1 | P |
+| H1 | [#31598](https://github.com/sonic-net/sonic-buildimage/pull/31598) | `sonic-buildimage` | Universal host lock and its check | - | All P, R |
+| H2 | [#31600](https://github.com/sonic-net/sonic-buildimage/pull/31600) | `sonic-buildimage` | Make's host build reads the host lock | H1 | P |
 | H3 | [sonic-build-infra#38](https://github.com/sonic-net/sonic-build-infra/pull/38) | `sonic-build-infra` | Mode that checks an existing lock | - | Everything |
 | H4 | Not opened yet (draft) | `sonic-buildimage` | Bazel's VS build reads the host lock | H1, H3 and its registry release | H5, H6 |
-| H5 | Not opened yet | `sonic-buildimage` | `redis` to a current release | H2 | H6 |
-| H6 | Not opened yet | `sonic-buildimage` | `azure-storage` to `azure-storage-blob` | H2 | H5 |
-| G1 | Not opened yet | `sonic-build-infra` | `runtime_lock` writes a readable `uv` header | [sonic-build-infra#29](https://github.com/sonic-net/sonic-build-infra/pull/29) | H3 |
-| G2 | Not opened yet (draft) | `sonic-buildimage` | `runtime_lock` locks join the lock check | P1, G1 and its registry release | P, H |
+| H5 | [#31601](https://github.com/sonic-net/sonic-buildimage/pull/31601) | `sonic-buildimage` | `redis` to 8.2.0 | H2 | H6 |
+| H6 | [#31602](https://github.com/sonic-net/sonic-buildimage/pull/31602) | `sonic-buildimage` | Core uploader moves off end-of-life `azure-storage` to `azure-storage-file-share` | H2 | H5 |
+| G1 | Not needed | `sonic-build-infra` | None: G2 makes these ordinary `uv` locks, and H3 checks them. [sonic-build-infra#29](https://github.com/sonic-net/sonic-build-infra/pull/29) can close once G2 is accepted | - | - |
+| G2 | Not opened yet (draft) | `sonic-buildimage` | The 4 `runtime_lock` locks become `uv` locks: hand-owned `roots.in`, generated `requires.in`, checked by H3 | P1, H3 and its registry release | P, H |
 | R1 | [#1348](https://github.com/sonic-net/sonic-swss-common/pull/1348) | `sonic-swss-common` | Own Rust hub, bindings hook, checks | - | All P, H, G |
 | R2 | After R1 | `sonic-buildimage` | Submodule update to R1 | R1 | R3 |
 | R3 | After R1 | `sonic-bazel-registry` | Release `sonic-swss-common` with R1 | R1 | R2 |
 | R4 | [sonic-host-services#551](https://github.com/sonic-net/sonic-host-services/pull/551) (draft) | `sonic-host-services` | Bazel reads its own `Cargo.lock` | R2, R3 | R5, R6, R7 |
 | R5 | [sonic-swss#5282](https://github.com/sonic-net/sonic-swss/pull/5282) (draft) | `sonic-swss` | The same, for `countersyncd` | R2, R3 | R4, R6, R7 |
 | R6 | Not opened yet (draft) | `sonic-buildimage` | The same, for its five Rust packages | R2 | R4, R5, R7 |
-| R7 | Not opened yet (draft) | `sonic-dash-ha` | Use the shared recipe instead of its own copy (optional) | R2, R3 | R4, R5, R6 |
+| R7 | [sonic-dash-ha#265](https://github.com/sonic-net/sonic-dash-ha/pull/265) (draft) | `sonic-dash-ha` | Use the shared recipe instead of its own copy (optional) | R2, R3 | R4, R5, R6 |
 | R8 | After R4-R6 | `sonic-buildimage` | Submodule updates; drop the `rust/deps` override | R4, R5, R6 | - |
 | R9 | After R8 | `sonic-swss-common` | CI builds from its own lock only | R8 | - |
 | R10 | After R9 | `sonic-bazel-registry` | Release `sonic-swss-common` with R9 | R9 | R11 |
