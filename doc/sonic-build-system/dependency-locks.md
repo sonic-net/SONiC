@@ -332,7 +332,7 @@ Today, in `trixie`:
 - The PR that moves the snapshot regenerates both Make's version pins and Bazel's APT lock from it.
 - A CI check fails when the two snapshots differ, or when a package both builds install has two versions.
 
-Open question: Bazel's APT lock lives in `sonic-build-infra` and every repo shares it, so moving it takes a `sonic-build-infra` PR and a release, as with Rust's `rust/deps`. Keeping it there or moving it to `sonic-buildimage` decides whether one weekly PR can move both builds.
+Bazel's APT lock for the image moves into `sonic-buildimage`, next to Make's snapshot and pins, so one weekly PR moves both builds. Today it lives in `sonic-build-infra`, where every move needs a PR there and a release first, as with Rust's `rust/deps`.
 
 #### 7.6 What a version update looks like
 
@@ -488,7 +488,7 @@ Every PR, in merge order. **Merge after** lists what must merge first. **Can mer
 | H9 | Not opened yet | `sonic-buildimage` | Update bot keeps the host lock current | H7, H8 | P, R |
 | G2 | [#31603](https://github.com/sonic-net/sonic-buildimage/pull/31603) (draft) | `sonic-buildimage` | The 4 `runtime_lock` locks become uv locks ([7.2](#72-python)) | P1, H3 and its registry release | P2-P7, H, R |
 | D1 | [sonic-build-infra#40](https://github.com/sonic-net/sonic-build-infra/pull/40) | `sonic-build-infra` | Bazel's APT lock moves to Make's current snapshot | - | P, H, R |
-| D2 | Not opened yet | `sonic-buildimage` | Use D1; check that both snapshots and shared package versions match; the weekly upgrade PR moves both | D1 and its registry release | P, H, R |
+| D2 | Not opened yet | `sonic-buildimage` | The image's APT lock moves into `sonic-buildimage` on Make's snapshot; check that both builds match; the weekly upgrade PR moves both | D1 and its registry release | P, H, R |
 | R1 | [#1348](https://github.com/sonic-net/sonic-swss-common/pull/1348) | `sonic-swss-common` | Own Rust hub, bindings hook, checks | - | P, H, G2 |
 | R2 | [#31605](https://github.com/sonic-net/sonic-buildimage/pull/31605) (draft) | `sonic-buildimage` | Submodule update to R1 | R1 | R3 |
 | R3 | [sonic-bazel-registry#62](https://github.com/sonic-net/sonic-bazel-registry/pull/62) (draft) | `sonic-bazel-registry` | Release `sonic-swss-common` with R1 | R1 | R2 |
