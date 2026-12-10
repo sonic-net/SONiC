@@ -253,13 +253,13 @@ First, the config-engine lock is raised to Make's newer versions (P2). One gap r
 | `redis` | Debian and pip | pip only, in the lock |
 | `cffi` | Debian only, needed by `libyang` but not declared | pip, in the lock |
 
-Some packages stay with Debian. The lock holds Debian's version of each, and the overlap check allows only these:
+Some packages stay with Debian. A generated `provided.txt` holds the lock at Debian's version of each (except `wcwidth`), and the overlap check allows only these:
 
 | Package | Why Debian keeps it |
 |---------|---------------------|
 | `cryptography`, `bcrypt` | Debian's `cryptography` uses the system (FIPS) OpenSSL; PyPI's wheel bundles its own |
-| `PyYAML`, `setuptools`, `wcwidth` (host) | Debian packages the image needs depend on them |
-| `cffi`, `PyNaCl`, `lxml` on armhf | PyPI has no armhf wheels |
+| `PyYAML`, `setuptools`, `wcwidth` (host) | Debian packages the image needs depend on them. `wcwidth` is not held: Debian's 0.2.13 would pull `telnetlib3` back to 2.6.0, and pip's copy wins |
+| `cffi`, `PyNaCl`, `lxml` on armhf | PyPI has no armhf wheels. Their bumps fail on every architecture until Debian's armhf version moves |
 
 A CI check fails if any other Debian `python3-*` package shares a name with a lock entry.
 
