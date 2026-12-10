@@ -378,7 +378,8 @@ No increase. Packages installed by both Debian and pip are installed once.
 | Limitation | Effect |
 |------------|--------|
 | Python build tools have no pin | A lock refresh can move them across a major version (e.g. `pytest` 9). Each refresh is a reviewed PR |
-| The lock check compares versions, not hashes, for unpinned packages | A hand-edited version with old hashes passes the check; the install then fails on the hash mismatch |
+| Make applies the lock's versions, not its hashes | pip checks hashes only if every package in the install has one, and SONiC's own wheels do not. Bazel checks every hash |
+| The lock check compares versions, not hashes, for unpinned packages | A hand-edited version with old hashes passes the check; Bazel then fails on the hash mismatch |
 | Lock output can change between uv versions | CI pins uv 0.13.13 in `.github/workflows/python-locks.yml`; regenerate with that version |
 | Rust crates are compiled once per repo hub | Longer clean builds; `serde` and `tokio` build in each hub |
 | Released Bazel modules still use `rust/deps` | Published versions stay in the registry so old releases keep building |
