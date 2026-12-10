@@ -385,8 +385,8 @@ Every PR, in merge order. **Merge after** lists what must merge first. **Can mer
 | R1 | [#1348](https://github.com/sonic-net/sonic-swss-common/pull/1348) | `sonic-swss-common` | Own Rust hub, bindings hook, checks | - | All P, H, G |
 | R2 | After R1 | `sonic-buildimage` | Submodule update to R1 | R1 | R3 |
 | R3 | After R1 | `sonic-bazel-registry` | Release `sonic-swss-common` with R1 | R1 | R2 |
-| R4 | Not opened yet (draft) | `sonic-host-services` | Bazel reads its own `Cargo.lock` | R2, R3 | R5, R6, R7 |
-| R5 | Not opened yet (draft) | `sonic-swss` | The same, for `countersyncd` | R2, R3 | R4, R6, R7 |
+| R4 | [sonic-host-services#551](https://github.com/sonic-net/sonic-host-services/pull/551) (draft) | `sonic-host-services` | Bazel reads its own `Cargo.lock` | R2, R3 | R5, R6, R7 |
+| R5 | [sonic-swss#5282](https://github.com/sonic-net/sonic-swss/pull/5282) (draft) | `sonic-swss` | The same, for `countersyncd` | R2, R3 | R4, R6, R7 |
 | R6 | Not opened yet (draft) | `sonic-buildimage` | The same, for its five Rust packages | R2 | R4, R5, R7 |
 | R7 | Not opened yet (draft) | `sonic-dash-ha` | Use the shared recipe instead of its own copy (optional) | R2, R3 | R4, R5, R6 |
 | R8 | After R4-R6 | `sonic-buildimage` | Submodule updates; drop the `rust/deps` override | R4, R5, R6 | - |
