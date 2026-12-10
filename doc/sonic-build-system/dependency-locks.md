@@ -328,7 +328,7 @@ No increase. Duplicate Python packages are installed once.
 | Limitation | Effect |
 |------------|--------|
 | Python build tools have no pin | A lock refresh can move them across a major (e.g. `pytest` 9). Each refresh is a reviewed PR |
-| Duplicate Python pins not caught yet | Until open item 3 lands |
+| Duplicate Python pins not caught yet | Until P3 lands |
 | CI pins uv; Renovate uses the newest | A uv output change fails Renovate's lock PRs until CI's uv moves |
 | Rust crates are compiled once per repo hub | Longer clean builds; `serde` and `tokio` build in each hub |
 | Rust hub annotation names `@@sonic-swss-common+` | Bazel does not promise that name; a change fails loudly at analysis time |
@@ -363,12 +363,41 @@ No increase. Duplicate Python packages are installed once.
 
 ### 14. Open/Action items
 
-| # | Item | Repo | Suggested owner |
-|---|------|------|-----------------|
-| 1 | Make the Python lock check required on `master` | `sonic-buildimage` | Maintainers |
-| 2 | `runtime_lock` writes a readable header | `sonic-build-infra` | Maintainers |
-| 3 | Check fails on the same pin in two `.in` files | `sonic-buildimage` | Author |
-| 4 | Group `grpcio`/`grpcio-tools`/`protobuf` and `jinjanator`/`jinjanator-plugins` | `sonic-buildimage` | Author |
-| 5 | Preset stops Python lock-only edits, after item 2 | `sonic-pipelines` | Maintainers |
-| 6 | Pin `swss-common`'s git `rev` in each consumer's `Cargo.toml` (today `branch=master`) | Rust consumers | Author |
-| 7 | When to remove `sonic-swss-common`'s public Rust targets that old releases use | `sonic-swss-common` | Maintainers |
+Every PR, in merge order. **Merge after** lists what must merge first. **Can merge alongside** lists PRs with no order between them. A PR marked *draft* builds against a temporary stand-in until the release it names exists.
+
+| # | PR | Repo | Change | Merge after | Can merge alongside |
+|---|----|------|--------|-------------|---------------------|
+| P1 | [#31583](https://github.com/sonic-net/sonic-buildimage/pull/31583) | `sonic-buildimage` | One `.in` per pin, generated locks, lock check | - | All H, G1, R1 |
+| P2 | Not opened yet | `sonic-buildimage` | Raise config-engine lock to Make's versions; `protobuf` 6 | P1 | P3, P4 |
+| P3 | Not opened yet | `sonic-buildimage` | Lock check fails on the same pin in two `.in` files | P1 | P2, P4 |
+| P4 | Not opened yet | `sonic-buildimage` | Group `grpcio`/`grpcio-tools`/`protobuf` and `jinjanator`/`jinjanator-plugins` | P1 | P2, P3 |
+| P5 | Not opened yet | `sonic-buildimage` | `pip` owns lock packages: drop duplicate `python3-*`, `cffi` and `redis` into the lock, overlap check | P2 | P3, P4 |
+| P6 | Not opened yet | `sonic-buildimage` | Make reads the lock: base and config-engine images | P5 | - |
+| P7 | Not opened yet | `sonic-buildimage` | Make reads the lock: database, orchagent, snmp | P6 | - |
+| H1 | Not opened yet | `sonic-buildimage` | Universal host lock and its check | - | All P, G1, R |
+| H2 | Not opened yet | `sonic-buildimage` | Make's host build reads the host lock | H1 | P |
+| H3 | Not opened yet | `sonic-build-infra` | Mode that checks an existing lock | - | Everything |
+| H4 | Not opened yet (draft) | `sonic-buildimage` | Bazel's VS build reads the host lock | H1, H3 and its registry release | H5, H6 |
+| H5 | Not opened yet | `sonic-buildimage` | `redis` to a current release | H2 | H6 |
+| H6 | Not opened yet | `sonic-buildimage` | `azure-storage` to `azure-storage-blob` | H2 | H5 |
+| G1 | Not opened yet | `sonic-build-infra` | `runtime_lock` writes a readable `uv` header | [sonic-build-infra#29](https://github.com/sonic-net/sonic-build-infra/pull/29) | H3 |
+| G2 | Not opened yet (draft) | `sonic-buildimage` | `runtime_lock` locks join the lock check | P1, G1 and its registry release | P, H |
+| R1 | [#1348](https://github.com/sonic-net/sonic-swss-common/pull/1348) | `sonic-swss-common` | Own Rust hub, bindings hook, checks | - | All P, H, G |
+| R2 | After R1 | `sonic-buildimage` | Submodule update to R1 | R1 | R3 |
+| R3 | After R1 | `sonic-bazel-registry` | Release `sonic-swss-common` with R1 | R1 | R2 |
+| R4 | Not opened yet (draft) | `sonic-host-services` | Bazel reads its own `Cargo.lock` | R2, R3 | R5, R6, R7 |
+| R5 | Not opened yet (draft) | `sonic-swss` | The same, for `countersyncd` | R2, R3 | R4, R6, R7 |
+| R6 | Not opened yet (draft) | `sonic-buildimage` | The same, for its five Rust packages | R2 | R4, R5, R7 |
+| R7 | Not opened yet (draft) | `sonic-dash-ha` | Use the shared recipe instead of its own copy (optional) | R2, R3 | R4, R5, R6 |
+| R8 | After R4-R6 | `sonic-buildimage` | Submodule updates; drop the `rust/deps` override | R4, R5, R6 | - |
+| R9 | After R8 | `sonic-swss-common` | CI builds from its own lock only | R8 | - |
+| R10 | After R9 | `sonic-bazel-registry` | Release `sonic-swss-common` with R9 | R9 | R11 |
+| R11 | After R9 | `sonic-build-infra` | Remove `rust/deps` | R8, R9 | R10 |
+| L1 | Last | `sonic-pipelines` | Preset stops Python lock-only edits | P7, H4, G2 | R |
+
+Other actions:
+
+| Item | When | Owner |
+|------|------|-------|
+| Make the Python lock check required on `master` | After P1 | `sonic-buildimage` maintainers |
+| Remove `sonic-swss-common`'s public Rust targets that released modules still use | After R11 | `sonic-swss-common` maintainers |
