@@ -270,13 +270,13 @@ A CI check fails if a Debian `python3-*` package and a lock entry share a name.
 
 **`sonic-swss-common` inside each consumer.** Its `build.rs` accepts `SWSS_COMMON_BINDINGS`, so Bazel passes in the bindings it generated instead of running bindgen. Without the variable, cargo builds as before.
 
-**Checks in each repo's Bazel CI:**
+**Checks:**
 
-| Check | Fails when |
-|-------|------------|
-| `cargo metadata --locked` | `Cargo.lock` does not match `Cargo.toml` |
-| One copy | A Rust binary links two versions of `serde_core` or `tokio`, or a crate from outside the repo's hub |
-| Same commit | The `swss-common` git revision in `Cargo.lock` differs from the `sonic-swss-common` Bazel module's commit |
+| Check | Where | Fails when |
+|-------|-------|------------|
+| `cargo metadata --locked` | cargo builds | `Cargo.lock` does not match `Cargo.toml` |
+| One copy | `sonic-swss-common`'s Bazel CI | A Rust binary links two versions of `serde_core` or `tokio`, or a crate from outside the repo's hub |
+| Same commit | Each consumer's Bazel CI | The `swss-common` git revision in `Cargo.lock` differs from the `sonic-swss-common` Bazel module's commit |
 
 #### 7.4 Go
 
@@ -429,16 +429,16 @@ Every PR, in merge order. **Merge after** lists what must merge first. **Can mer
 | G1 | Not needed | `sonic-build-infra` | None: G2 makes these ordinary `uv` locks, and H3 checks them. [sonic-build-infra#29](https://github.com/sonic-net/sonic-build-infra/pull/29) can close once G2 is accepted | - | - |
 | G2 | [#31603](https://github.com/sonic-net/sonic-buildimage/pull/31603) (draft) | `sonic-buildimage` | The 4 `runtime_lock` locks become `uv` locks: hand-owned `roots.in`; generated `requires.in` and `provided.txt` (what Debian and SONiC wheels install); checked by H3 | P1, H3 and its registry release | P, H |
 | R1 | [#1348](https://github.com/sonic-net/sonic-swss-common/pull/1348) | `sonic-swss-common` | Own Rust hub, bindings hook, checks | - | All P, H, G |
-| R2 | After R1 | `sonic-buildimage` | Submodule update to R1 | R1 | R3 |
-| R3 | After R1 | `sonic-bazel-registry` | Release `sonic-swss-common` with R1 | R1 | R2 |
+| R2 | [#31605](https://github.com/sonic-net/sonic-buildimage/pull/31605) (draft) | `sonic-buildimage` | Submodule update to R1 | R1 | R3 |
+| R3 | [sonic-bazel-registry#62](https://github.com/sonic-net/sonic-bazel-registry/pull/62) (draft) | `sonic-bazel-registry` | Release `sonic-swss-common` with R1 | R1 | R2 |
 | R4 | [sonic-host-services#551](https://github.com/sonic-net/sonic-host-services/pull/551) (draft) | `sonic-host-services` | Bazel reads its own `Cargo.lock` | R2, R3 | R5, R6, R7 |
 | R5 | [sonic-swss#5282](https://github.com/sonic-net/sonic-swss/pull/5282) (draft) | `sonic-swss` | The same, for `countersyncd` | R2, R3 | R4, R6, R7 |
-| R6 | Not opened yet (draft) | `sonic-buildimage` | The same, for its five Rust packages | R2 | R4, R5, R7 |
+| R6 | [#31606](https://github.com/sonic-net/sonic-buildimage/pull/31606) (draft) | `sonic-buildimage` | The same, for its five Rust packages | R2 | R4, R5, R7 |
 | R7 | [sonic-dash-ha#265](https://github.com/sonic-net/sonic-dash-ha/pull/265) (draft) | `sonic-dash-ha` | Use the shared recipe instead of its own copy (optional) | R2, R3 | R4, R5, R6 |
-| R8 | After R4-R6 | `sonic-buildimage` | Submodule updates; drop the `rust/deps` override | R4, R5, R6 | - |
-| R9 | After R8 | `sonic-swss-common` | CI builds from its own lock only | R8 | - |
-| R10 | After R9 | `sonic-bazel-registry` | Release `sonic-swss-common` with R9 | R9 | R11 |
-| R11 | After R9 | `sonic-build-infra` | Remove `rust/deps` | R8, R9 | R10 |
+| R8 | [#31608](https://github.com/sonic-net/sonic-buildimage/pull/31608) (draft) | `sonic-buildimage` | Submodule updates (the `rust/deps` override stays until R11) | R4, R5, R6 | - |
+| R9 | [sonic-swss-common#1352](https://github.com/sonic-net/sonic-swss-common/pull/1352) (draft) | `sonic-swss-common` | CI builds from its own lock only | R8 | - |
+| R10 | [sonic-bazel-registry#63](https://github.com/sonic-net/sonic-bazel-registry/pull/63) (draft) | `sonic-bazel-registry` | Release `sonic-swss-common` with R9 | R9 | R11 |
+| R11 | [sonic-build-infra#39](https://github.com/sonic-net/sonic-build-infra/pull/39) (draft) | `sonic-build-infra` | Remove `rust/deps` | R8, R9 | R10 |
 | L1 | Last | `sonic-pipelines` | Preset stops Python lock-only edits | P7, H4, H9, G2 | R |
 
 Other actions:
