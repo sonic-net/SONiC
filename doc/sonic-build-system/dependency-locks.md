@@ -337,7 +337,7 @@ Today, in `trixie`:
 
 **FIPS.** Make installs prebuilt FIPS packages from the `sonic-fips` build named in `rules/sonic-fips.mk`; Bazel builds the `sonic-fips` module from source at its own commit. Today they differ (`openssl` `3.5.7-1~deb13u3+fips` in Make, `deb13u2` in Bazel's commit), and no check compares them. Both builds name the same `sonic-fips` commit, and a check fails when they, or any FIPS package version, differ (F1).
 
-Because Make's CI does not apply its per-image records, the two builds agree on every Debian package when they read the same snapshot. FIPS builds and packages SONiC builds itself differ by design, and the check exempts them.
+Because Make's CI does not apply its per-image records, the two builds agree on every Debian package when they read the same snapshot. The Debian check exempts FIPS builds, which F1 compares instead, and packages SONiC builds itself.
 
 The lock is split by what it is for:
 
