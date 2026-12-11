@@ -23,7 +23,7 @@
 | Rev | Date | Author(s) | Changes |
 |-----|------|-----------|---------|
 | 0.1 | 12/04/2026 | Aaron Bernardino (aaronber@microsoft.com) | Initial draft. |
-| 0.2 | 12/11/2026 | Aaron Bernardino (aaronber@microsoft.com) | Review: members per VRF, so a port can be in VLANs of several VRFs; the peer mark moves to the `sonic_ext` buffer side-band; decap-any members described; up to 1024 members. |
+| 0.2 | 12/11/2026 | Aaron Bernardino (aaronber@microsoft.com) | Review: members per VRF, so a port can be in VLANs of several VRFs; the peer mark moves to the `sonic_ext` buffer side-band; decap-any members described; up to 1024 members; vslib reports `SOFTWARE` as the only protection mode. |
 
 ---
 
@@ -232,8 +232,8 @@ If B's entry were also active, B would drop the marked frame (`FROM_PEER`) inste
   tunnel is the same VPP tunnel an EVPN route next hop to that peer and VNI uses; giving that tunnel
   source-independent decap tries to recreate it and move its routes to the new tunnel ([§8.3](#83-vrf-tunnels-and-inner-macs)).
 - **Other `sonic-vs` platforms.** The protection state is in the common vslib code, so every virtual
-  switch rejects hardware mode and, except the BCM81724 gearbox, reports `PROTECTION_STATE`; only VPP
-  forwards on the protection path.
+  switch rejects hardware mode, reports `SOFTWARE` as the only protection mode ([§6.4](#64-capability-query))
+  and, except the BCM81724 gearbox, reports `PROTECTION_STATE`; only VPP forwards on the protection path.
 - **Build.** The plugin change bumps `VPP_VERSION` in `rules/vpp.mk`, which sets `VPP_VERSION_SONIC`, the
   prebuilt VPP cache key.
 
@@ -345,9 +345,18 @@ are complete.
 
 ### 6.4 Capability query
 
-`queryNextHopGroupTypeCapability` returns `[DYNAMIC_UNORDERED_ECMP, BRIDGE_PORT]` when the feature is
-supported, else `[DYNAMIC_UNORDERED_ECMP]`. A list that is too short gets the needed count and
-`SAI_STATUS_BUFFER_OVERFLOW`; an unanswered feature query gives `SAI_STATUS_FAILURE`.
+| Query | Answer |
+|-------|--------|
+| `SAI_NEXT_HOP_GROUP_ATTR_TYPE` | `[DYNAMIC_UNORDERED_ECMP, BRIDGE_PORT]` when the feature is supported, else `[DYNAMIC_UNORDERED_ECMP]`; an unanswered feature query gives `SAI_STATUS_FAILURE`. |
+| `SAI_BRIDGE_PORT_ATTR_BRIDGE_PORT_PROTECTION_MODE` | `[SOFTWARE]`, from the common vslib code on every virtual switch, whatever the feature state. |
+
+A list that is too short gets the needed count and `SAI_STATUS_BUFFER_OVERFLOW`.
+
+The two answers are separate gates. The Bridge-Port Protection HLD has `bpProtOrch` check at startup
+whether `HARDWARE` is supported, and fall back to `SOFTWARE` when it isn't; the mode answer settles that
+on a virtual switch. Whether protection can be attached at all follows the next hop group answer: with
+the feature off, `BRIDGE_PORT` is not listed, and attaching a group returns `SAI_STATUS_NOT_SUPPORTED`
+([§5](#5-sonic-configuration)).
 
 ---
 
@@ -589,7 +598,7 @@ them; `table` defaults to 0, and a member needs a `src-mac` given since the last
 
 | File | Role |
 |------|------|
-| `vslib/SwitchStateBase.{cpp,h}` | Common to all virtual switches: validation, committed path, `SET_SWITCHOVER`/`ADMIN_MODE` equivalence, defaults on read. |
+| `vslib/SwitchStateBase.{cpp,h}` | Common to all virtual switches: validation, committed path, `SET_SWITCHOVER`/`ADMIN_MODE` equivalence, defaults on read, the protection mode capability. |
 | `vslib/vpp/SwitchVppBridgePortProtection.cpp` (new) | Sync, removal and resync of the VPP entries; VRF choice; tunnel references. |
 | `vslib/vpp/SwitchVpp.{cpp,h}` | Create/set/remove hooks, the capability query, per-port state `m_bp_protection`. |
 | `vslib/vpp/TunnelManager.{cpp,h}` | Protection tunnels (`acquire_`/`release_protection_vxlan_tunnel`), inner source MAC, tunnel fixes. |
@@ -786,7 +795,7 @@ replies, and a model of VPP's VXLAN tunnel keys):
 
 | Suite | Cases | Covers |
 |-------|-------|--------|
-| `BridgePortProtectionTest` | 7 (new) | Committed path, defaults, unsupported configurations, `SET_SWITCHOVER`/`ADMIN_MODE` equivalence. |
+| `BridgePortProtectionTest` | 8 (new) | Committed path, defaults, unsupported configurations, the protection mode capability, `SET_SWITCHOVER`/`ADMIN_MODE` equivalence. |
 | `SwitchVppBridgePortProtection` | 1 (new) | The checks go through the VPP dispatch. |
 | `SwitchVppBridgePortProtectionVpp` | 119 (new) | Entry programming and switchover; LAG to bond; inner MACs; feature off, missing or unanswered; members per VRF and VLAN changes across VRFs; the member limit; tunnel sharing with route next hops and refusal of L2VNI or other-VRF tunnels; rollback, lost replies and stale entries; held-key waits and retries. |
 | `SwitchVppTunnelNexthop` | added cases | The tunnel fixes of [§8.6](#86-related-tunnel-fixes). |
@@ -875,7 +884,7 @@ this design; orchagent's usual configuration avoids several of them.
 | Item | Notes |
 |------|-------|
 | [sonic-platform-vpp#361](https://github.com/sonic-net/sonic-platform-vpp/pull/361) | This design: the `l2-protection` node, its tests and the `VPP_VERSION` bump. Draft. |
-| [sonic-sairedis#2257](https://github.com/sonic-net/sonic-sairedis/pull/2257) | This design: the common vslib protection state. Draft. |
+| [sonic-sairedis#2257](https://github.com/sonic-net/sonic-sairedis/pull/2257) | This design: the common vslib protection state and mode capability. Draft. |
 | [sonic-sairedis#2255](https://github.com/sonic-net/sonic-sairedis/pull/2255) | This design: saivpp, with the tunnel fixes. Draft, stacked on #2198, #2229, #2197, #2120 and #2257 until they are rebased onto [#2236](https://github.com/sonic-net/sonic-sairedis/pull/2236). |
 | [sonic-sairedis#2256](https://github.com/sonic-net/sonic-sairedis/pull/2256) | vslib port state notifications report no port error status. Found in the system tests; independent of this design. Draft. |
 | [sonic-sairedis#2198](https://github.com/sonic-net/sonic-sairedis/pull/2198), [#2229](https://github.com/sonic-net/sonic-sairedis/pull/2229) by [@rnwolfe](https://github.com/rnwolfe) | The saivpp change builds on them. Both open. |
@@ -914,7 +923,7 @@ Landing order:
 
 | File | Change |
 |------|--------|
-| `vslib/SwitchStateBase.{cpp,h}` | Protection validation and state. |
+| `vslib/SwitchStateBase.{cpp,h}` | Protection validation, state and mode capability. |
 | `vslib/vpp/SwitchVppBridgePortProtection.cpp` | New: saivpp protection sync. |
 | `vslib/vpp/SwitchVpp.{cpp,h}` | Hooks, capability query, state. |
 | `vslib/vpp/TunnelManager.{cpp,h}` | Protection tunnels, inner MAC, tunnel fixes. |
