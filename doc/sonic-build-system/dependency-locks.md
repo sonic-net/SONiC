@@ -197,7 +197,7 @@ Debian packages follow the same rule with a snapshot date and version pins ([7.5
 | A version goes in the `.in` of the component that needs it | The owner of the need owns the pin | `grpcio==1.71.0` in config-engine's `.in`, for the generated gNOI code |
 | Build tools have no version in any `.in` | Every component needs them, so a pin would be copied everywhere; the lock records the version | `wheel`, `setuptools`, `pytest-runner`, `installer` |
 | A lock built from several `.in` files names each one in its header, no `-r` | The header lists every file that sets a version in that lock | below |
-| A wheel's dependencies are written once, in `install-requirements.txt` | `setup.py`, `py_wheel` and `site_packages` all read it (`requires_file`). Today 11 packages copy the list into `BUILD.bazel`, 7 of them twice (`py_wheel` and `site_packages`), and the copies drift | `bitarray==2.8.5` in config-engine's `setup.py`, `2.8.1` in its `BUILD.bazel` on master |
+| A wheel's dependencies are written once, in `install-requirements.txt` | `setup.py`, `py_wheel` and `site_packages` all read it (`requires_file`). Today 11 packages copy the list into `BUILD.bazel`, 7 of them twice (`py_wheel` and `site_packages`), and the copies drift. The same copy exists in `sonic-host-services`, `sonic-utilities`, `sonic-snmpagent`, `sonic-platform-common` and `sonic-py-swsssdk` | `bitarray==2.8.5` in config-engine's `setup.py`, `2.8.1` in its `BUILD.bazel` on master; `pycairo==1.29.2` in `sonic-host-services`' `setup.py`, `1.26.1` in its `BUILD.bazel` |
 
 Before:
 
@@ -485,6 +485,7 @@ Every PR, in merge order. **Merge after** lists what must merge first. **Can mer
 | P7 | [#31610](https://github.com/sonic-net/sonic-buildimage/pull/31610) (draft) | `sonic-buildimage` | Make reads the lock: database, orchagent, snmp (`docker-snmp` gets a `requirements.in`) | P6 | P5, R |
 | P9a | [sonic-build-infra#42](https://github.com/sonic-net/sonic-build-infra/pull/42) (draft) | `sonic-build-infra` | `site_packages` reads its requirements from a file (`requires_file`), as `py_wheel` does | None | P9 |
 | P9 | Not opened yet | `sonic-buildimage` | 11 wheels: `setup.py`, `py_wheel` and `site_packages` read one `install-requirements.txt` | [#31488](https://github.com/sonic-net/sonic-buildimage/pull/31488); P9a and its registry release | None |
+| P9b | Not opened yet | `sonic-host-services`, `sonic-utilities`, `sonic-snmpagent`, `sonic-platform-common`, `sonic-py-swsssdk` | Same rule: one `install-requirements.txt` per package, one PR per repo | P9a and its registry release | P9, H, R |
 | H1 | [#31598](https://github.com/sonic-net/sonic-buildimage/pull/31598) | `sonic-buildimage` | Universal host lock | - | P, R, H3 |
 | H2 | [#31600](https://github.com/sonic-net/sonic-buildimage/pull/31600) | `sonic-buildimage` | Make's host build reads the host lock | H1 | P, R, H3, H4 |
 | H3 | [sonic-build-infra#38](https://github.com/sonic-net/sonic-build-infra/pull/38) | `sonic-build-infra` | `runtime_lock` can check a lock another tool made | - | P, R, H1, H2 |
