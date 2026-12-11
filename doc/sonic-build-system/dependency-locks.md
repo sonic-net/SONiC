@@ -493,7 +493,7 @@ Every PR, in merge order. **Merge after** lists what must merge first. **Can mer
 | H9 | Not opened yet | `sonic-buildimage` | Update bot keeps the host lock current | H7, H8 | P, R |
 | G2 | [#31603](https://github.com/sonic-net/sonic-buildimage/pull/31603) (draft) | `sonic-buildimage` | The 4 `runtime_lock` locks become uv locks ([7.2](#72-python)) | P1, H3 and its registry release | P2-P7, H, R |
 | D1 | [sonic-build-infra#40](https://github.com/sonic-net/sonic-build-infra/pull/40) | `sonic-build-infra` | Bazel's APT lock moves to Make's current snapshot | - | P, H, R |
-| D2 | Not opened yet | `sonic-buildimage` | The image's APT lock moves into `sonic-buildimage` on Make's snapshot; check that both builds match; the weekly upgrade PR moves both | D1 and its registry release | P, H, R |
+| D2 | [#31635](https://github.com/sonic-net/sonic-buildimage/pull/31635) (draft) | `sonic-buildimage` | The image's APT lock moves into `sonic-buildimage` on Make's snapshot; check that both builds match; the weekly upgrade PR moves both | D1 and its registry release | P, H, R |
 | R1 | [#1348](https://github.com/sonic-net/sonic-swss-common/pull/1348) | `sonic-swss-common` | Own Rust hub, bindings hook, checks | - | P, H, G2 |
 | R2 | [#31605](https://github.com/sonic-net/sonic-buildimage/pull/31605) (draft) | `sonic-buildimage` | Submodule update to R1 | R1 | R3 |
 | R3 | [sonic-bazel-registry#62](https://github.com/sonic-net/sonic-bazel-registry/pull/62) (draft) | `sonic-bazel-registry` | Release `sonic-swss-common` with R1 | R1 | R2 |
