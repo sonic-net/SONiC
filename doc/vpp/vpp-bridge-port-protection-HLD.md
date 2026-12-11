@@ -23,6 +23,7 @@
 | Rev | Date | Author(s) | Changes |
 |-----|------|-----------|---------|
 | 0.1 | 12/04/2026 | Aaron Bernardino (aaronber@microsoft.com) | Initial draft. |
+| 0.2 | 12/11/2026 | Aaron Bernardino (aaronber@microsoft.com) | Review: members per VRF, so a port can be in VLANs of several VRFs; the peer mark moves to the `sonic_ext` buffer side-band; decap-any members described; up to 1024 members. |
 
 ---
 
@@ -46,7 +47,9 @@ HLDs ([§3.3](#33-related-designs)), which define the SONiC design, the orchagen
 - The `SAI_BRIDGE_PORT_ATTR_BRIDGE_PORT_PROTECTION_*` attributes in software mode, on a bridge port of
   type `PORT` over a port or LAG, with a group of type `SAI_NEXT_HOP_GROUP_TYPE_BRIDGE_PORT` whose
   members are VXLAN tunnel next hops with an L3VNI.
-- IPv4 and IPv6 traffic, untagged or on VLAN sub-interfaces, routed or bridged out of the port.
+- IPv4 and IPv6 traffic, routed or bridged out of the port, untagged or tagged. saivpp makes a VPP
+  sub-interface of the bond for each tagged VLAN member; these are not protected bridge ports of their own.
+- A port in VLANs of several VRFs: each VRF's frames go over that VRF's L3VNI.
 - Flow-hashed spreading over the members, and the inner MAC rewrite that lets a peer route the frames.
 - Loop prevention between two peers that are both on their protection path.
 - Advertising the `BRIDGE_PORT` group type only when VPP supports it.
@@ -72,8 +75,9 @@ HLDs ([§3.3](#33-related-designs)), which define the SONiC design, the orchagen
 |------|---------|
 | ES | EVPN Ethernet Segment: the links from one multihomed host to two or more leaves, a PortChannel (LACP) on each leaf. |
 | Protected interface | The VPP interface of the protected bridge port: the bond (`BondEthernet<id>`) of the ES PortChannel, or a physical port. |
-| Member | One next hop of the protection group: a VXLAN tunnel to a peer leaf on the same ES, plus that peer's router MAC. |
-| Protection entry (entry) | The plugin's record for one protected interface (`sonic_ext_l2_prot_t`, [§7.5](#75-lifecycle-and-validation)): active or standby, the source MAC, and the members. |
+| Member | One next hop of the protection group in one VRF: a VXLAN tunnel to a peer leaf on the same ES with that VRF's L3VNI, plus the peer's router MAC and the local router MAC of the VRF. |
+| Frame's VRF | The VRF of the BVI (the VLAN's SVI) of the bridge domain a frame leaves from, for its IP version; table 0, the default VRF, for a bridge domain with no BVI. |
+| Protection entry (entry) | The plugin's record for one protected interface (`sonic_ext_l2_prot_t`, [§7.5](#75-lifecycle-and-validation)): active or standby, and the members, grouped by VRF. |
 | Active / standby | State of the VPP entry. Active: traffic leaves over the members (SAI `PROTECTION`). Standby: it leaves through the interface (SAI `PRIMARY`). |
 | Committed path | `SAI_BRIDGE_PORT_ATTR_BRIDGE_PORT_PROTECTION_STATE`: `PRIMARY`, `PROTECTION`, or `NOT_APPLICABLE` without a group. |
 | Router MAC | The MAC a leaf routes on in a VRF. A protected frame carries the peer's as its inner DMAC and the local one as its inner SMAC. |
@@ -109,7 +113,7 @@ FRR -> fpmsyncd -> APPL_DB -> orchagent (L2NhgOrch, VxlanTunnelOrch, bpProtOrch)
 ```
 
 This design adds the last stages. vslib keeps the committed path; saivpp resolves the protected
-interface, VRF, L3VNI tunnels and router MACs, and pushes one entry per protected interface; the plugin
+interface, its VRFs, their L3VNI tunnels and router MACs, and pushes one entry per protected interface; the plugin
 redirects the interface's traffic while the entry is active.
 
 Stock VPP and saivpp could not do this:
@@ -157,8 +161,8 @@ For a frame the bridge sends out of a protected interface or one of its VLAN sub
 | Protection entry | Frame | Result | VPP counter ([§7.6](#76-counters-api-and-cli)) |
 |------------------|-------|--------|---------|
 | None, or standby | Any | Sent out of the interface as usual. | none |
-| Active | IPv4 or IPv6 | Sent over one member chosen by flow hash: VLAN tags removed, inner DMAC = the peer's router MAC, inner SMAC = the local router MAC, then VXLAN-encapsulated with the L3VNI. | `PROTECTED` |
-| Active | IPv4 or IPv6, no member | Dropped, as an empty next-hop group would. | `NO_MEMBER` |
+| Active | IPv4 or IPv6 | Sent over one member of the frame's VRF chosen by flow hash: VLAN tags removed, inner DMAC = the peer's router MAC, inner SMAC = the local router MAC of the VRF, then VXLAN-encapsulated with that VRF's L3VNI. | `PROTECTED` |
+| Active | IPv4 or IPv6, no member in the frame's VRF | Dropped, as an empty next-hop group would. | `NO_MEMBER` |
 | Active | Non-IP | Dropped: L3VNI tunnels carry routed traffic only. | `NON_IP` |
 | Active | Peer frame from one of this entry's members | Dropped, never sent back ([§4.4](#44-loops-between-peers)). | `FROM_PEER` |
 | Standby | Peer frame | Sent out of the interface: the peer's protection traffic arriving where it should. | none |
@@ -199,7 +203,10 @@ TTL ran out. The plugin never protects a frame back into the group it came from:
 
 This stops a loop between two leaves that list each other. While the control plane converges, a frame
 can still take more protection hops (for example A to B after B removed A, then B to C), and each
-receiving leaf routes the frame, so TTL bounds the path.
+receiving leaf routes the frame, so TTL bounds the path. A copy that `l2-flood` makes of a peer frame
+loses the mark ([§7.4](#74-peer-marking)) and can be protected once more. The peer it reaches marks it
+again and routes it, so each such hop also costs a TTL. Flooding is rare here, since the control
+plane pins the hosts' MACs to the protected port.
 
 <p align="center">
   <img src="images/bridge-port-protection-data-path.png" width="560"
@@ -216,6 +223,11 @@ If B's entry were also active, B would drop the marked frame (`FROM_PEER`) inste
   `BRIDGE_PORT` group type.
 - **Cost when unused.** The nodes run only on protected interfaces and member tunnels. On a standby
   protected interface, the node adds one vector lookup and one flag test per frame.
+- **Buffer side-band.** The peer mark is kept in the `sonic_ext` per-buffer side-band
+  (`sonic_ext_vnet_buf_t`, `README.sonic_ext.vnet_buf.md`), not in VPP buffer flags or the opaque areas.
+  Every entry holds a side-band reference. The side-band needs VPP's buffer callbacks, which bufmon also
+  takes while it traces buffers (`set buffer traces on`). So no entry can be created while bufmon
+  traces, and bufmon can't start while an entry exists.
 - **Existing objects.** Routes, neighbors and FDB entries are programmed as before. A protection
   tunnel is the same VPP tunnel an EVPN route next hop to that peer and VNI uses; giving that tunnel
   source-independent decap tries to recreate it and move its routes to the new tunnel ([§8.3](#83-vrf-tunnels-and-inner-macs)).
@@ -316,15 +328,15 @@ reads back the last request made through either. When both are given at create, 
 | Hardware mode; a group on a non-`PORT` bridge port; feature off or missing in VPP; a member next hop not of type `BRIDGE_PORT` or a tunnel not VXLAN | `SAI_STATUS_NOT_SUPPORTED` |
 | Group missing or not of type `BRIDGE_PORT`; a member to an unspecified or multicast VTEP | `SAI_STATUS_INVALID_PARAMETER` |
 | Feature query unanswered; member next hop or tunnel missing; tunnel used by an L2VNI or decapsulating into another VRF; any other VPP failure | `SAI_STATUS_FAILURE` |
-| A 256th member, or more than 255 usable members | `SAI_STATUS_INSUFFICIENT_RESOURCES` |
+| A group member beyond the 1024th, or more than 1024 usable members over the port's VRFs | `SAI_STATUS_INSUFFICIENT_RESOURCES` |
 | A VLAN member that VPP can't yet take safely ([§8.5](#85-error-handling)) | `SAI_STATUS_INSUFFICIENT_RESOURCES`, so orchagent retries |
 
 SAI's usual object-reference checks run at member create. The protection checks on a member's next
 hop, tunnel and VTEP run only when saivpp syncs a bridge port that uses the group: a member created in
-a group that no bridge port uses is accepted, and attaching the group fails instead. A port whose
-VLANs span several VRFs gets no members ([§8.3](#83-vrf-tunnels-and-inner-macs)), so attaching a group
-to it checks none. A member waits until its tunnel has both L3VNI mappings for the VRF and the VRF has
-a VPP table ([§8.3](#83-vrf-tunnels-and-inner-macs)); until then its VTEP isn't checked.
+a group that no bridge port uses is accepted, and attaching the group fails instead. The checks run
+once per VRF of the port. A member waits until its tunnel has both L3VNI mappings for the VRF and the
+VRF has a VPP table ([§8.3](#83-vrf-tunnels-and-inner-macs)); until then its VTEP isn't checked in that
+VRF.
 
 A failed create or set is undone as [§8.5](#85-error-handling) describes; putting VPP back is best effort.
 
@@ -348,7 +360,9 @@ vppbld/plugins/src/sonic_ext/
 ├── l2_protection.c              # nodes, arc registration, set/del, interface hook, CLI
 ├── l2_protection_api.c          # binary API handlers
 ├── sonic_ext_l2_protection.api  # new API file, v1.0.0
-├── sonic_ext.h, sonic_ext.c     # types, buffer flag, feature toggle, API hookup
+├── sonic_ext.h, sonic_ext.c     # types, feature toggle, API hookup
+├── sonic_ext_vnet_buf.h         # side-band: the peer-mark flag and peer id
+├── README.sonic_ext.vnet_buf.md # side-band users
 ├── CMakeLists.txt, FEATURE.yaml
 vppbld/plugins/tests/sonic_ext/test_sonic_ext_l2_protection.py
 ```
@@ -359,33 +373,47 @@ State lives in `sonic_ext_main`. The main thread writes it under the worker barr
 typedef struct {
   u32 tunnel_sw_if_index;
   mac_address_t dst_mac;                     /* peer's router MAC */
+  u32 table_id;                              /* the VRF whose frames it carries */
+  mac_address_t src_mac;                     /* local router MAC of the VRF */
+  u16 peer_id;                               /* the tunnel's peer id */
   u32 next_index[SONIC_EXT_L2_PROT_N_ARCS];  /* per arc, to the tunnel's output node */
 } sonic_ext_l2_prot_member_t;
 
 typedef struct {
+  u32 table_id;
+  mac_address_t src_mac;
+  u32 first;                           /* its members are contiguous */
+  u32 n_members;
+} sonic_ext_l2_prot_vrf_t;
+
+typedef struct {
   u32 sw_if_index;                     /* protected sup interface */
   u8 active;
-  mac_address_t src_mac;               /* local router MAC */
-  sonic_ext_l2_prot_member_t *members; /* vec */
+  sonic_ext_l2_prot_member_t *members; /* vec, grouped by VRF */
+  sonic_ext_l2_prot_vrf_t *vrfs;       /* vec, one per VRF with members */
   u32 *tx_sw_if_indices;               /* the interface and its sub-interfaces */
 } sonic_ext_l2_prot_t;
 
 sonic_ext_l2_prot_t *l2_prots;        /* pool */
 u32 *l2_prot_index_by_tx;             /* per TX sw_if_index: entry or ~0 */
-u32 *l2_prot_peer_refs;               /* per tunnel: number of member slots listing it */
+u32 *l2_prot_peer_refs;               /* per tunnel: number of entries listing it */
+u16 *l2_prot_peer_ids;                /* per member tunnel: its peer id */
 ip46_address_t *l2_prot_peer_addrs;   /* per member tunnel: its peer VTEP */
+u32 *l2_prot_peer_tunnels;            /* pool of peer ids: each one's tunnel */
 ```
 
 ### 7.2 Feature arcs
 
 | Node | Arc | Ordering | Enabled on |
 |------|-----|----------|------------|
-| `sonic-ext-l2-protection-ip4` / `-ip6` | `l2-output-ip4` / `-ip6` | after `acl-plugin-out-ip{4,6}-l2` | the protected interface and its VLAN sub-interfaces |
-| `sonic-ext-l2-protection-nonip` | `l2-output-nonip` | before `l2-output-feat-arc-end` | same |
+| `sonic-ext-l2-protection-ip4` / `-ip6` | `l2-output-ip4` / `-ip6` | after `acl-plugin-out-ip{4,6}-l2` and `sonic-ext-l2-isolation-ip{4,6}` | the protected interface and its VLAN sub-interfaces |
+| `sonic-ext-l2-protection-nonip` | `l2-output-nonip` | after `sonic-ext-l2-isolation-nonip`, before `l2-output-feat-arc-end` | same |
 | `sonic-ext-l2-protection-peer-ip4` / `-ip6` | `l2-input-ip4` / `-ip6` | before `sonic-ext-ip2me-ip{4,6}` and `acl-plugin-in-ip{4,6}-l2` | every member tunnel |
 
 - The ACL plugin's L2 output ACLs still apply to protected frames, as does the EFP check `l2-output`
-  makes with tag rewrite. Features VPP runs after the arc (classic `l2-output-acl`, output classify,
+  makes with tag rewrite. So do SAI isolation groups (the sonic_ext `isolation-group` feature): a frame
+  isolated from the protected interface is dropped, not sent to a peer that could send it back.
+  Features VPP runs after the arc (classic `l2-output-acl`, output classify,
   the `l2-efp-filter` node, SPAN) do not, and neither do the member tunnel's L2 output features: the
   node sends the frame straight to the tunnel's VXLAN encap.
 - The L2 output arcs run before VPP checks the link state, so the node still sees the frames of a bond
@@ -398,28 +426,33 @@ ip46_address_t *l2_prot_peer_addrs;   /* per member tunnel: its peer VTEP */
 
 <p align="center">
   <img src="images/bridge-port-protection-node-flow.png" width="1000"
-       alt="Decision chain for a frame leaving a protected interface or its VLAN sub-interface: no entry or standby, send out of the interface as usual; active and marked by a member of this entry, drop FROM_PEER; not IPv4 or IPv6, drop NON_IP; no member, drop NO_MEMBER; otherwise a flow hash picks a member, VLAN tags are stripped, DMAC is set to the peer router MAC and SMAC to the local router MAC, and the member tunnel's vxlan4 or vxlan6 encap sends it with the L3VNI, counted as PROTECTED.">
+       alt="Decision chain for a frame leaving a protected interface or its VLAN sub-interface: no entry or standby, send out of the interface as usual; active and marked by a member of this entry, drop FROM_PEER; not IPv4 or IPv6, drop NON_IP; no member in the frame's VRF, drop NO_MEMBER; otherwise a flow hash picks a member of that VRF, VLAN tags are stripped, DMAC is set to the peer router MAC and SMAC to the VRF's local router MAC, and the member tunnel's vxlan4 or vxlan6 encap sends it with the VRF's L3VNI, counted as PROTECTED.">
 </p>
 
 1. Look up the TX interface's entry. No entry, or standby: continue on the arc.
-2. Marked by one of this entry's members: drop (`FROM_PEER`).
+2. Marked by any of this entry's members, in any VRF: drop (`FROM_PEER`).
 3. On the non-IP arc, or if the first buffer is too short for the IP header: drop (`NON_IP`). The IP
    header starts at the frame's current L2 header length (the tags ethernet-input parsed, after tag
    rewrite), the same header VPP chose the arc by. A frame whose IP header is behind a tag VPP did not
    parse is on the non-IP arc, so it is dropped rather than slipping past the IP egress ACLs.
-4. No member: drop (`NO_MEMBER`).
+4. Find the frame's VRF: the IPv4 or IPv6 table, by arc, of the BVI of the frame's bridge domain
+   (`l2.bd_index`, which the L2 output path keeps), or table 0 if the bridge domain has no BVI. No
+   member in that VRF: drop (`NO_MEMBER`). This covers routed frames, which reach the bridge domain
+   through its BVI, and bridged ones alike.
 5. Hash source and destination address and protocol, plus TCP/UDP ports when the packet is not a
    fragment and the ports are in the first buffer, so all fragments of a datagram take one member.
-   IPv6 steps over at most one hop-by-hop header. Pick member `hash % n_members`.
+   IPv6 steps over at most one hop-by-hop header. Pick the VRF's member `hash % n_members`. A VRF's
+   members are contiguous and in saivpp's peer order, so the same flow picks the same peer in every VRF
+   that has the same peers.
 6. Strip the tags and write a new Ethernet header before the IP header: DMAC = member `dst_mac`,
-   SMAC = entry `src_mac`.
+   SMAC = the VRF's `src_mac`.
 7. Set the TX interface to the member tunnel and send to its `vxlan4-encap` or `vxlan6-encap` node.
 
 A packet trace shows the node's record followed by the encap (values illustrative):
 
 ```
 sonic-ext-l2-protection-ip4
-  SONIC-EXT-L2-PROTECTION: tx 5 protected via 9 hash 0x6b1e94c2
+  SONIC-EXT-L2-PROTECTION: tx 5 protected via 9 table 10 hash 0x6b1e94c2
 vxlan4-encap
   VXLAN encap to vxlan_tunnel3 vni 10000
 ```
@@ -431,24 +464,32 @@ a peer leaf sent over a protection tunnel, so an active entry drops that frame
 ([§7.3](#73-node-algorithm) step 2) instead of sending it back to the same peer.
 
 - **Where it runs:** on the tunnel's IPv4 and IPv6 L2 input arcs, while at least one entry lists the
-  tunnel as a member (`l2_prot_peer_refs` counts the member slots that list it). If the tunnel leaves a
-  bridge domain and rejoins it, marking resumes after the next `set` that lists it.
-- **What it compares:** when the first entry lists the tunnel, the plugin caches the tunnel's
-  destination, which is the peer VTEP. For each frame, it compares the outer IP source with that address.
-  The outer header is still in the buffer, just in front of the decapsulated frame.
+  tunnel as a member (`l2_prot_peer_refs`). If the tunnel leaves a bridge domain and rejoins it,
+  marking resumes after the next `set` that lists it.
+- **Peer ids:** when the first entry lists a tunnel, the plugin gives it a 16-bit peer id from a pool
+  and caches its destination, which is the peer VTEP. The id goes back to the pool when the last entry
+  drops the tunnel or VPP deletes it.
+- **Decap-any members:** saivpp shares each member tunnel with the EVPN route next hops to the same peer
+  and L3VNI, and makes it decap-any (source-independent decap, patch `0017`) when it creates it
+  ([§8.3](#83-vrf-tunnels-and-inner-macs)). A decap-any tunnel also receives what other VTEPs send to
+  that VNI. VPP tries the exact (source, destination, VNI) key before the decap-any one, so the peer's
+  own frames always come in on its own member tunnel; the outer source tells the rest apart.
+- **What it compares:** the outer IP source with the cached peer VTEP. The outer header is still in the
+  buffer, just in front of the decapsulated frame: no L2 input feature runs before the arc.
 - **Non-IP frames** are never marked; an active entry drops them anyway (`NON_IP`).
 
 The result of the comparison:
 
-- **Match:** set `SONIC_EXT_BUFFER_F_PROTECTION_PEER` (`VNET_BUFFER_F_AVAIL4`), record the tunnel, count
-  `MARKED`.
+- **Match:** set `SONIC_EXT_VNET_BUF_PROTECTION_PEER` in the frame's side-band flags and record the
+  tunnel's peer id in the side-band; count `MARKED`.
 - **No match:** another VTEP through a decap-any tunnel; count `OTHER_VTEP`, don't mark.
 - **Outer header not where VXLAN leaves it** (IPv4 options, not UDP, outside the buffer): mark. Dropping
   is the safe side.
 
-The mark is set at L2 input because routing replaces the RX interface. The tunnel is kept in the
-plugin's area of `vnet_buffer2(b)->unused`, which VPP copies into `l2-flood` clones, so a flooded peer
-frame stays marked.
+The mark is set at L2 input because routing replaces the RX interface. It is kept in the `sonic_ext`
+side-band ([§4.5](#45-compatibility-and-impact)), which uses no buffer flag or opaque field. Side-band
+slots belong to a buffer, so the copies `l2-flood` makes of a frame lose the mark; [§4.4](#44-loops-between-peers)
+bounds what that costs. One of the copies is the original buffer and keeps the mark.
 
 ### 7.5 Lifecycle and validation
 
@@ -460,39 +501,46 @@ saivpp creates, changes and removes protection entries with the `set` and `del` 
 typedef struct {
   u32 sw_if_index;                     /* protected interface, e.g. BondEthernet0 */
   u8 active;                           /* 1: send over the members (SAI PROTECTION) */
-  mac_address_t src_mac;               /* inner SMAC: the local router MAC */
-  sonic_ext_l2_prot_member_t *members; /* one per peer leaf on the ES */
+  sonic_ext_l2_prot_member_t *members; /* per VRF, one per peer leaf on the ES */
+  sonic_ext_l2_prot_vrf_t *vrfs;       /* each VRF's members and router MAC */
   u32 *tx_sw_if_indices;               /* the interface and its VLAN sub-interfaces */
 } sonic_ext_l2_prot_t;
 
 typedef struct {
-  u32 tunnel_sw_if_index;              /* VXLAN tunnel to the peer leaf */
+  u32 tunnel_sw_if_index;              /* VXLAN tunnel to the peer leaf, VRF's L3VNI */
   mac_address_t dst_mac;               /* inner DMAC: the peer's router MAC */
-} sonic_ext_l2_prot_member_t;          /* trimmed: per-arc next indices omitted */
+  u32 table_id;                        /* the VRF whose frames it carries */
+  mac_address_t src_mac;               /* inner SMAC: the local router MAC of the VRF */
+} sonic_ext_l2_prot_member_t;          /* trimmed: peer id and per-arc next indices omitted */
 ```
+
+`set` takes the members in any order and groups them by `table_id`, keeping their order within a VRF.
 
 The plugin also cleans up by itself when VPP deletes an interface or tunnel that an entry uses. The first
 table lists what the plugin does for each event; the second lists the checks a `set` must pass.
 
 | Event | Plugin action |
 |-------|---------------|
-| `set`, no entry yet | Create the entry; enable the output arcs on the interface and its sub-interfaces. |
-| `set`, entry exists | Replace `active`, `src_mac` and the member list; update the tunnels' peer reference counts. |
-| `del` | Disable the arcs, release the peer references, free the entry. |
+| `set`, no entry yet | Take a side-band reference; create the entry; enable the output arcs on the interface and its sub-interfaces. |
+| `set`, entry exists | Replace `active` and the members; update the tunnels' peer references and ids. |
+| `del` | Disable the arcs, release the peer references and the side-band reference, free the entry. |
 | Sub-interface added / deleted | Enable the arcs on it / forget it. |
 | Protected interface deleted | Disable its arcs and remove its entry. |
-| Member tunnel deleted | Remove it from every entry; disable its marking and reset its count and peer address. |
+| Member tunnel deleted | Remove it from every entry; disable its marking, free its peer id, reset its count and peer address. |
 
-`set` and `del` take the worker barrier. `set` checks everything before changing anything:
+`set` and `del` take the worker barrier. A `set` that fails any check leaves the entry as it was:
 
 | Check | Error |
 |-------|-------|
 | Feature on | `VNET_API_ERROR_FEATURE_DISABLED` |
 | Interface exists and is not `local0` | `VNET_API_ERROR_INVALID_SW_IF_INDEX` |
 | Interface is a sup interface | `VNET_API_ERROR_INVALID_INTERFACE` |
-| At most 255 members | `VNET_API_ERROR_INVALID_VALUE` |
+| At most 1024 members, over all VRFs | `VNET_API_ERROR_INVALID_VALUE` |
 | No member is the protected interface or one of its sub-interfaces | `VNET_API_ERROR_INVALID_VALUE_2` |
 | Each member exists and is a VXLAN tunnel with a non-multicast destination that decapsulates to `l2-input` | `VNET_API_ERROR_INVALID_SW_IF_INDEX_2` |
+| The members of a VRF have the same `src_mac` | `VNET_API_ERROR_INVALID_VALUE_3` |
+| A new entry can take a side-band reference (bufmon isn't tracing) | `VNET_API_ERROR_RSRC_IN_USE` |
+| A free 16-bit peer id for each new member tunnel | `VNET_API_ERROR_TABLE_TOO_BIG` |
 
 ### 7.6 Counters, API and CLI
 
@@ -511,23 +559,27 @@ The member tunnel's TX counters count protected packets after encap.
 
 | Message | Purpose |
 |---------|---------|
-| `sonic_ext_l2_protection_set` | Add or replace an interface's entry: `sw_if_index`, `active`, `src_mac`, up to 255 `{tunnel_sw_if_index, dst_mac}`. |
+| `sonic_ext_l2_protection_set` | Add or replace an interface's entry: `sw_if_index`, `active`, up to 1024 `{tunnel_sw_if_index, dst_mac, table_id, src_mac}` (a `u16` count). |
 | `sonic_ext_l2_protection_del` | Remove an entry (`VNET_API_ERROR_NO_SUCH_ENTRY` if absent). |
 | `sonic_ext_l2_protection_dump` / `_details` | List the entries. |
 
 ```
-vpp# sonic-ext l2-protection <interface> [active|standby] src-mac <mac> [member <vxlan-tunnel> <peer-router-mac>]...
+vpp# sonic-ext l2-protection <interface> [active|standby] [[table <id>] src-mac <mac> [member <vxlan-tunnel> <peer-router-mac>]...]...
 vpp# sonic-ext l2-protection <interface> del
 vpp# show sonic-ext l2-protection
-BondEthernet0: active, src-mac 02:00:00:00:00:01
+BondEthernet0: active
   covers:
     BondEthernet0
     BondEthernet0.100
-  members: 1
-    vxlan_tunnel3 02:00:00:00:00:02
+  members: 2
+    table 10, src-mac 02:00:00:00:00:01: 1
+      vxlan_tunnel3 02:00:00:00:00:02 (peer 0)
+    table 20, src-mac 02:00:00:00:00:11: 1
+      vxlan_tunnel4 02:00:00:00:00:02 (peer 1)
 ```
 
-The CLI replaces the whole entry, like the API, so `src-mac` is required.
+The CLI replaces the whole entry, like the API. `table` and `src-mac` apply to the members that follow
+them; `table` defaults to 0, and a member needs a `src-mac` given since the last `table`.
 
 ---
 
@@ -547,14 +599,19 @@ The CLI replaces the whole entry, like the API, so `src-mac` is required.
 Per protected bridge port, saivpp keeps the entry it last pushed or tried to push:
 
 ```cpp
+struct BridgePortProtectionMember {
+    uint32_t tunnel_sw_if_index;
+    std::array<uint8_t, 6> dst_mac;       // peer router MAC
+    uint32_t table_id;                    // VPP table of the member's VRF
+    std::array<uint8_t, 6> src_mac;       // the VRF's router MAC
+};
+
 struct BridgePortProtection {
     sai_object_id_t nhg_oid;
     uint32_t sw_if_index;                 // the port or bond
     bool active;                          // committed path == PROTECTION
-    std::array<uint8_t, 6> src_mac;
-    std::vector<std::pair<uint32_t, std::array<uint8_t, 6>>> members;  // tunnel, peer router MAC
+    std::vector<BridgePortProtectionMember> members;
     std::vector<std::pair<sai_object_id_t, TunnelManager::L2TunnelKey>> held;  // tunnel references
-    sai_object_id_t vr;                   // VRF of the members' L3VNI; null when unknown
     bool synced;                          // false after a failed VPP call
 };
 ```
@@ -566,13 +623,13 @@ changed, is out of step, or the sync is forced:
 
 1. No group: remove the entry and return.
 2. Not of type `PORT`, or VPP lacks the feature: `SAI_STATUS_NOT_SUPPORTED`.
-3. Choose the VRF ([§8.3](#83-vrf-tunnels-and-inner-macs)).
+3. Collect the port's VRFs ([§8.3](#83-vrf-tunnels-and-inner-macs)).
 4. Resolve the port or LAG to its VPP interface (the port, or `BondEthernet<id>`); the plugin covers the
-   sub-interfaces. Choose the inner SMAC.
+   sub-interfaces.
 5. `active` = committed path is `PROTECTION`.
-6. For each group member, in OID order, acquire its protection tunnel; skip one whose L3VNI maps are not
-   complete yet.
-7. More than 255 members: `SAI_STATUS_INSUFFICIENT_RESOURCES`.
+6. For each VRF, in OID order: choose its inner SMAC, then, for each group member in OID order, acquire
+   its protection tunnel for that VRF. Skip a member whose L3VNI maps for that VRF are not complete yet.
+7. More than 1024 members over all VRFs: `SAI_STATUS_INSUFFICIENT_RESOURCES`.
 8. Call `vpp_sonic_ext_l2_protection_set`. If the port's VPP interface changed, delete the entry on the
    old one, unless saivpp knows it can only be another bridge port's; a failed delete is logged and does
    not fail the set.
@@ -581,11 +638,12 @@ changed, is out of step, or the sync is forced:
 
 ### 8.3 VRF, tunnels and inner MACs
 
-**VRF.** The members carry the L3VNI of the VRF that the port's VLANs are routed in, through their
-SVIs; a VLAN with no SVI counts as the default VRF. If the VLANs are routed in several VRFs, the entry
-gets no members and saivpp logs an error: the node redirects every VLAN of the port, and the peer would
-route them all in the one VRF the L3VNI selects. While active, such an entry drops the port's IP frames (`NO_MEMBER`). The
-members come back when the VLANs are in one VRF again.
+**VRFs.** The port's VRFs are those its VLANs are routed in, through their SVIs. A VLAN with no SVI, or
+a port in no VLAN, adds the default VRF, as VPP takes table 0 for a bridge domain with no BVI. Each
+VRF gets its own members, one per peer, over that VRF's L3VNI, so the peer decapsulates each frame into
+the VRF it left in. A VRF that has no VPP table or L3VNI yet gets no members; while active, its frames
+are dropped (`NO_MEMBER`) until a resync adds them. Every VRF has the same peers: the group's
+next hops, as in the Bridge-Port Protection HLD.
 
 **Tunnels** (`TunnelManager::acquire_protection_vxlan_tunnel`):
 
@@ -621,7 +679,7 @@ orchagent creates the objects in any order, so saivpp recomputes the entries whe
 | VLAN member of a protected bridge port added or removed | That bridge port, forced (to re-enable the arc bits) |
 | Tunnel `VXLAN_TUNNEL_MAC` set | Bridge ports with a member through that tunnel |
 | L3VNI map entries; VNI-to-VLAN map entries; VXLAN tunnels and termination entries removed; tunnel next hops with a decap removed | All (a member's VNI or VRF, or a key it was refused, may be free now) |
-| Router interfaces created; VLAN router interfaces removed; routes through a router interface; switch, VRF and VLAN router interface MACs | All (VRF choice and inner MACs) |
+| Router interfaces created; VLAN router interfaces removed; routes through a router interface; switch, VRF and VLAN router interface MACs | All (the VRFs and their inner MACs) |
 | A request that frees a VXLAN key a failed decap term or path waits for ([§8.6](#86-related-tunnel-fixes)) | All, after the decaps are retried (up to four passes) |
 
 Most triggers log a failed sync and leave the change for a later sync to push. A bridge port create or
@@ -641,17 +699,14 @@ rules:
    no longer holds it, the entry is marked out of step (`synced=false`) and also keeps the failed
    push's tunnel references, so the next sync pushes it again, even unchanged, or deletes it. Otherwise
    the new references are released. A successful sync releases the old references even while VPP may
-   still hold an older entry on another interface (rule 3); VPP removes a deleted tunnel from every
+   still hold an older entry on another interface (rule 5); VPP removes a deleted tunnel from every
    entry ([§7.5](#75-lifecycle-and-validation)).
-3. **Keep one VRF's frames off another VRF's L3VNI.** If a sync fails while the port's VLANs span several
-   VRFs or change VRF, or the entry's VRF is unknown, the previous entry is pushed without members. If
-   VPP refuses that too, the port's frames may still go through the members VPP holds, including those of
-   a push whose reply was lost, until a later sync replaces or deletes that entry. Before a VLAN member
-   in another VRF joins a port whose entry may be active, the members are stripped first from the entry
-   on the interface saivpp records. An entry that a failed push may have left on another interface is not
-   stripped; a later sync or a bridge port's cleanup can replace or delete it, and VPP deletes it with
-   the interface. If VPP refuses the strip, the VLAN member fails with
-   `SAI_STATUS_INSUFFICIENT_RESOURCES` and orchagent retries it.
+3. **Keep one VRF's frames off another VRF's L3VNI.** Each member carries only the frames of its own
+   VRF ([§7.3](#73-node-algorithm)), so whatever entry VPP keeps after a failed sync, including the
+   previous one or a push whose reply was lost, never sends a frame into another VRF. A forced sync that
+   fails pushes the previous entry again, to turn the node back on after a bridge domain change. A VLAN
+   member in a VRF the entry has no members for joins at once; while active, that VLAN's frames are
+   dropped (`NO_MEMBER`) until the forced sync that the join triggers adds its members.
 4. **Delete before release.** Detaching a group or removing its bridge port deletes each VPP entry it
    may still hold, or syncs another protected bridge port on the interface in its place, before
    releasing its tunnels. If
@@ -701,7 +756,7 @@ The sonic-sairedis PR description has the details.
 
 <p align="center">
   <img src="images/bridge-port-protection-control-flow.png" width="1000"
-       alt="Sequence: orchagent creates a BRIDGE_PORT next-hop group and members through syncd; it sets the bridge port's protection group; vslib/saivpp validates, sets the committed path to PRIMARY, chooses the VRF and source MAC, acquires the L3VNI tunnels and calls sonic_ext_l2_protection_set standby; VPP enables the output arcs on the bond and sub-interfaces and the peer arcs on the tunnels. On PortChannel oper down, orchagent sets PROTECTION_ADMIN_MODE to PROTECTION; saivpp sets the committed path to PROTECTION and pushes the entry active; a get of PROTECTION_STATE returns PROTECTION.">
+       alt="Sequence: orchagent creates a BRIDGE_PORT next-hop group and members through syncd; it sets the bridge port's protection group; vslib/saivpp validates, sets the committed path to PRIMARY, chooses the VRFs and their source MACs, acquires the L3VNI tunnels and calls sonic_ext_l2_protection_set standby; VPP enables the output arcs on the bond and sub-interfaces and the peer arcs on the tunnels. On PortChannel oper down, orchagent sets PROTECTION_ADMIN_MODE to PROTECTION; saivpp sets the committed path to PROTECTION and pushes the entry active; a get of PROTECTION_STATE returns PROTECTION.">
 </p>
 
 ---
@@ -710,14 +765,15 @@ The sonic-sairedis PR description has the details.
 
 ### 9.1 VPP plugin tests
 
-`vppbld/plugins/tests/sonic_ext/test_sonic_ext_l2_protection.py`: 43 tests in VPP's `make test`
+`vppbld/plugins/tests/sonic_ext/test_sonic_ext_l2_protection.py`: 46 tests in VPP's `make test`
 framework.
 
 | Class | Covers |
 |-------|--------|
-| `TestSonicExtL2Protection` (26) | Standby and active IPv4/IPv6; inner MAC rewrite; flow spreading; switchover both ways; flooded frames; drops (no member, non-IP, short frames, unparsed tags); VLAN sub-interfaces, also added later; arc bits after a bridge-domain rejoin; tunnel deletion; dump and CLI; invalid arguments; fragments on one member; order against the ACL and ip2me nodes. |
-| `TestSonicExtL2ProtectionPeer` (14) | Peer frames (bridged, flooded, routed) dropped when active and delivered when standby; non-member and other-entry tunnels; decap-any members over IPv4 and IPv6; reference counting; tunnel recreate and delete. |
+| `TestSonicExtL2Protection` (28) | Standby and active IPv4/IPv6; inner MAC rewrite; flow spreading; switchover both ways; flooded frames; drops (no member, non-IP, short frames, unparsed tags); members per VRF, each VRF's frames over its own members and source MAC; VLAN sub-interfaces, also added later; arc bits after a bridge-domain rejoin; tunnel deletion; dump and CLI, with the member limit and a `src-mac` per VRF; invalid arguments; fragments on one member; order against the ACL, isolation group and ip2me nodes, and frames isolated from the protected interface dropped. |
+| `TestSonicExtL2ProtectionPeer` (14) | Peer frames (bridged, flooded, routed) dropped when active and delivered when standby, and flooded copies that lost the mark; non-member and other-entry tunnels; decap-any members over IPv4 and IPv6, with frames from other VTEPs not marked; reference counting; tunnel recreate and delete. |
 | `TestSonicExtL2ProtectionBond` (2) | A bond with no active member is protected; deleting the bond removes the entry. |
+| `TestSonicExtL2ProtectionBufmon` (1) | No entry while bufmon traces (`RSRC_IN_USE`), and no bufmon tracing while an entry exists. |
 | `TestSonicExtL2ProtectionStartupOff` (1) | With `l2-protection off`, `set` returns `FEATURE_DISABLED`. |
 
 Run `make ci-test` from `vppbld`, or in the patched tree from `make repo_clone` (`vppbld/repo`):
@@ -732,7 +788,7 @@ replies, and a model of VPP's VXLAN tunnel keys):
 |-------|-------|--------|
 | `BridgePortProtectionTest` | 7 (new) | Committed path, defaults, unsupported configurations, `SET_SWITCHOVER`/`ADMIN_MODE` equivalence. |
 | `SwitchVppBridgePortProtection` | 1 (new) | The checks go through the VPP dispatch. |
-| `SwitchVppBridgePortProtectionVpp` | 133 (new) | Entry programming and switchover; LAG to bond; inner MACs; feature off, missing or unanswered; VRF choice and VLAN changes; tunnel sharing with route next hops and refusal of L2VNI or other-VRF tunnels; rollback, lost replies and stale entries; held-key waits and retries. |
+| `SwitchVppBridgePortProtectionVpp` | 119 (new) | Entry programming and switchover; LAG to bond; inner MACs; feature off, missing or unanswered; members per VRF and VLAN changes across VRFs; the member limit; tunnel sharing with route next hops and refusal of L2VNI or other-VRF tunnels; rollback, lost replies and stale entries; held-key waits and retries. |
 | `SwitchVppTunnelNexthop` | added cases | The tunnel fixes of [§8.6](#86-related-tunnel-fixes). |
 | `SwitchVppDecapHostPath` | added cases | Decap host path teardown; BVI rejoin. |
 | `sai_vpp_xlate_tests` (`TestSaiVppXlate.c`) | added test functions | Request fields, reply tags and late replies, no free context, error mapping. |
@@ -755,6 +811,7 @@ EVPN between the leaves, and the orchagent and FRR changes of the Bridge-Port Pr
 | Steady state | The protection entry is standby on both leaves; traffic leaves locally; `PROTECTED` stays 0. |
 | Leaf A's link to the host fails | orchagent sets `PROTECTION`; a packet trace shows `sonic-ext-l2-protection-ip4` -> `vxlan4-encap` -> uplink; leaf B delivers; IPv4 and IPv6 traffic to the host continues. |
 | Link restored | With a revertive policy, back to `PRIMARY`; traffic leaves locally. |
+| Host in VLANs of two VRFs, link fails | Each VRF's traffic goes over that VRF's L3VNI and leaf B routes it in the same VRF. |
 | Both leaves forced to `PROTECTION` | Each drops the other's frames as `FROM_PEER` and sends none back. |
 | All of the host's links fail | The peers leave each other's groups; traffic is dropped, not looped. |
 
@@ -767,10 +824,11 @@ EVPN between the leaves, and the orchagent and FRR changes of the Bridge-Port Pr
 | Limit | Detail |
 |-------|--------|
 | Software mode only | No hardware switchover, notification or data-plane timing guarantee. |
-| One VRF per protected port | A port whose VLANs are routed in several VRFs gets no members. The Bridge-Port Protection HLD allows one L3VNI per VRF on a shared tunnel; that needs a per-frame VNI choice in the node. |
 | IP only | Non-IP frames are dropped while active. Flooded IP frames are redirected too, and the peer routes them. |
-| At most 255 members | The API carries the count in a `u8`. |
+| At most 1024 members | Over all of a port's VRFs; the API carries the count in a `u16`. |
 | L3VNI unicast VXLAN members only | No L2VNI members; members must decapsulate to `l2-input`. |
+| Buffer side-band shared with bufmon | Both use the `sonic_ext` buffer side-band: no entry can be created while bufmon traces buffers, and bufmon can't trace while an entry exists. |
+| Flooded copies lose the peer mark | A copy that `l2-flood` makes in a new buffer has no side-band, so the copy for the protected port can take one extra hop to the peer while active (not a loop: each hop costs a TTL). Flooding is rare, as the ES's host MACs are pinned. |
 | Output features after the arc | Classic `l2-output-acl`, output classify, the `l2-efp-filter` node and SPAN don't see protected frames; the ACL plugin's L2 output ACLs and `l2-output`'s own EFP check do. |
 | Peer identified by outer source | An outer IPv4 header with options is treated as from the peer. |
 | Same MTU on an ES's leaves | VPP doesn't copy the peer mark onto fragments it makes, so a fragmented peer frame can take one extra hop (not a loop). |
@@ -824,7 +882,6 @@ this design; orchagent's usual configuration avoids several of them.
 | [sonic-sairedis#2197](https://github.com/sonic-net/sonic-sairedis/pull/2197), [#2120](https://github.com/sonic-net/sonic-sairedis/pull/2120) by [@rnwolfe](https://github.com/rnwolfe) | Tagged port and LAG FDB entries, and LAG FDB flushes. The saivpp change doesn't need them to build, but the system tests in [§9.3](#93-system-tests) were run with them. Both open. |
 | [sonic-swss#5070](https://github.com/sonic-net/sonic-swss/pull/5070) by [@nitin-kalavala](https://github.com/nitin-kalavala) | Drives the SAI calls. Open. |
 | LAG collecting/distributing | saivpp removes a non-distributing member from VPP's bond, which also stops it receiving. The Bridge-Port Protection HLD switches over on PortChannel oper down, which covers this; setting the member state in VPP's bond directly could shorten the switchover. |
-| Multiple VRFs per protected port | See [§10.1](#101-feature-limits). |
 | Hardware mode | Not planned: a software dataplane has no hardware switchover. |
 
 Landing order:
@@ -846,8 +903,9 @@ Landing order:
 | File | Change |
 |------|--------|
 | `vppbld/plugins/src/sonic_ext/l2_protection.c`, `l2_protection_api.c`, `sonic_ext_l2_protection.api` | New: nodes, API handlers, API file. |
-| `vppbld/plugins/src/sonic_ext/sonic_ext.{h,c}`, `CMakeLists.txt`, `FEATURE.yaml` | Types, buffer flag, feature toggle, build. |
-| `vppbld/plugins/tests/sonic_ext/test_sonic_ext_l2_protection.py` | New: 43 plugin tests. |
+| `vppbld/plugins/src/sonic_ext/sonic_ext.{h,c}`, `CMakeLists.txt`, `FEATURE.yaml` | Types, feature toggle, build. |
+| `vppbld/plugins/src/sonic_ext/sonic_ext_vnet_buf.h`, `README.sonic_ext.vnet_buf.md` | The side-band peer flag and id ([§7.4](#74-peer-marking)). |
+| `vppbld/plugins/tests/sonic_ext/test_sonic_ext_l2_protection.py` | New: 46 plugin tests. |
 | `vppbld/plugins/tests/sonic_ext/test_sonic_ext.py` | Expects the new feature. |
 | `docker-syncd-vpp/conf/startup.conf.tmpl` | Documents the `l2-protection` keyword. |
 | `rules/vpp.mk` | `VPP_VERSION` bump. |
@@ -889,6 +947,8 @@ typedef sonic_ext_l2_protection_member
 {
   vl_api_interface_index_t tunnel_sw_if_index;
   vl_api_mac_address_t dst_mac;
+  u32 table_id;
+  vl_api_mac_address_t src_mac;
 };
 
 autoreply define sonic_ext_l2_protection_set
@@ -897,8 +957,7 @@ autoreply define sonic_ext_l2_protection_set
   u32 context;
   vl_api_interface_index_t sw_if_index;
   bool active;
-  vl_api_mac_address_t src_mac;
-  u8 n_members;
+  u16 n_members;
   vl_api_sonic_ext_l2_protection_member_t members[n_members];
 };
 
@@ -920,8 +979,7 @@ define sonic_ext_l2_protection_details
   u32 context;
   vl_api_interface_index_t sw_if_index;
   bool active;
-  vl_api_mac_address_t src_mac;
-  u8 n_members;
+  u16 n_members;
   vl_api_sonic_ext_l2_protection_member_t members[n_members];
 };
 ```
