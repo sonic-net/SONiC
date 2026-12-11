@@ -294,7 +294,9 @@ A CI check fails if any other Debian `python3-*` package shares a name with a lo
 | Force every lock to match `rust/deps` | Downgrades `tokio` below its fix; features from every repo merge (DASH HA lost DEBUG events this way) |
 | Share only `serde` and `tokio` | 33 other crates pull them in; mixing copies fails to build (`serde_core`) or panics at run time (`tokio`: "there is no reactor running") |
 
-**`sonic-swss-common` inside each consumer.** Its `build.rs` accepts `SWSS_COMMON_BINDINGS`, so Bazel passes in the bindings it generated instead of running bindgen. Without the variable, cargo builds as before.
+**`sonic-swss-common` inside each consumer.** Its `build.rs` accepts `SWSS_COMMON_BINDINGS`, so Bazel passes in the bindings it generated instead of running bindgen. Without the variable, cargo builds as before. `sonic-buildimage` takes the crate by path, from its submodule; that needs `rules_rs` 0.1.0.sonic.1 (R6a), because 0.1.0 cannot read a path crate that inherits settings from its workspace (`*.workspace = true`). The fix is also sent upstream ([hermeticbuild/rules_rs#422](https://github.com/hermeticbuild/rules_rs/pull/422)).
+
+A package that moves to its own lock can get newer crates than the shared set gave it, so each PR runs the package's tests, not only its build. `supervisord`'s tests compiled only against the shared set's `nix` 0.27 and are fixed in R6.
 
 **Checks in each repo's CI** (one line each):
 
@@ -389,6 +391,7 @@ flowchart TB
   R2 --> R5["R5. swss (countersyncd)"]
   R3 --> R5
   R2 --> R6["R6. buildimage: 5 packages"]
+  R6a["R6a. registry: rules_rs 0.1.0.sonic.1<br/>path crates inherit their workspace"] --> R6
   R2 --> R7["R7. dash-ha (optional)"]
   R3 --> R7
   R4 --> R8["R8. buildimage: submodule updates"]
@@ -499,7 +502,8 @@ Every PR, in merge order. **Merge after** lists what must merge first. **Can mer
 | R3 | [sonic-bazel-registry#62](https://github.com/sonic-net/sonic-bazel-registry/pull/62) (draft) | `sonic-bazel-registry` | Release `sonic-swss-common` with R1 | R1 | R2 |
 | R4 | [sonic-host-services#551](https://github.com/sonic-net/sonic-host-services/pull/551) (draft) | `sonic-host-services` | Bazel reads its own `Cargo.lock` | R2, R3 | R5, R6, R7 |
 | R5 | [sonic-swss#5282](https://github.com/sonic-net/sonic-swss/pull/5282) (draft) | `sonic-swss` | The same, for `countersyncd` | R2, R3 | R4, R6, R7 |
-| R6 | [#31606](https://github.com/sonic-net/sonic-buildimage/pull/31606) (draft) | `sonic-buildimage` | The same, for its five Rust packages | R2 | R4, R5, R7 |
+| R6a | [sonic-bazel-registry#64](https://github.com/sonic-net/sonic-bazel-registry/pull/64) (draft) | `sonic-bazel-registry` | Register `rules_rs` 0.1.0.sonic.1: a path crate inherits `*.workspace = true` from its own workspace | None | R1-R5, R7 |
+| R6 | [#31606](https://github.com/sonic-net/sonic-buildimage/pull/31606) (draft) | `sonic-buildimage` | The same, for its five Rust packages | R2, R6a | R4, R5, R7 |
 | R7 | [sonic-dash-ha#265](https://github.com/sonic-net/sonic-dash-ha/pull/265) (draft) | `sonic-dash-ha` | Use `sonic-swss-common`'s Bazel setup instead of its own copy (optional) | R2, R3 | R4, R5, R6 |
 | R8 | [#31608](https://github.com/sonic-net/sonic-buildimage/pull/31608) (draft) | `sonic-buildimage` | Submodule updates to R4, R5, R7 | R4, R5, R6 | - |
 | R9 | [sonic-swss-common#1352](https://github.com/sonic-net/sonic-swss-common/pull/1352) (draft) | `sonic-swss-common` | CI builds from its own lock only | R8 | - |
