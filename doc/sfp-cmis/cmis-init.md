@@ -146,6 +146,11 @@ Functionality should continue to work across warm boot.
 - The CMIS application initialization should not be performed during WarmBoot.
 - The CMIS application initialization should be skipped if no application code updates.
 
+For a [retained default datapath](#conditions-for-datapath-init), a hitless warm or fast reboot requires
+`xcvrd` in the target image, including a rollback image, to support retention. An older `xcvrd` can
+re-initialize a datapath that still reports **ConfigUndefined**. Backport the rule to each target image
+before a hitless rollout, or drain traffic from the affected ports before the transition.
+
 # Functional Description
 
 - The **pmon#xcvrd** should detect the module type of the attched CMIS transceiver and
@@ -299,24 +304,34 @@ to support multiple CMIS transceivers in one single thread.
 
   - **ConfigSuccess (no update):** Every selected lane reports **DataPathActivated** and **ConfigSuccess**,
     and its staged **AppSel** matches the desired application. Keep the datapath unless another setting requires an update.
+    A hotplug alone does not require re-initialization.
   - **ConfigUndefined (CMIS 5.x only):** A module can activate its default datapath before a host Apply.
-    Keep it only when the following checks pass:
+    Keep it only if it was already present when the CMIS manager started, including a datapath preserved
+    across a warm or fast reboot. Use normal initialization for **ConfigUndefined** on a logical port
+    created after startup, after a live module swap or reinsertion, or on first insertion into a cage
+    that was empty at startup. For an eligible datapath, apply these checks:
     - The port is administratively up, host TX is ready, and the module is **ModuleReady**.
     - Every selected host lane reports **DataPathActivated** and **ConfigUndefined**. On each lane,
       **DPConfigLane** in both staged control set 0 and the active set matches the desired **AppSel**, **DataPathID**, and **ExplicitControl**.
     - **DPInitPending** is clear on every selected lane. No decommission, host Apply, or retry is pending.
-    - On first cold discovery, **RxOutputStatus** indicates valid output on every selected host lane and
+    - On first discovery at cold startup, **RxOutputStatus** indicates valid output on every selected host lane and
       **TxOutputStatus** indicates valid output on every selected media lane. If a module signal integrity (SI)
       or precoding setting applies, re-initialize the datapath. A settings file with no matching entry does not require re-initialization.
     - On the first warm or fast reboot restoration of an existing port, the same output status bits must be
       readable, but a muted bit alone does not require re-initialization. Defer newly configured module SI or
-      precoding only during restoration. Power and frequency checks still apply. Treat a new port, a removed
-      and reinserted port, or a replacement module as a fresh discovery.
+      precoding only during restoration. Power and frequency checks still apply.
     - On a duplicate notification for an unchanged, retained configuration, recheck the configuration and **DPInitPending**, not signal validity.
 
   **ConfigUndefined** is the initial command result ([CMIS 5.2, sections 8.10.2 and 8.10.5](https://www.oiforum.com/wp-content/uploads/OIF-CMIS-05.2.pdf)).
-  After a host Apply, require **ConfigSuccess** on every selected lane. **ConfigUndefined** is not success;
-  the existing timeout, retry, and error handling still applies.
+  Before a host Apply, the checks above verify the running datapath itself; there is no host command to acknowledge.
+  After a host Apply, require **ConfigSuccess** on every selected lane. Neither **ConfigUndefined** nor a
+  previous adoption proves that the command succeeded. The existing timeout, retry, and error handling still applies.
+
+  To verify the **ConfigUndefined** exception in `sonic-mgmt`, require **DataPathActivated** and
+  **ConfigUndefined** on every selected lane.
+  In `STATE_DB`, the `TRANSCEIVER_STATUS_SW|<logical port>` entry must have both `cmis_state=READY` and
+  `cmis_default_adopted_boot_id` equal to the current value of `/proc/sys/kernel/random/boot_id`.
+  `xcvrd` records that ID when it verifies and retains a default. A missing or stale ID is not proof of adoption.
 
   Re-initialize the datapath for these configuration changes:
 
