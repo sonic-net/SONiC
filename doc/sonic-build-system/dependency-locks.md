@@ -317,7 +317,7 @@ Debian versions are set in two layers, and Make and Bazel each have their own co
 | Layer | Make reads | Bazel reads |
 |-------|-----------|-------------|
 | Snapshot: which day of the Debian archive | `files/build/versions/default/versions-mirror` (`debian==20261128T000915Z`) | `sonic-build-infra` `apt/sources.json` (`debian/20260727T143429Z`) |
-| Version pins: the exact version of each package | `files/build/versions*/**/versions-deb-*` | `sonic-build-infra` `apt/apt.lock.json` |
+| Exact version of each package | `files/build/versions*/**/versions-deb-*`: a record of what the last build installed (`make freeze`). Master CI does not apply it, so a build installs the newest version in the snapshot | `sonic-build-infra` `apt/apt.lock.json`, regenerated from the snapshot |
 | Updated by | The weekly "Upgrade SONiC package versions" PR | Hand edits; nothing moves the snapshot |
 
 Today, in `trixie`:
@@ -335,7 +335,16 @@ Today, in `trixie`:
 - The PR that moves the snapshot regenerates both Make's version pins and Bazel's APT lock from it.
 - A CI check fails when the two snapshots differ, or when a package both builds install has two versions.
 
-Bazel's APT lock for the image moves into `sonic-buildimage`, next to Make's snapshot and pins, so one weekly PR moves both builds. Today it lives in `sonic-build-infra`, where every move needs a PR there and a release first, as with Rust's `rust/deps`.
+Because Make's CI does not apply its per-image records, the two builds agree on every Debian package when they read the same snapshot. FIPS builds and packages SONiC builds itself differ by design, and the check exempts them.
+
+The lock is split by what it is for:
+
+| Lock | Lives in | Holds | Moves with |
+|------|----------|-------|------------|
+| Image | `sonic-buildimage` `tools/bazel/apt` | The packages installed into images | Make's snapshot, in the same weekly PR |
+| Toolchain | `sonic-build-infra` `apt/apt.lock.json`, in its own extension namespace | The compiler sysroot and build tools, which `sonic-build-infra` names by version | `sonic-build-infra` releases |
+
+The image lock sits next to Make's snapshot so that a snapshot move is one PR and never waits for a release. A `sonic-build-infra` change reaches `sonic-buildimage` only through a hand-made `sonic-bazel-registry` release today. The toolchain keeps its own lock so that moving the image lock never has to match the versions `sonic-build-infra` names its repositories by. A component built on its own, such as `sonic-swss` in its own CI, still uses `sonic-build-infra`'s lock at the release it pins. It never needs `sonic-buildimage`.
 
 #### 7.6 What a version update looks like
 
