@@ -51,6 +51,7 @@
 | 0.11 | 2026-11-22 | Brad House (Nexthop) | Renovate takes Python: the pip build hook releases the frozen pins an install's own requirements rule out, and retries a failed install releasing only the pins `pip` names, instead of all of them. Dependabot security updates are off everywhere. `sonic-buildimage` clones `sonic-swss-common`, which its crates depend on by path. An onboarding pull request merged by mistake is replaced by the repository's own `renovate.json`. |
 | 0.12 | 2026-12-04 | Brad House (Nexthop) | Renovate's `pip-compile` manager regenerates a Python lock file with its source, so a security update no longer bumps the lock alone. A lock header joins each option to its value with `=`, the form Renovate reads. |
 | 0.13 | 2026-12-05 | Brad House (Nexthop) | The preset reads dependency files under test directories, so the Bazel test locks get updates. The lock header options Renovate rejects, and how lock file maintenance recompiles a Python lock. |
+| 0.14 | 2026-12-11 | Brad House (Nexthop) | Security updates of any version merge unattended, majors included, except those to patched modules (sonic-net/sonic-pipelines#281). Ordinary majors still wait for a reviewer. |
 
 ### 2. Scope
 
@@ -117,8 +118,8 @@ Hand-pinned versions sit in no file Renovate reads by default. Each one has a cu
 |---|-------------|
 | R1 | Renovate acts only in the `sonic-net` repositories that adopt it, each through one reviewed configuration file |
 | R2 | A security update opens a pull request without anyone asking |
-| R3 | A security update that is not a major version bump, and that passes every check, merges without a person |
-| R4 | A major version bump never merges without a person, including a security update |
+| R3 | A security update of any version, including a major version bump, that passes its checks merges without a person, unless it is to a module a repository patches |
+| R4 | A major version bump that is not a security update never merges without a person |
 | R5 | Release branches receive security updates, and patch and minor updates to hand-pinned versions. Nothing else |
 | R6 | Development branches receive every update. `master` is the development branch |
 | R7 | One pull request per ecosystem per update type |
@@ -402,8 +403,7 @@ Release branches from `202611` on are in scope. One pattern matches them, so a n
 
 | Update | `master` | Release branch |
 |--------|----------|----------------|
-| Security, patch or minor | `automerge` label | `automerge` label |
-| Security, major | Reviewer | Reviewer |
+| Security, any version | `automerge` label | `automerge` label |
 | Hand-pinned version, patch or minor | Reviewer | Reviewer |
 | Hand-pinned version, major | Reviewer | Not opened |
 | Any other patch or minor | Grouped, reviewer | Not opened |
@@ -424,16 +424,15 @@ A custom manager on any other datasource has no advisory feed behind it. A relea
 
 A release branch depends on OSV. GitHub computes Dependabot alerts for the default branch only, and closes an alert once the default branch has the fix, even while a release branch still pins the vulnerable version. `osvVulnerabilityAlerts` has Renovate check each base branch's own versions against OSV, which carries the Go vulnerability database. A Go standard library fix reaches a release branch through its build container's Go, which follows the FIPS Go pin: the preset allows hand-pinned patch updates there, so the new Go patch appears on that branch's Dependency Dashboard for approval ([7.3](#73-hand-pinned-versions)).
 
-**The `automerge` label.** Renovate applies the `vulnerabilityAlerts` object to every security update with precedence over all package rules. That object sets the `security` label and the grouping in [7.4](#74-pull-request-grouping), and never `automerge`. A package rule adds `automerge` to security updates that are patch or minor:
+**The `automerge` label.** Renovate applies the `vulnerabilityAlerts` object to every security update with precedence over all package rules. That object sets the `security` label and the grouping in [7.4](#74-pull-request-grouping), and never `automerge`. A package rule adds `automerge` to security updates of any version:
 
 ```json
 {
   "vulnerabilityAlerts": { "enabled": true, "labels": ["security"] },
   "packageRules": [
     {
-      "description": "Security updates below a major version merge unattended, unless a repository marks the module patched-module. They are kept up to date with the base branch so Renovate can merge them; every other update is rebased only on a conflict, or when someone asks for it on the pull request or the dependency dashboard",
+      "description": "Security updates merge unattended, unless a repository marks the module patched-module. They are kept up to date with the base branch so Renovate can merge them; every other update is rebased only on a conflict, or when someone asks for it on the pull request or the dependency dashboard",
       "matchJsonata": ["isVulnerabilityAlert = true and $not('patched-module' in addLabels)"],
-      "matchUpdateTypes": ["patch", "minor"],
       "addLabels": ["automerge"],
       "rebaseWhen": "behind-base-branch"
     }
@@ -441,7 +440,7 @@ A release branch depends on OSV. GitHub computes Dependabot alerts for the defau
 }
 ```
 
-Besides these, only the weekly `sonic-mgmt-common` pin update merges unattended ([7.2](#72-native-managers)). A security update that needs a major version opens with the `security` label alone and waits for a reviewer. So does one to a module a repository marks `patched-module` ([7.3](#73-hand-pinned-versions)). Renovate adds the vulnerability rules after the preset's own. Its first pass over the rules sets the security flag, and a later pass, which starts from that result, matches the `automerge` rule on the flag and the update type.
+Besides these, only the weekly `sonic-mgmt-common` pin update merges unattended ([7.2](#72-native-managers)). A security update that needs a major version is labeled `automerge` too, since a security fix should not wait on a major-version label; its checks still gate the merge (sonic-net/sonic-pipelines#281). A security update to a module a repository marks `patched-module` opens with the `security` label alone and waits for a reviewer ([7.3](#73-hand-pinned-versions)). Renovate adds the vulnerability rules after the preset's own. Its first pass over the rules sets the security flag, and a later pass, which starts from that result, matches the `automerge` rule on the flag.
 
 **Rebasing.** A base branch that requires branches to be up to date before merging makes Renovate's default, `rebaseWhen: auto`, rebase every open pull request each time the base branch moves. Each rebase is a new push, with its own build, review requests and notifications. The preset sets `rebaseWhen: conflicted`, so an update is rebased only when it conflicts with the base branch, or when a reviewer ticks the rebase box on the pull request or the Dependency Dashboard before merging it. The `automerge` rule sets `behind-base-branch`, so an update that merges unattended is always current when it is evaluated.
 
@@ -460,7 +459,6 @@ Renovate cannot approve its own pull requests. Which ones merge unattended is de
 ```json
 {
   "matchJsonata": ["isVulnerabilityAlert = true and $not('patched-module' in addLabels)"],
-  "matchUpdateTypes": ["patch", "minor"],
   "automerge": true,
   "automergeType": "pr",
   "platformAutomerge": false,
@@ -709,9 +707,8 @@ The preset:
       "enabled": false
     },
     {
-      "description": "Security updates below a major version merge unattended, unless a repository marks the module patched-module. They are kept up to date with the base branch so Renovate can merge them; every other update is rebased only on a conflict, or when someone asks for it on the pull request or the dependency dashboard",
+      "description": "Security updates merge unattended, unless a repository marks the module patched-module. They are kept up to date with the base branch so Renovate can merge them; every other update is rebased only on a conflict, or when someone asks for it on the pull request or the dependency dashboard",
       "matchJsonata": ["isVulnerabilityAlert = true and $not('patched-module' in addLabels)"],
-      "matchUpdateTypes": ["patch", "minor"],
       "addLabels": ["automerge"],
       "rebaseWhen": "behind-base-branch"
     },
@@ -821,14 +818,14 @@ Renovate ships no code into SONiC. The configuration is tested:
 | The setup check catches a missed step | Run against a repository with a wildcard rule, a release branch that restricts pushes without the Renovate app, and an import of a package only a build step generates, the check in [9.5](#95-setup-steps) fails each row. After steps 5, 6 and 8, it passes |
 | Release branch rules hold | A run against a release branch from `202611` on proposes security updates and hand-pinned patch and minor updates only |
 | Grouping is correct | A run against `master` proposes one pull request per ecosystem per update type, and majors one per dependency |
-| A major security update is not labeled `automerge` | A run against a fork pinned to a vulnerable version whose fix needs a major bump opens a pull request with the `security` label alone |
+| A major security update is labeled `automerge` | A run against a fork pinned to a vulnerable version whose fix needs a major bump opens a pull request with the `security` and `automerge` labels |
 | A copy into `vendor/` moves with `go.mod` | Vendoring before and after the change gives an identical tree. After a `go.mod` bump to a module the build copies, the copied files match the new version |
 | Patched modules wait for approval | The Dependency Dashboard lists each patched module under pending approval, and no pull request opens for it |
 | The pin resolves without a checkout | In a copy of the repository alone, with no build step run, `go mod tidy -diff` exits 0. A Renovate update there leaves a `go.sum` the build accepts, with no artifact error |
 | The pin leaves the build unchanged | With the pin at the commit `sonic-buildimage` checks out, the package built with the committed `replace` and with the build-time one holds the same files, and `go version -m` lists the same module versions in every binary |
 | The pin moves weekly | Renovate opens one digest update for `sonic-mgmt-common` on a Monday, which `renovate-approve` approves and Renovate merges once its checks pass, and opens none on a release branch. On a base branch that requires branches to be up to date, the update is rebased when it falls behind, and still merges |
 | Renovate merges a labeled update | A labeled security update is approved by `renovate-approve` when it opens, and Renovate merges it on a run after its last check passes. With a check the branch does not require left failing, or still running, it does not |
-| `renovate-approve` approves only automerge pull requests | A major security update and an ordinary update get no approval |
+| `renovate-approve` approves only automerge pull requests | An ordinary major update and a security update to a patched module get no approval |
 | Renovate leaves a pushed branch alone | After someone else pushes to a labeled Renovate branch, Renovate does not merge it, and `renovate-approve` does not approve it again |
 | Renovate merges on a release branch | On a release branch whose protection restricts pushes, with the Renovate app allowed, Renovate merges a labeled security update. Without the app on the list, GitHub refuses the merge |
 | Release age | An ordinary update younger than 7 days is not proposed. A security update of the same age is |
@@ -874,7 +871,7 @@ Owners come from `CODEOWNERS` where a repository has one, and from the organizat
 | 9 | Confirm the FIPS Go release cadence, so the toolchain pin has something to track | `src/sonic-fips/`, `rules/sonic-fips.mk` | `@sonic-net/sonic-build` |
 | 10 | Stand up SBOM-driven triage for the Debian packages SONiC rebuilds | — | Security WG |
 | 11 | Confirm the release branch policy in [7.5](#75-branch-policy) | `renovate.json` | Security WG |
-| 12 | Add the Renovate app to the push allowances of each release branch that restricts pushes, once its release manager agrees to Renovate merging security patch and minor updates ([7.6](#76-approval-and-merge), [9.5](#95-setup-steps) step 5) | Repository settings | Organization administrators, each release manager |
+| 12 | Add the Renovate app to the push allowances of each release branch that restricts pushes, once its release manager agrees to Renovate merging security updates ([7.6](#76-approval-and-merge), [9.5](#95-setup-steps) step 5) | Repository settings | Organization administrators, each release manager |
 | 13 | Start a branch's freeze when the Debian security tracker shows a fix newer than a pinned version (G1 in [7.9](#79-gaps-outside-both)) | `sonic-buildimage` `.azure-pipelines/` | `@sonic-net/sonic-build`, Security WG |
 | 14 | Alert when a branch's Debian snapshot is older than a set age (G2) | `sonic-buildimage` `.azure-pipelines/` | `@sonic-net/sonic-build` |
 | 15 | Build or drop every pinned container and distribution the freeze does not build (G3) | `scripts/versions_manager.py`, `.azure-pipelines/` | `@sonic-net/sonic-build` |
