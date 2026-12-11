@@ -447,7 +447,7 @@ No increase. Packages installed by both Debian and pip are installed once.
 | Python build tools have no pin | A lock refresh can move them across a major version (e.g. `pytest` 9). Each refresh is a reviewed PR |
 | Make applies the lock's versions, not its hashes | pip checks hashes only if every package in the install has one, and SONiC's own wheels do not. Bazel checks every hash |
 | The lock check compares versions, not hashes, for unpinned packages | A hand-edited version with old hashes passes the check; Bazel then fails on the hash mismatch |
-| Lock output can change between uv versions | CI pins uv 0.13.13 in `.github/workflows/python-locks.yml`; regenerate with that version |
+| Lock output can change between uv versions, and Renovate otherwise regenerates locks with the newest uv | One version, in `uv.toml` (`required-version`) at the root: CI's `setup-uv` reads it. Renovate does not read `uv.toml`, so `renovate.json` repeats it in `constraints.uv`, and the lock check fails when the two differ. One PR moves both |
 | Rust crates are compiled once per repo hub | Longer clean builds; `serde` and `tokio` build in each hub |
 | Released Bazel modules still use `rust/deps` | Published versions stay in the registry so old releases keep building |
 
@@ -510,6 +510,7 @@ Every PR, in merge order. **Merge after** lists what must merge first. **Can mer
 | D1 | [sonic-build-infra#40](https://github.com/sonic-net/sonic-build-infra/pull/40) | `sonic-build-infra` | Bazel's APT lock moves to Make's current snapshot; toolchain and sysroot packages get their own namespace | - | P, H, R |
 | D1a | [sonic-bazel-registry#66](https://github.com/sonic-net/sonic-bazel-registry/pull/66) (draft) | `sonic-bazel-registry` | `rules_distroless`: a root's lock is checked against the root's requests only | - | Everything |
 | D2 | [#31635](https://github.com/sonic-net/sonic-buildimage/pull/31635) (draft) | `sonic-buildimage` | The image's APT lock moves into `sonic-buildimage` on Make's snapshot; check that both builds match; the weekly upgrade PR moves both | D1 and its registry release, D1a | P, H, R |
+| F1 | Not opened yet | `sonic-buildimage` | Bazel builds FIPS from the `sonic-fips` commit Make's bundle was built from; a check compares every FIPS package with `rules/sonic-fips.mk` | A `sonic-bazel-registry` release of `sonic-fips` at that commit | P, H, R, D |
 | R1 | [#1348](https://github.com/sonic-net/sonic-swss-common/pull/1348) (merged) | `sonic-swss-common` | Own Rust hub, bindings hook, checks | - | P, H, G2 |
 | R1b | [#1355](https://github.com/sonic-net/sonic-swss-common/pull/1355) (draft) | `sonic-swss-common` | The Common-commit check reads the version Bazel resolved, not the minimum in `MODULE.bazel` | R1 | Everything |
 | R2 | [#31605](https://github.com/sonic-net/sonic-buildimage/pull/31605) | `sonic-buildimage` | Submodule update to R1 | R1 | R3 |
