@@ -335,7 +335,7 @@ Today, in `trixie`:
 - The PR that moves the snapshot regenerates both Make's version pins and Bazel's APT lock from it.
 - A CI check fails when the two snapshots differ, or when a package both builds install has two versions.
 
-**FIPS.** Make installs prebuilt FIPS packages from the `sonic-fips` build named in `rules/sonic-fips.mk`; Bazel builds the `sonic-fips` module from source at its own commit. Today they differ (`openssl` `3.5.7-1~deb13u3+fips` in Make, `deb13u2` in Bazel's commit), and no check compares them. Both builds name the same `sonic-fips` commit, and a check fails when they, or any FIPS package version, differ (F1).
+**FIPS.** Make installs a prebuilt FIPS bundle, named in `rules/sonic-fips.mk` by its `symcrypt-openssl` version and built from one `sonic-fips` commit. Bazel builds the `sonic-fips` module from source at another commit. Today Bazel is 39 commits behind (`openssl` `deb13u2` against Make's `deb13u3`, and different SymCrypt versions), and no check compares them. The module version names the bundle and its `sonic-fips` commit, and a check fails when any FIPS package the Bazel image installs differs from `rules/sonic-fips.mk` (F1).
 
 Because Make's CI does not apply its per-image records, the two builds agree on every Debian package when they read the same snapshot. The Debian check exempts FIPS builds, which F1 compares instead, and packages SONiC builds itself.
 
