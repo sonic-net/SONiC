@@ -252,7 +252,7 @@ wheel                  <- no version; the lock records it
 | Make, trixie containers | `Dockerfile.j2` pins + version freeze | Same lock, via the pip hook; freeze for everything else |
 | Host image | Pins in `sonic_debian_extension.j2`, nothing updates them | One universal lock, read by Make and by Bazel's VS build |
 
-First, the config-engine lock is raised to Make's newer versions (P2). The gNOI code generator (`grpcio-tools` 1.71.0) then gets its own build-time lock (P8), so the runtime lock can carry Make's `grpcio` 1.85.4 and `protobuf` 7.36.2. The PMON image still needs `grpcio` 1.71.0 and `protobuf` <6 (`sonic-ycabled` caps it), so PMON must move too before P8 can merge.
+First, the config-engine lock is raised to Make's newer versions (P2). The gNOI code generator (`grpcio-tools` 1.71.0) then gets its own build-time lock (P8), so the runtime lock can carry Make's `grpcio` 1.85.4 and `protobuf` 7.36.2. PMON moves with it: `sonic-ycabled` today caps `protobuf` below 6, so P1a lets it run on `protobuf` 7 first. After that every image runs the same `grpcio` and `protobuf`.
 
 **Packages Debian also installs.** `pip` owns every package in a lock. The system Python and `break-system-packages` stay.
 
@@ -357,6 +357,7 @@ flowchart TB
     P1 --> P4["P4. grpcio pair moves together"]
     P2 --> P5["P5. pip owns lock packages<br/>+ sonic-build-infra"]
     P2 --> P8["P8. gNOI generator gets its own lock"]
+    P1a["P1a. sonic-ycabled accepts protobuf 7<br/>(then submodule update)"] --> P8
     P8 --> P6["P6. Make reads the lock<br/>base, config-engine"]
     H2 --> P6
     P6 --> P7["P7. Make reads the lock<br/>database, orchagent, snmp"]
@@ -471,7 +472,8 @@ Every PR, in merge order. **Merge after** lists what must merge first. **Can mer
 |---|----|------|--------|-------------|---------------------|
 | P1 | [#31583](https://github.com/sonic-net/sonic-buildimage/pull/31583) | `sonic-buildimage` | One `.in` per pin, generated locks, lock check | - | H, R |
 | P2 | [#31604](https://github.com/sonic-net/sonic-buildimage/pull/31604) | `sonic-buildimage` | Raise config-engine lock to Make's versions | P1 | P3, P4, H, R |
-| P8 | [#31616](https://github.com/sonic-net/sonic-buildimage/pull/31616) (draft) | `sonic-buildimage` | gNOI code generator gets its own lock; runtime lock moves to `grpcio` 1.85.4, `protobuf` 7.36.2 | P2; PMON's `grpcio`/`protobuf` move | P3, P4, H, R |
+| P1a | [sonic-platform-daemons#1026](https://github.com/sonic-net/sonic-platform-daemons/pull/1026) | `sonic-platform-daemons` | `sonic-ycabled` accepts `protobuf` 7 (one line) | None | Everything |
+| P8 | [#31616](https://github.com/sonic-net/sonic-buildimage/pull/31616) (draft) | `sonic-buildimage` | gNOI code generator gets its own lock; runtime lock and PMON move to `grpcio` 1.85.4, `protobuf` 7.36.2 | P2; P1a and the `sonic-platform-daemons` submodule update | P3, P4, H, R |
 | P3 | [#31596](https://github.com/sonic-net/sonic-buildimage/pull/31596) | `sonic-buildimage` | Lock check fails on the same pin in two `.in` files | P1 | P2, P4, H, R |
 | P4 | [#31597](https://github.com/sonic-net/sonic-buildimage/pull/31597) | `sonic-buildimage` | `grpcio` and `grpcio-tools` move together; `protobuf` and `jinjanator-plugins` lose their own pin | P1 | P2, P3, H, R |
 | P5 | [#31611](https://github.com/sonic-net/sonic-buildimage/pull/31611) (draft) | `sonic-buildimage`, `sonic-build-infra` | `pip` owns lock packages: drop duplicate `python3-*`; `cffi` and `redis` into the lock; overlap check | P2 | P3, P4, P6, P7, H, R |
