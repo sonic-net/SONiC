@@ -480,7 +480,7 @@ Every PR, in merge order. **Merge after** lists what must merge first. **Can mer
 | P5 | [#31611](https://github.com/sonic-net/sonic-buildimage/pull/31611) (draft) | `sonic-buildimage`, `sonic-build-infra` | `pip` owns lock packages: drop duplicate `python3-*`; `cffi` and `redis` into the lock; overlap check | P2 | P3, P4, P6, P7, H, R |
 | P6 | [#31609](https://github.com/sonic-net/sonic-buildimage/pull/31609) (draft) | `sonic-buildimage` | Make reads the lock: base and config-engine images (reuses H2's pip hook change) | P8, H2, [#31488](https://github.com/sonic-net/sonic-buildimage/pull/31488) (`bitarray` 2.8.5) | P5, R |
 | P7 | [#31610](https://github.com/sonic-net/sonic-buildimage/pull/31610) (draft) | `sonic-buildimage` | Make reads the lock: database, orchagent, snmp (`docker-snmp` gets a `requirements.in`) | P6 | P5, R |
-| P9a | Not opened yet | `sonic-build-infra` | `site_packages` reads its requirements from a file (`requires_file`), as `py_wheel` does | None | P9 |
+| P9a | [sonic-build-infra#42](https://github.com/sonic-net/sonic-build-infra/pull/42) (draft) | `sonic-build-infra` | `site_packages` reads its requirements from a file (`requires_file`), as `py_wheel` does | None | P9 |
 | P9 | Not opened yet | `sonic-buildimage` | 11 wheels: `setup.py`, `py_wheel` and `site_packages` read one `install-requirements.txt` | [#31488](https://github.com/sonic-net/sonic-buildimage/pull/31488); P9a and its registry release | None |
 | H1 | [#31598](https://github.com/sonic-net/sonic-buildimage/pull/31598) | `sonic-buildimage` | Universal host lock | - | P, R, H3 |
 | H2 | [#31600](https://github.com/sonic-net/sonic-buildimage/pull/31600) | `sonic-buildimage` | Make's host build reads the host lock | H1 | P, R, H3, H4 |
