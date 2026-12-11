@@ -500,7 +500,7 @@ Every PR, in merge order. **Merge after** lists what must merge first. **Can mer
 | H1 | [#31598](https://github.com/sonic-net/sonic-buildimage/pull/31598) | `sonic-buildimage` | Universal host lock, including the host's `sonic-config-engine` requirements | - | P, R, H3 |
 | H2 | [#31600](https://github.com/sonic-net/sonic-buildimage/pull/31600) | `sonic-buildimage` | Make's host build reads the host lock | H1 | P, R, H3, H4 |
 | H3 | [sonic-build-infra#38](https://github.com/sonic-net/sonic-build-infra/pull/38) | `sonic-build-infra` | `runtime_lock` can check a lock another tool made | - | P, R, H1, H2 |
-| H4 | [#31607](https://github.com/sonic-net/sonic-buildimage/pull/31607) (draft) | `sonic-buildimage` | Bazel's VS build reads the host lock | H1, H3 and its registry release | H2, H5-H8, P, R |
+| H4 | [#31607](https://github.com/sonic-net/sonic-buildimage/pull/31607) (draft) | `sonic-buildimage` | Bazel's VS build reads the host lock | H1, [#31488](https://github.com/sonic-net/sonic-buildimage/pull/31488), H3 and its registry release | H2, H5-H8, P, R |
 | H5 | [#31601](https://github.com/sonic-net/sonic-buildimage/pull/31601) | `sonic-buildimage` | `redis` to 8.2.0 | H2 | H6, H7, H8 |
 | H6 | [#31602](https://github.com/sonic-net/sonic-buildimage/pull/31602) | `sonic-buildimage` | Core uploader moves off end-of-life `azure-storage` to `azure-storage-file-share` | H2 | H5, H7, H8 |
 | H7 | [#31615](https://github.com/sonic-net/sonic-buildimage/pull/31615) (draft) | `sonic-buildimage` | Host: `pip` owns lock packages: drop 6 duplicate `python3-*` packages | H8 | H5, H6 |
