@@ -197,7 +197,7 @@ Debian packages follow the same rule with a snapshot date and version pins ([7.5
 | A version goes in the `.in` of the component that needs it | The owner of the need owns the pin | `grpcio==1.71.0` in config-engine's `.in`, for the generated gNOI code |
 | Build tools have no version in any `.in` | Every component needs them, so a pin would be copied everywhere; the lock records the version | `wheel`, `setuptools`, `pytest-runner`, `installer` |
 | A lock built from several `.in` files names each one in its header, no `-r` | The header lists every file that sets a version in that lock | below |
-| A wheel's dependencies are written once, in `install-requirements.txt` | `setup.py`, `py_wheel` and `site_packages` all read it (`requires_file`). Today 11 packages copy the list into `BUILD.bazel`, 7 of them twice (`py_wheel` and `site_packages`), and the copies drift. The same copy exists in `sonic-host-services`, `sonic-utilities`, `sonic-snmpagent`, `sonic-platform-common` and `sonic-py-swsssdk` | `bitarray==2.8.5` in config-engine's `setup.py`, `2.8.1` in its `BUILD.bazel` on master; `pycairo==1.29.2` in `sonic-host-services`' `setup.py`, `1.26.1` in its `BUILD.bazel` |
+| A wheel's dependencies are written once, in `install-requirements.txt` | `setup.py`, `py_wheel` and `site_packages` all read it (`requires_file`). It gives the lowest version the code needs (`bitarray>=2.8.1`); the exact version the image installs is only in the lock, so a version bump edits only the lock's `.in`. Today 11 packages copy the list into `BUILD.bazel`, 7 of them twice (`py_wheel` and `site_packages`), and the copies drift. The same copy exists in `sonic-host-services`, `sonic-utilities`, `sonic-snmpagent`, `sonic-platform-common` and `sonic-py-swsssdk` | `bitarray==2.8.5` in config-engine's `setup.py`, `2.8.1` in its `BUILD.bazel` on master; `pycairo==1.29.2` in `sonic-host-services`' `setup.py`, `1.26.1` in its `BUILD.bazel` |
 
 Before:
 
@@ -334,6 +334,8 @@ Today, in `trixie`:
 - One snapshot date, written once. Both builds read it.
 - The PR that moves the snapshot regenerates both Make's version pins and Bazel's APT lock from it.
 - A CI check fails when the two snapshots differ, or when a package both builds install has two versions.
+
+**FIPS.** Make installs prebuilt FIPS packages from the `sonic-fips` build named in `rules/sonic-fips.mk`; Bazel builds the `sonic-fips` module from source at its own commit. Today they differ (`openssl` `3.5.7-1~deb13u3+fips` in Make, `deb13u2` in Bazel's commit), and no check compares them. Both builds name the same `sonic-fips` commit, and a check fails when they, or any FIPS package version, differ (F1).
 
 Because Make's CI does not apply its per-image records, the two builds agree on every Debian package when they read the same snapshot. FIPS builds and packages SONiC builds itself differ by design, and the check exempts them.
 
