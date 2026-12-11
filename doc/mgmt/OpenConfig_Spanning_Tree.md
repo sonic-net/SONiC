@@ -1,7 +1,7 @@
 # OpenConfig Model Support for SONiC RSTP
 
 # High Level Design Document
-#### Rev 0.5
+#### Rev 0.6
 
 # Table of Contents
  * [List of Tables](#list-of-tables)
@@ -45,6 +45,7 @@ OpenConfig to SONiC mapping tables: [Section 4](#4-openconfig-to-sonic-mapping-t
 | 0.3 | 12/04/2026 | Malavika Unnikrishnan | Enable rejected while MST/PVST is configured; CLI-equivalent port validation; REPLACE resets omitted own-view fields; OpenConfig `port-priority` range 1..240 (native 0 omitted on GET) |
 | 0.4 | 12/08/2026 | Malavika Unnikrishnan | Aligned to the native RSTP HLD (sonic-net/SONiC#2570): `STP_PORT` lifecycle follows enable and VLAN membership with the RSTP port defaults; `bridge_address` is a packed Bridge ID; `hold_time` (Transmit Hold Count) maps to `rstp/state/hold-count`; operational timers and bridge priority read from `STP_RSTP_INST_TABLE` |
 | 0.5 | 12/10/2026 | Malavika Unnikrishnan | SONiC augment module `openconfig-spanning-tree-ext`: per-port `enabled` and `bpdu-guard-do-disable`, the `ROOT-INC` port state and the read-only `rstp/state/vlans-mapped`; `port-priority` accepts 0..240; PortChannel VLAN membership tests |
+| 0.6 | 12/11/2026 | Malavika Unnikrishnan | Leaf-level PUT is validated like PATCH (bridge-priority multiple of 4096, timer relation); a single-leaf REPLACE resets only that leaf, not the sibling port leaves; PUT `/stp` enabling RSTP keeps the payload values; an `enabled-protocol` value that does not parse is rejected instead of disabling RSTP; DELETE of `bpdu-guard-do-disable` resets it to `false` and keeps the row |
 
 # About this Manual
 This document is the UMF (transformer) design for OpenConfig spanning-tree **RSTP**. It maps `/openconfig-spanning-tree:stp` onto the CONFIG_DB `STP` / `STP_PORT` and APPL_DB `STP_RSTP_*` tables defined by the native RSTP HLD ([sonic-net/SONiC#2570](https://github.com/sonic-net/SONiC/pull/2570)), which is the source of truth for RSTP behavior and table schema.
@@ -173,7 +174,7 @@ OpenConfig YANG → `openconfig-spanning-tree-annotation.json` → `xfmr_stp.go`
 | Disable | Empty `enabled-protocol`, DELETE `/openconfig-spanning-tree:stp`, DELETE `/openconfig-spanning-tree:stp/rstp`, or DELETE `enabled-protocol` deletes `STP|GLOBAL` and `STP_PORT` rows. DELETE `/openconfig-spanning-tree:stp/rstp` is RSTP-mode only: it is a no-op when `mode` is `mst` or `pvst`. DELETE `/openconfig-spanning-tree:stp/global` or `/openconfig-spanning-tree:stp/global/config` (without the `enabled-protocol` leaf) does not disable. UMF does not write `FEATURE|*`. |
 | RSTP-only | Any other `enabled-protocol` identity is rejected. GET is silent (empty tree) when `mode` is not `rstp`. |
 | Timer DELETE | DELETE of a timer leaf restores the UMF default (`hello-time=2`, `max-age=20`, `forwarding-delay=15`, `bridge-priority=32768`), it does not disable RSTP. DELETE `/openconfig-spanning-tree:stp/rstp/config` resets those timers only. |
-| REPLACE siblings | REPLACE of `/openconfig-spanning-tree:stp/rstp` preserves `mode=rstp` on the shared `STP|GLOBAL` row. REPLACE of `/openconfig-spanning-tree:stp/rstp/interfaces` preserves common-view `STP_PORT` fields (`edge_port`, `link_type`, `root_guard`, `bpdu_guard`). REPLACE of `/openconfig-spanning-tree:stp/interfaces` preserves RSTP-view `path_cost` / `priority`. Fields owned by the replaced view and omitted from the payload are removed (timers return to their defaults), so REPLACE is not a PATCH. |
+| REPLACE siblings | REPLACE of `/openconfig-spanning-tree:stp/rstp` preserves `mode=rstp` on the shared `STP|GLOBAL` row. REPLACE of `/openconfig-spanning-tree:stp/rstp/interfaces` preserves common-view `STP_PORT` fields (`edge_port`, `link_type`, `root_guard`, `bpdu_guard`, `bpdu_guard_do_disable`, `enabled`). REPLACE of `/openconfig-spanning-tree:stp/interfaces` preserves RSTP-view `path_cost` / `priority`. Fields owned by the replaced view and omitted from the payload are removed (timers return to their defaults), so REPLACE is not a PATCH. Ownership is by target: the whole tree, a view, an interface list, one interface entry or its `config` container own the sibling leaves; a REPLACE of a single leaf (for example `edge-port`) replaces only that leaf. |
 | Port validation | Creating an `STP_PORT` row applies the `config spanning_tree interface enable` checks: the interface is a `PORT` or `PORTCHANNEL`, has no IP address, is not a PortChannel member, and is a VLAN member. Native `STP_PORT.ifname` is a plain string, so CVL does not catch these. |
 | Port split | Cost and port-priority are under `/openconfig-spanning-tree:stp/rstp/interfaces`. Edge, link-type, guard, and bpdu-guard are under `/openconfig-spanning-tree:stp/interfaces`. Both write `STP_PORT|<if>`. |
 | Enums | `edge-port` `EDGE_ENABLE`/`EDGE_DISABLE` → `edge_port` true/false. `EDGE_AUTO` is rejected. `link-type` `P2P`/`SHARED` → `point-to-point`/`shared`. Native `link_type` `auto` (the row default) has no OpenConfig enum and is omitted on GET; DELETE of `link-type` removes the field, which the native default treats as `auto`. `guard` `ROOT`/`NONE` → `root_guard` true/false. `LOOP` is rejected. Port state `ROOT-INC` (root-guard inconsistent) is reported as the extension identity `openconfig-spanning-tree-ext:ROOT-INC`; `DISCARDING` and `BLOCKING` both report `BLOCKING`. |
@@ -330,6 +331,7 @@ Get, Set, Delete, and Subscribe on the supported paths in [Section 4](#4-opencon
 | Condition | Result |
 |-----------|--------|
 | `enabled-protocol` other than RSTP | InvalidArgs |
+| `enabled-protocol` value that does not parse, or names no protocol (UNSET) | InvalidArgs (`enabled-protocol value is not recognised`); RSTP is not disabled |
 | Enable RSTP while `mode` is `mst` or `pvst` | InvalidArgs (`<MST\|PVST> is already configured; disable <MST\|PVST> before enabling RSTP`) |
 | Port SET on an interface that fails the CLI checks | InvalidArgs (invalid name, IP configured, PortChannel member, or no VLAN) |
 | `bridge-priority` not a multiple of 4096 | InvalidArgs (`STP bridge priority must be multiple of 4096`) |
@@ -355,7 +357,7 @@ Get, Set, Delete, and Subscribe on the supported paths in [Section 4](#4-opencon
 7. REPLACE of `/openconfig-spanning-tree:stp/rstp/config` keeps `mode=rstp` and resets omitted timers to defaults.
 8. REPLACE of RSTP interface config keeps existing `edge_port` / `root_guard` and removes an omitted `port-priority`.
 9. PATCH `/openconfig-spanning-tree:stp` with both interface views writes the new `cost` and `edge-port` together.
-9a. PATCH `enabled` false writes `STP_PORT.enabled=false` and keeps the other fields; DELETE `enabled` writes `true` and keeps the row. PATCH `bpdu-guard-do-disable` true/false writes `bpdu_guard_do_disable`.
+9a. PATCH `enabled` false writes `STP_PORT.enabled=false` and keeps the other fields; DELETE `enabled` writes `true` and keeps the row. PATCH `bpdu-guard-do-disable` true/false writes `bpdu_guard_do_disable`; DELETE `bpdu-guard-do-disable` writes `false` and keeps the row.
 9b. A PortChannel that joins a VLAN in RSTP mode gets `STP_PORT|<po>`; its member Ethernets get none; adding a VLAN while another remains leaves the row unchanged; removing the last VLAN deletes it; a PortChannel created after RSTP is on follows the same rules.
 10. A native `priority` of 0 is reported as port-priority 0 on GET, and PATCH port-priority 0 is accepted.
 11. GET of `bridge-address` and `hold-count` reads `STP_RSTP_INST_TABLE` (packed `bridge_address`, `hold_time`). State `hello-time` / `max-age` / `forwarding-delay` equal the CONFIG_DB timers even when `STP_RSTP_INST_TABLE` carries different `root_*` timers.
@@ -363,6 +365,8 @@ Get, Set, Delete, and Subscribe on the supported paths in [Section 4](#4-opencon
 11b. PATCH `rstp/config` with `hello-time` 5, `max-age` 30, `forwarding-delay` 20 succeeds as one request; DELETE of `max-age` is rejected when the default would break the relation.
 12. In RSTP mode, the first switched-vlan VLAN on a port creates its default `STP_PORT` row; switched-vlan DELETE of the last VLAN, or deleting the VLAN interface, deletes it. With RSTP disabled, VLAN changes do not create `STP_PORT`.
 13. DELETE `/openconfig-spanning-tree:stp/rstp` deletes `STP|GLOBAL` and all `STP_PORT` rows, including rows carrying `edge_port` and `link_type`.
+14. PUT `/openconfig-spanning-tree:stp` that enables RSTP with `bridge-priority` 8192, `edge-port` and `link-type` writes those values; omitted fields take the RSTP defaults.
+15. A single-leaf PUT (for example `edge-port`, `cost`, `hello-time`) replaces only that leaf and keeps the other port leaves (`guard`, `link-type`, `enabled`, `bpdu-guard-do-disable`, `port-priority`) and the other timers.
 
 ## 7.2 Negative
 1. Non-RSTP `enabled-protocol` is rejected.
@@ -380,3 +384,4 @@ Get, Set, Delete, and Subscribe on the supported paths in [Section 4](#4-opencon
 11. PATCH `bridge-priority` 32769 is rejected; 0, 4096 and 61440 are accepted.
 12. PATCH `hello-time` 10 with `max-age` 20, `max-age` 29 with `forwarding-delay` 15, and `forwarding-delay` 10 with `max-age` 20 are rejected and write nothing.
 13. DELETE `enabled-protocol=openconfig-spanning-tree-types:MSTP` leaves RSTP enabled.
+14. PATCH or PUT `enabled-protocol` with a value that does not parse, or names no protocol, is rejected and leaves RSTP enabled.
