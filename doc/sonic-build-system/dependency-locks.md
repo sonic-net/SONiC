@@ -419,7 +419,7 @@ flowchart TB
   R3 --> R5
   R2 --> R6["R6. buildimage: 5 packages"]
   R6a["R6a. registry: rules_rs 0.1.0.sonic.1<br/>path crates inherit their workspace"] --> R6
-  R2 --> R7["R7. dash-ha (optional)"]
+  R2 --> R7["R7. dash-ha"]
   R3 --> R7
   R4 --> R8["R8. buildimage: submodule updates"]
   R5 --> R8
@@ -548,7 +548,7 @@ Every PR, grouped by track, in merge order within each track. **Merge after** li
 | R5 | [sonic-swss#5282](https://github.com/sonic-net/sonic-swss/pull/5282) (draft) | `sonic-swss` | The same, for `countersyncd` | R2, R3 | R4, R6, R7 |
 | R6a | [sonic-bazel-registry#64](https://github.com/sonic-net/sonic-bazel-registry/pull/64) (draft) | `sonic-bazel-registry` | Register `rules_rs` 0.1.0.sonic.1: a path crate inherits `*.workspace = true` from its own workspace | None | R1-R5, R7 |
 | R6 | [#31606](https://github.com/sonic-net/sonic-buildimage/pull/31606) (draft) | `sonic-buildimage` | The same, for its five Rust packages | R2, R6a | R4, R5, R7 |
-| R7 | [sonic-dash-ha#265](https://github.com/sonic-net/sonic-dash-ha/pull/265) (draft) | `sonic-dash-ha` | Use `sonic-swss-common`'s Bazel setup instead of its own copy (optional) | R2, R3 | R4, R5, R6 |
+| R7 | [sonic-dash-ha#265](https://github.com/sonic-net/sonic-dash-ha/pull/265) (draft) | `sonic-dash-ha` | Use `sonic-swss-common`'s Bazel setup instead of its own copy | R2, R3 | R4, R5, R6 |
 | R8 | [#31608](https://github.com/sonic-net/sonic-buildimage/pull/31608) (draft) | `sonic-buildimage` | Submodule updates to R4, R5, R7 | R4, R5, R6, R7 | - |
 | R9 | [sonic-swss-common#1352](https://github.com/sonic-net/sonic-swss-common/pull/1352) (draft) | `sonic-swss-common` | CI builds from its own lock only | R8 | - |
 | R10 | [sonic-bazel-registry#63](https://github.com/sonic-net/sonic-bazel-registry/pull/63) (draft) | `sonic-bazel-registry` | Release `sonic-swss-common` with R9 | R9 | R11 |
