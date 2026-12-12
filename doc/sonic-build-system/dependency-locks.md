@@ -190,7 +190,7 @@ No runtime code changes; nothing changes on the switch.
 | Make reads it through | pip hook | cargo | go |
 | CI check | Regenerate and compare | 7.3's checks | Go's own `h1:` checksums |
 
-Debian packages follow the same rule with a snapshot date and version pins ([7.5](#75-debian-packages)).
+Debian packages follow the same rule: the snapshot date is written once, and Bazel's APT lock is generated from it ([7.5](#75-debian-packages)).
 
 #### 7.2 Python
 
@@ -261,6 +261,8 @@ First, the config-engine lock is raised to Make's newer versions (P2). The gNOI 
 
 **Packages Debian also installs.** `pip` owns every package in a lock. The system Python and `break-system-packages` stay.
 
+In the containers (P5):
+
 | Package | Today | After |
 |---------|-------|-------|
 | `PyYAML` | Debian 6.0.2 and pip 6.0.4 (pip's wins) | pip only |
@@ -268,7 +270,7 @@ First, the config-engine lock is raised to Make's newer versions (P2). The gNOI 
 | `redis` | Debian and pip | pip only, in the lock |
 | `cffi` | Debian only, needed by `libyang` but not declared | pip, in the lock |
 
-Some packages stay with Debian. A generated `provided.txt` holds the lock at Debian's version of each (except `wcwidth`), and the overlap check allows only these:
+On the host, pip takes over 6 duplicate packages (`cffi`, `paramiko`, `scp`, `requests`, `click`, `lxml`) and what they pull in (H7). Some packages stay with Debian. A generated `provided.txt` holds the lock at Debian's version of each (except `wcwidth`), and the overlap check allows only these:
 
 | Package | Why Debian keeps it |
 |---------|---------------------|
@@ -335,13 +337,9 @@ Today, in `trixie`:
 
 **After:**
 
-- One snapshot date, written once. Both builds read it.
-- The PR that moves the snapshot regenerates both Make's version pins and Bazel's APT lock from it.
+- One snapshot date for image packages, written once. Both builds read it.
+- The weekly PR that moves Make's snapshot also regenerates Bazel's image APT lock from it (D2).
 - A CI check fails when the two snapshots differ, or when a package both builds install has two versions.
-
-**FIPS.** Make installs a prebuilt FIPS bundle, named in `rules/sonic-fips.mk` by its `symcrypt-openssl` version and built from one `sonic-fips` commit. Bazel builds the `sonic-fips` module from source at another commit. Today Bazel is 39 commits behind (`openssl` `deb13u2` against Make's `deb13u3`, and different SymCrypt versions), and no check compares them. The module version names the bundle and its `sonic-fips` commit, and a check fails when any FIPS package the Bazel image installs differs from `rules/sonic-fips.mk` (F1).
-
-Because Make's CI does not apply its per-image records, the two builds agree on every Debian package when they read the same snapshot. The Debian check exempts FIPS builds, which F1 compares instead, and packages SONiC builds itself.
 
 The lock is split by what it is for:
 
@@ -352,14 +350,19 @@ The lock is split by what it is for:
 
 The image lock sits next to Make's snapshot so that a snapshot move is one PR and never waits for a release. A `sonic-build-infra` change reaches `sonic-buildimage` only through a hand-made `sonic-bazel-registry` release today. The toolchain keeps its own lock so that moving the image lock never has to match the versions `sonic-build-infra` names its repositories by. A component built on its own, such as `sonic-swss` in its own CI, still uses `sonic-build-infra`'s lock at the release it pins. It never needs `sonic-buildimage`.
 
+**FIPS.** Make installs a prebuilt FIPS bundle, named in `rules/sonic-fips.mk` by its `symcrypt-openssl` version and built from one `sonic-fips` commit. Bazel builds the `sonic-fips` module from source at another commit. Today Bazel is 39 commits behind (`openssl` `deb13u2` against Make's `deb13u3`, and different SymCrypt versions), and no check compares them. The module version names the bundle and its `sonic-fips` commit, and a check fails when any FIPS package the Bazel image installs differs from `rules/sonic-fips.mk` (F1). F1 starts after [Azure/sonic-fips#106](https://github.com/Azure/sonic-fips/pull/106), which builds Make's bundle and Bazel's module from the same pinned sources (SymCrypt 1.11.3).
+
+Because Make's CI does not apply its per-image records, the two builds agree on every Debian package when they read the same snapshot. The Debian check exempts FIPS builds, which F1 compares instead, and packages SONiC builds itself.
+
 #### 7.6 What a version update looks like
 
 | Update | The PR |
 |--------|--------|
 | Python `Jinja2` 3.1.6 → 3.1.7 (pinned in one `.in`) | Edits that `.in`, regenerates every lock holding `Jinja2` |
 | Python `wheel` security fix (no `.in` pins it) | Regenerates every lock holding `wheel` |
-| Python `grpcio` with `grpcio-tools` | Moves both together; `protobuf` stays within their bounds (<6) |
+| Python `grpcio` with `grpcio-tools` | Moves both together, in the config-engine lock and PMON's pins; `protobuf` takes the version they allow (P4, P8) |
 | Rust `tokio` in `sonic-host-services` | Edits that repo's `Cargo.lock`; cargo and Bazel both build it |
+| Debian `curl` security fix | The weekly upgrade PR moves the snapshot; both builds install the fixed version (D2) |
 
 #### 7.7 Rollout
 
@@ -433,6 +436,7 @@ To change a version after this design:
 | Python, unpinned package | Find the locks that list it (`git grep -l '^<pkg>==' -- '*requirements_lock.txt'`); run each one's header command with `--upgrade-package <pkg>` |
 | Rust | `cargo update -p <crate>` in the repo |
 | Go | `go get <module>@<version>`; `go mod tidy` |
+| Debian image package | Move the snapshot: the weekly "Upgrade SONiC package versions" PR does it, and after D2 it also regenerates Bazel's image lock |
 
 Open PRs that edit a `.in` when P1 lands: rebase, put the pin in the one `.in` that owns it, and run the `--write` command above.
 
@@ -451,7 +455,7 @@ No increase. Packages installed by both Debian and pip are installed once.
 | Python build tools have no pin | A lock refresh can move them across a major version (e.g. `pytest` 9). Each refresh is a reviewed PR |
 | Make applies the lock's versions, not its hashes | pip checks hashes only if every package in the install has one, and SONiC's own wheels do not. Bazel checks every hash |
 | The lock check compares versions, not hashes, for unpinned packages | A hand-edited version with old hashes passes the check; Bazel then fails on the hash mismatch |
-| Lock output can change between uv versions, and Renovate otherwise regenerates locks with the newest uv | One version, in `uv.toml` (`required-version`) at the root: CI's `setup-uv` reads it. Renovate does not read `uv.toml`, so `renovate.json` repeats it in `constraints.uv`, and the lock check fails when the two differ. One PR moves both |
+| A lock generated with another uv version can differ, so a developer, CI and the update bot must all use the same uv | One version, in `uv.toml` (`required-version`) at the root: uv and CI's `setup-uv` read it. The update bot (Renovate) does not read `uv.toml`, so `renovate.json` repeats it in `constraints.uv`, and the lock check fails when the two differ. One PR moves both |
 | Rust crates are compiled once per repo hub | Longer clean builds; `serde` and `tokio` build in each hub |
 | Released Bazel modules still use `rust/deps` | Published versions stay in the registry so old releases keep building |
 
@@ -472,6 +476,8 @@ No increase. Packages installed by both Debian and pip are installed once.
 | Rust binary with a second `tokio` | One-copy check fails |
 | `swss-common` lock revision differs from its module commit | Same-commit check fails |
 | `swss-common` with and without `SWSS_COMMON_BINDINGS` | Bazel uses the passed bindings; cargo runs bindgen |
+| Bazel's image APT lock on a different snapshot than Make's | Debian check fails |
+| A FIPS package in the Bazel image differs from `rules/sonic-fips.mk` | FIPS check fails |
 
 #### 13.2 System Test cases
 
