@@ -1,13 +1,9 @@
 # System LED design approach on SONiC switches with BMC
 
-> **Status:** DRAFT. Initial content is based on sonic-buildimage issue #30916. Updated Dec 10, 2026 with review decisions (see Section 13.1).
-
 | Item | Detail |
-|---|---|
-| Source | [sonic-net/sonic-buildimage#30916](https://github.com/sonic-net/sonic-buildimage/issues/30916): *[BMC] On first boot of a Liquid cooled device with BMC - Set the external System LED correct* |
-| Type | Enhancement, generic (not platform specific) |
-| Tracking | "SONiC BMC" project (Status: Todo) |
-| Reviewers tagged | @carl-nokia, @roger-nexthop, @oleksandrivantsiv, @vivekverma-arista |
+|----|---|
+| Source | [sonic-net/sonic-buildimage#30916](https://github.com/sonic-net/sonic-buildimage/issues/30916) |
+| Author | Judy Joseph |
 | Discussion forum | SONiC BMC work group |
 
 ---
@@ -209,8 +205,6 @@ Some systems may have a separate LED for leak status (e.g. minor/critical). In t
 | Leak LED (if present) | Yellow (`leak_minor`) | Red (`leak_critical`) |
 | SysLed | Yellow (`leak_minor`) | Red (`leak_critical`) |
 
-> **Key open question:** can all platforms control the LEDs from the BMC? To be discussed in the WG meeting (Section 13.2).
-
 ## 8. Proposed LED state matrix
 
 | Scenario | x86 (Switch) status | BMC status | System LED | Color key | Leak LED (if present) | Owner |
@@ -243,12 +237,6 @@ Some systems may have a separate LED for leak status (e.g. minor/critical). In t
 | Solid Red | `leak_critical` | Critical leak (Switch-Host forced down) | Check the Leak LED (if present) and `show platform leak` |
 | Solid Red | `bmc_down` | BMC down / failed to boot, including BMC and Switch-Host both down | Check the BMC console |
 | Solid Red | `switch_down` | Switch-Host down / failed to boot (BMC up) | Check the BMC console and Switch-Host power state |
-
-**Rules**
-
-- **Blinking** means a boot is in progress: blue for the BMC, green for the Switch-Host.
-- **Red** is always a failure or a critical leak and needs attention.
-- On a leak, the SysLed and the Leak LED (if present) show the same color.
 
 ## 10. LED color configuration
 
@@ -307,7 +295,7 @@ The first three keys are today's keys with the System Health HLD example values,
 
 ### 10.3 Approach
 
-1. A **common default file** defines the default color for every **new** state. It ships with the SONiC image. **[TBD]** File path.
+1. A **SONiC wide default file** defines the default color for every **new** state. It ships with the SONiC image. **[TBD]** File path.
 2. The existing **platform file** (`led_color` section) can override any key. Keys not overridden fall back to the default file.
 3. A platform that cannot show a color or blink pattern (e.g. no blue, no yellow, no blinking) overrides that key with a color it supports. This is the fallback mechanism.
 4. The diagram (Section 5), state matrix (Section 8) and color meanings (Section 9) refer to these keys. Colors shown there are the proposed defaults for new keys, and the platform-configured color for existing keys.
@@ -336,7 +324,7 @@ The first three keys are today's keys with the System Health HLD example values,
 |---|---|---|---|
 | `bmc_booting` | CPLD | No | Hardware default, before any software runs. |
 | `bmc_down` | CPLD | No | Set by hardware. What `healthd` shows when the BMC is unreachable is open item 13.3 #3. |
-| `bmc_normal` | `bmcctld` | No | The Switch-Host is down, so `healthd` is not running. |
+| `bmc_normal` | `bmcctld` | No | BMC completed booting, Switch-Host still down, so `healthd` is not running. |
 | `switch_down` | `bmcctld` | No | The Switch-Host is down. |
 | `leak_minor` | `bmcctld` | **Yes**, unless the CPLD enforces priority | `healthd` sets the LED from its own health result and would overwrite Yellow with Green or Amber. |
 | `leak_critical` | `bmcctld` + CPLD interlock | Likely no | The Switch-Host is forced down, so `healthd` is not running. |
