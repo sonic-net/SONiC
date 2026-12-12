@@ -30,6 +30,7 @@
 | Rev | Date | Author | Change |
 |-----|------|--------|--------|
 | 0.1 | 2026-12-10 | Brad House (Nexthop) | First draft |
+| 0.2 | 2026-12-12 | Brad House (Nexthop) | Review changes: Debian lock split into an image lock (`sonic-buildimage`) and a toolchain lock (`sonic-build-infra`), and Make's Debian records are not pins (D1, D1a, D2); FIPS builds compared (F1, after Azure/sonic-fips#106); the gNOI generator gets its own lock so every image runs one `grpcio` and `protobuf` (P8, P1a); a wheel's dependencies written once (P9, P9a, P9b); `rules_rs` path crates (R6a); R1 merged, R1b; one uv version for CI and the update bot; rollout diagrams match section 14 |
 
 ### 2. Scope
 
