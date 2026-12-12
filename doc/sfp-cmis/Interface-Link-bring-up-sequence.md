@@ -326,7 +326,12 @@ sequenceDiagram
 
 ## CMIS State machine with introduction of CMIS_STATE_NPU_SI_SETTINGS_WAIT states
 
-The below state machine is a high level flow and doesn't capture details for states other than CMIS_STATE_AP_CONF and CMIS_STATE_NPU_SI_SETTINGS_WAIT  
+This high-level diagram focuses on CMIS_STATE_AP_CONF and CMIS_STATE_NPU_SI_SETTINGS_WAIT.
+At discovery, a port whose running configuration passes the
+[datapath checks](cmis-init.md#conditions-for-datapath-init) can go to CMIS_STATE_READY without disabling TX.
+If fast reboot preserves an activated datapath while host TX is not ready, xcvrd can verify it on
+the next host-TX-ready notification. A required deinitialization still takes place. After a host Apply,
+every selected lane must report ConfigSuccess.
 
 ```mermaid
 stateDiagram
@@ -335,9 +340,10 @@ stateDiagram
     state if_state2 <<choice>>
     state if_state3 <<choice>>
     CMIS_STATE_INSERTED --> if_state
-    if_state --> CMIS_STATE_READY : if host_tx_ready != True or<br>admin_status != up<br> Action - disable TX
+    if_state --> CMIS_STATE_READY : if host_tx_ready != True or<br>admin_status != up<br>Action - disable TX unless fast reboot preserves an activated datapath
     if_state --> if_state2 : if host_tx_ready == True and<br>admin_status == up
-    if_state2 --> CMIS_STATE_DP_DEINIT : if PORT_TABLE.port.CMIS_REINIT_REQUIRED == true or<br>is_cmis_application_update_required
+    if_state2 --> CMIS_STATE_READY : if no forced reinit and the running configuration can be kept
+    if_state2 --> CMIS_STATE_DP_DEINIT : if PORT_TABLE.port.CMIS_REINIT_REQUIRED == true or<br>the datapath requires initialization
     note left of CMIS_STATE_READY : PORT_TABLE.port.CMIS_REINIT_REQUIRED = false
     if_state2 --> CMIS_STATE_FAILED : if appl < 1 or <br>host_lanes_mask <= 0 or <br>NPU SI_lanes_mask <= 0
     note left of CMIS_STATE_FAILED : PORT_TABLE.port.CMIS_REINIT_REQUIRED = false
