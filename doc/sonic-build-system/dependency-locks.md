@@ -474,7 +474,7 @@ No increase. Packages installed by both Debian and pip are installed once.
 | Python build tools have no pin | A lock refresh can move them across a major version (e.g. `pytest` 9). Each refresh is a reviewed PR |
 | Make applies the lock's versions, not its hashes | pip checks hashes only if every package in the install has one, and SONiC's own wheels do not. Bazel checks every hash |
 | The lock check compares versions, not hashes, for unpinned packages | A hand-edited version with old hashes passes the check; Bazel then fails on the hash mismatch |
-| A lock generated with another uv version can differ, so a developer, CI and the update bot must all use the same uv | One version, in `uv.toml` (`required-version`) at the root: uv and CI's `setup-uv` read it. The update bot (Renovate) does not read `uv.toml`, so `renovate.json` repeats it in `constraints.uv`, and the lock check fails when the two differ. One PR moves both |
+| A lock generated with another uv version can differ, so a developer, CI and the update bot must all use the same uv | One version, in a `uv.toml` (`required-version`) next to the lock check: the check passes it to uv as `UV_CONFIG_FILE`, and CI's `setup-uv` reads it. It is not at the root, so other uv commands in the repository, such as CI jobs that install tools, run any uv. The update bot (Renovate) does not read `uv.toml`, so `renovate.json` repeats it in `constraints.uv`, and the lock check fails when the two differ. One PR moves both |
 | Rust crates are compiled once per repo hub | Longer clean builds; `serde` and `tokio` build in each hub |
 | Released Bazel modules still use `rust/deps` | Published versions stay in the registry so old releases keep building |
 
