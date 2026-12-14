@@ -99,6 +99,8 @@
 |  | sonic-buildimage-maintainer | Eddie Ruan | eddieruan-alibaba | GitHub team membership verified 2026-11-04 |
 |  | sonic-buildimage-maintainer | Storm Liang (Microsoft） | StormLiangMS | GitHub team membership verified 2026-11-04 |
 |  | sonic-buildimage-maintainer | yijingyan2 | yijingyan2 | GitHub team membership verified 2026-11-04 |
+|  | sonic-arista-maintainer | Nathan Wolfe (Arista) | arista-nwolfe | Requested on 12/14/2026 |
+|  | sonic-arista-maintainer | Justin Wong (Arista) | justin-wong-ce | Requested on 12/14/2026 |
 | sonic-mgmt | sonic-mgmt-maintainer | Ying Xie (Microsoft) | yxieca | enabled |
 |  | sonic-mgmt-maintainer | Bhavani Parise (Cisco) | bpar9 | enabled |
 |  | sonic-mgmt-maintainer | John Cheung (Intel) | johcheun | invitation sent |
