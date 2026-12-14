@@ -224,6 +224,8 @@ The gate never leaves a present, readable module waiting forever — every case 
   - **Empty cage**: no module means no notification, so the port stays deferred until a transceiver is inserted (which then publishes `NOTIFIED`/`UNAVAIL`). This is intentional — a port with no module carries no traffic — not a fault.
   - **xcvrd expected but not running** (crash, or pmon down): the port stays deferred until xcvrd returns and publishes. This is a required-daemon-down fault, not a steady state the gate resolves on its own.
 
+Whether xcvrd is expected to run (the `skip_xcvrd`/pmon decision above) is read once when orchagent starts. Changing `FEATURE|pmon` state at runtime therefore does not re-arm or release the gate; a swss restart is required for it to take effect. This is not a hot operation on these platforms.
+
 A deferred port is marked `si_admin_gate=deferred` in STATE_DB `PORT_TABLE|<port>` while it waits, so an operator (and tooling) can tell a port held for SI apart from a plain link-down; the marker is cleared once the port is notified or set admin-down.
 
 The gate logic itself never writes `host_tx_ready`; that field is driven separately, following the ASIC's host-side TX-ready signal (so it tracks the real MAC state — see the serdes bounce in **Publishing and applying SI settings**). Internal-role ports (inband/recirc/internal/DPU-connect) are never gated.
