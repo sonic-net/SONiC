@@ -466,7 +466,7 @@ No provisioning agent is involved in these tests. All certificates are generated
 1. The served certificate is self-signed: issuer equals subject.
 2. GET `/redfish/v1` succeeds without any authentication, but only with certificate verification disabled (`curl -k`); with verification enabled the request fails, since the certificate chains to no CA.
 3. A privileged API (for example GET `/redfish/v1/UpdateService/FirmwareInventory`) returns 401: without credentials, and also with any username/password (the container has no local accounts, so password authentication cannot succeed in any phase). Only the unauthenticated discovery endpoints respond before provisioning.
-4. mTLS is not enforced: no client certificate is requested during the TLS handshake.
+4. mTLS is not enforced: bmcweb requests a client certificate during the TLS handshake, as in every phase, but no CA is staged to verify one, so a client certificate does not authenticate.
 5. STATE_DB `REDFISH_CERT_STATUS|global` reports `in_sync false` with `last_error` indicating `REDFISH|certs` not configured or credentials not ready, and `mtls_enforced` is `false`.
 6. The `stage-credentials` oneshot is EXITED with code 0 and `credentials-watcher` is RUNNING under supervisord.
 
