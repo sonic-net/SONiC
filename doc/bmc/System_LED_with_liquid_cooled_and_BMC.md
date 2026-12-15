@@ -67,18 +67,9 @@ The proposed `led_color` JSON with the existing and new states is in Section 10.
 
 ### 3.4 BMC health on the Switch-Host (existing design)
 
-> **Reference:** [BMC Health Monitoring on Switch-Host HLD](https://github.com/sonic-net/SONiC/blob/master/doc/bmc/bmc-health-monitoring-on-switch-host-hld.md). This HLD defines how `healthd` on the Switch-Host gets BMC health. This LED design reuses it and does not redefine it.
+**Reference:** [BMC Health Monitoring on Switch-Host HLD](https://github.com/sonic-net/SONiC/blob/master/doc/bmc/bmc-health-monitoring-on-switch-host-hld.md). This HLD defines how `healthd` on the Switch-Host gets BMC health. This LED design reuses it and does not redefine it.
 
-| Aspect | Design in the referenced HLD |
-|---|---|
-| Model | **Pull model.** The Switch-Host reads health data from the BMC's Redis over the bmc0 USB ethernet link. |
-| BMC side | The BMC runs its own `healthd`, which writes full stats (OK and Not OK) to the `SYSTEM_HEALTH_INFO` hash in its STATE_DB, with `summary`, `last_updated` and `polling_interval`. |
-| Switch-Host side | A new `BmcChecker` in the existing health checker framework (no new daemon). It first checks the bmc0 link with the platform API `get_bmc_if_link_status()` (sysfs + ping), then reads the BMC's `SYSTEM_HEALTH_INFO`. |
-| Storage | BMC entries are stored in the Switch-Host STATE_DB with a `BMC:` prefix, e.g. `BMC:lldp:lldpd`. |
-| CLI | `show system-health summary` shows a separate "BMC" section with status, reasons, last updated time and BMC refresh interval. |
-| Polling | Vendor-configurable via `polling_interval` in `system_health_monitoring_config.json` (the HLD's example shows 300 s on the BMC). |
-| Future | Use Redfish instead of the BMC's STATE_DB, for OpenBMC compatibility. |
-
+The Switch-Host reads health data from the BMC's Redis over the bmc0 USB ethernet link
 
 ### 3.5 Gaps for BMC / liquid-cooled platforms
 
@@ -198,51 +189,16 @@ flowchart LR
 
 Some systems may have a separate LED for leak status (e.g. minor/critical). In that case, the System LED could focus on reflecting whether the BMC and Switch-Host are up.
 
-**Decision (Dec 10):** the System LED and the Leak LED show the **same** color on a leak.
-
 | LED | Minor leak | Critical leak |
 |---|---|---|
 | Leak LED (if present) | Yellow (`leak_minor`) | Red (`leak_critical`) |
 | SysLed | Yellow (`leak_minor`) | Red (`leak_critical`) |
 
-## 8. Proposed LED state matrix
-
-| Scenario | x86 (Switch) status | BMC status | System LED | Color key | Leak LED (if present) | Owner |
-|---|---|---|---|---|---|---|
-| First power-on | Down | Booting | Blinking Blue | `bmc_booting` | Off | CPLD (hardware default, not config) |
-| BMC ready | Down (admin down) | Up | Solid Blue | `bmc_normal` | Off (ready) | BMC (`bmcctld`) |
-| Switch booting | POST / Booting | Up | Blinking Green | `switch_booting` | Off (ready) | x86 Host (via CPLD register) |
-| Normal operation | Up | Up | Solid Green | `normal` | Off | x86 Host (`healthd`, via CPLD register) |
-| Runtime failure (e.g. container down on Switch or BMC) | Up | Up | Amber | `fault` (existing) / `bmc_fault` (new) | Off | x86 Host (`healthd`, BMC data via `BmcChecker`) |
-| Minor leak detected | Up | Up | Solid Yellow | `leak_minor` | Solid Yellow | BMC (`bmcctld`, vetoes x86 state) |
-| Critical leak detected | Down (forced) | Up | Solid Red | `leak_critical` | Solid Red | BMC (`bmcctld`) + CPLD (hardware interlock) |
-| BMC reboots mid-run | Up | Resetting | Blinking Blue | `bmc_booting` | — | CPLD (hardware default while BMC boots) |
-| Switch reboots mid-run | POST / Booting | Up | Blinking Green | `switch_booting` | Off (ready) | x86 Host (via CPLD register) |
-| BMC down / fails to boot | Any | Down / Failed | Solid Red | `bmc_down` | — | CPLD |
-| BMC and Switch-Host both down | Down | Down / Failed | Solid Red | `bmc_down` | — | CPLD |
-| Switch down / fails to boot | Down / Failed | Up | Solid Red | `switch_down` | Off | BMC (`bmcctld`) |
-
-> Colors for the existing `normal` and `fault` keys follow the platform config (Green / Amber shown). Colors for new keys are the proposed defaults (Section 10.2).
-
-## 9. LED color meanings
-
-| System LED | Color key | Meaning | Action |
-|---|---|---|---|
-| Blinking Blue | `bmc_booting` | BMC is booting: first power-on, or BMC reboot mid-run | Wait |
-| Solid Blue | `bmc_normal` | BMC is up; Switch-Host is admin down (not yet powered on) | Admin up the Switch-Host when ready |
-| Blinking Green | `switch_booting` | Switch-Host is booting: first boot, or reboot mid-run | Wait |
-| Solid Green | `normal` | Normal: BMC and Switch-Host up and healthy | None |
-| Amber | `fault` (existing) / `bmc_fault` (new) | Runtime health fault on the Switch-Host or the BMC (e.g. a container down), reported by `healthd` | Check `show system-health summary` (Services, Hardware and BMC sections) |
-| Solid Yellow | `leak_minor` | Minor leak | Check `show platform leak`; schedule service |
-| Solid Red | `leak_critical` | Critical leak (Switch-Host forced down) | Check the Leak LED (if present) and `show platform leak` |
-| Solid Red | `bmc_down` | BMC down / failed to boot, including BMC and Switch-Host both down | Check the BMC console |
-| Solid Red | `switch_down` | Switch-Host down / failed to boot (BMC up) | Check the BMC console and Switch-Host power state |
-
-## 10. LED color configuration
+## 8. LED color configuration
 
 The current platform-configurable colors is there in Section 3.2
 
-### 10.1 Proposed: new states on top of the existing keys
+### 8.1 Proposed: new states on top of the existing keys
 
 The existing `booting`, `normal` and `fault` keys are **not changed**: same names, meaning and defaults, and existing platform files keep working. The following keys are **added** to the same `led_color` section for BMC platforms.
 
@@ -293,20 +249,20 @@ The first three keys are today's keys with the System Health HLD example values,
 }
 ```
 
-### 10.3 Approach
+### 8.2 Approach
 
 1. A **SONiC wide default file** defines the default color for every **new** state. It ships with the SONiC image. **[TBD]** File path.
 2. The existing **platform file** (`led_color` section) can override any key. Keys not overridden fall back to the default file.
 3. A platform that cannot show a color or blink pattern (e.g. no blue, no yellow, no blinking) overrides that key with a color it supports. This is the fallback mechanism.
 4. The diagram (Section 5), state matrix (Section 8) and color meanings (Section 9) refer to these keys. Colors shown there are the proposed defaults for new keys, and the platform-configured color for existing keys.
 
-### 10.4 Notes
+### 8.3 Notes
 
 - **Hardware-set states.** `bmc_booting` and `bmc_down` are shown by the CPLD before or without BMC software, so the file cannot change them at runtime. For these keys, the platform file records the platform's CPLD default so that the CLI and documentation match the hardware.
 - **First boot without config DB.** `bmcctld` reads the color keys from files in the image (default file plus platform file), not from CONFIG_DB, so BMC-set states work on first boot.
 - **Existing keys unchanged.** `booting`, `normal` and `fault` keep their current meaning and code defaults (red / green / red). Platforms continue to set them in their platform file as today.
 
-## 11. LED ownership model
+## 9. LED ownership model
 
 | Owner | Responsibility |
 |---|---|
@@ -316,22 +272,9 @@ The first three keys are today's keys with the System Health HLD example values,
 | BMC + CPLD | Critical leak uses a hardware interlock. The switch is forced down and the LED is Solid Red. |
 
 
-## 12. Impact on existing daemons (proposed)
+## 10. Impact on existing daemons (proposed)
 
-### 12.1 Per-state impact
-
-| New key | Set by | `healthd` change? | Reason |
-|---|---|---|---|
-| `bmc_booting` | CPLD | No | Hardware default, before any software runs. |
-| `bmc_down` | CPLD | No | Set by hardware. What `healthd` shows when the BMC is unreachable is open item 13.3 #3. |
-| `bmc_normal` | `bmcctld` | No | BMC completed booting, Switch-Host still down, so `healthd` is not running. |
-| `switch_down` | `bmcctld` | No | The Switch-Host is down. |
-| `leak_minor` | `bmcctld` | **Yes**, unless the CPLD enforces priority | `healthd` sets the LED from its own health result and would overwrite Yellow with Green or Amber. |
-| `leak_critical` | `bmcctld` + CPLD interlock | Likely no | The Switch-Host is forced down, so `healthd` is not running. |
-| `bmc_fault` | `healthd` | **Yes**, if a separate color is needed | Today a BMC Not OK from `BmcChecker` already counts toward `fault` (BMC health HLD CLI examples). |
-| `switch_booting` | x86 Host | **Yes**, if `healthd` sets it | Overlaps the existing `booting` state; `healthd` needs a rule for which key to use. |
-
-### 12.2 `healthd` (Switch-Host)
+### 10.1 `healthd` (Switch-Host)
 
 | # | Change | Needed when |
 |---|---|---|
@@ -342,7 +285,7 @@ The first three keys are today's keys with the System Health HLD example values,
 
 **Minimal option:** use the existing `fault` for any runtime fault (drop `bmc_fault`), and let platforms set `booting: green_blink` in their platform file (drop `switch_booting`). Then the only `healthd` change is the leak guard, and that one also goes away if the CPLD enforces priority. The existing `booting` / `normal` / `fault` behavior is unchanged in every option.
 
-### 12.3 `bmcctld` (BMC)
+### 10.2 `bmcctld` (BMC)
 
 | # | Change |
 |---|---|
@@ -352,18 +295,18 @@ The first three keys are today's keys with the System Health HLD example values,
 | 4 | Read `led_color` from the default file and the platform file in the image, not from CONFIG_DB, so it works on first boot. |
 | 5 | Hand the LED to the x86 Host when the Switch-Host starts booting, except while a leak is active. **[TBD]** Exact hand-off point; depends on the CPLD arbitration item (13.2 #2). |
 
-### 12.4 Platform API (vendor)
+### 10.3 Platform API (vendor)
 
 - The `Chassis` system status LED API on the BMC and the Switch-Host must accept the new colors (`blue`, `yellow` and blink variants), or the platform overrides those keys with colors it supports (Section 10.3).
 
-## 13. Open items
+## 11. Open items
 
-### 13.1 To discuss in the WG meeting
+### 11.1 To discuss in the WG meeting
 
 1. **Platform capability:** can all platforms control the System LED (and Leak LED) from the BMC? Can all of them show blue, yellow and a blinking pattern? Check the Section 11 ownership model against each vendor's CPLD.
 2. **CPLD register arbitration** between BMC and x86 writes (Section 11).
 
-### 13.2 Still open
+### 11.2 Still open
 
 1. **Red has three meanings** (critical leak, BMC failure, Switch-Host failure). Confirm this is acceptable, given the Leak LED, `show platform leak` and the BMC console can tell them apart.
 2. **BMC up but degraded while the Switch-Host is admin down** (e.g. a BMC container down, BMC itself still running): `healthd` on the Switch-Host is not running, so nothing sets `bmc_fault`. Decide whether the LED stays `bmc_normal`, or `bmcctld` sets `bmc_fault` from the BMC's local health data.
