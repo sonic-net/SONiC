@@ -48,8 +48,12 @@ Make SONiC-VPP support warm restart and warm reboot, meaning the SONiC control p
 - **Both modes supported, local by default.** One `sonic-vpp.img` supports both VPP modes, and both stay fully supported and tested:
   - **local mode:** VPP runs inside the SONiC VM's syncd container, as today. This is the default when no flag is given, and its behaviour and tests are unchanged.
   - **remote mode:** VPP runs in a separate container on the KVM host. It is opt-in, selected by a single flag the host passes at deployment.
+- **Every boot type in remote mode.** Remote mode supports the same boot types as a hardware platform, except express-reboot:
+  - **cold boot** (cold reboot, `config reload`, a non-warm service restart): SONiC resets the remote VPP, so it starts clean and matches the empty SAI DB (SAI-7);
+  - **fast-reboot**: VPP keeps forwarding while the VM reboots, then is reset and reprogrammed (§6.3.7);
+  - **warm restart and warm reboot**: VPP keeps forwarding and keeps its state throughout.
 - **Warm boot in the SAI.** Have the VPP SAI advertise warm-boot support in remote mode and implement it: save its state at warm shutdown, re-attach to the running VPP at warm start without reprogramming it, and reconcile through the standard syncd apply-view flow.
-- **Verification.** Prove the result with the standard sonic-mgmt warm-reboot tests, which measure data-plane loss with PTF traffic during the restart.
+- **Verification.** Prove the result with the standard sonic-mgmt cold-, fast- and warm-reboot tests. The fast and warm tests measure data-plane loss with PTF traffic during the restart.
 
 ## 2. Scope
 
@@ -57,6 +61,7 @@ In scope:
 - The remote mode flag and how it reaches the VM, the syncd container and the SAI.
 - A host-side `docker-vpp-dataplane` container and a host launcher.
 - The cross-VM transports: the API/CLI relay, vhost-user host interfaces, and a stats/control agent.
+- Boot types in remote mode: cold boot (cold reboot, `config reload`, non-warm service restarts) in Phase 1, and fast-reboot, warm restart and warm reboot in Phase 2.
 - VPP SAI changes: the host-interface backend, remote stats, warm-boot capability, state save/restore, and reconciliation.
 - VPP changes: a linux-cp `VHOST` host type that pairs a phy with an existing vhost-user interface, and re-subscribing to MAC events.
 - The sonic-mgmt testbed and jobs for a remote-VPP DUT.
@@ -64,8 +69,8 @@ In scope:
 
 Out of scope:
 - Running VPP on a different physical host from the SONiC VM. The transports are chosen for a VPP container on the same KVM host.
-- Fast-reboot and express-reboot.
-- Warm boot in local mode, with VPP inside the VM. The SAI explicitly reports it as unsupported (§6.2.4).
+- Express-reboot. It was considered as an alternative to warm reboot and not chosen (§6.3.7).
+- Fast-reboot and warm boot in local mode, with VPP inside the VM. The SAI explicitly reports it as unsupported (§6.2.4).
 - Hitless VPP upgrade. VPP itself restarting is a cold event for SONiC.
 
 ## 3. Definitions and Abbreviations
@@ -161,7 +166,7 @@ The lifecycles are coupled as well. Restarting syncd, swss or the VM restarts VP
 | SAI-1 | Advertise warm-boot support only when it can be delivered. In remote mode, `sai_query_attribute_capability` must report `SAI_SWITCH_ATTR_RESTART_WARM` and `SAI_SWITCH_ATTR_WARM_RECOVER` as implemented. In local mode it must report them as not implemented, and setting `RESTART_WARM=true` must fail so syncd falls back to cold. |
 | SAI-2 | **Save state.** At warm shutdown, save the SAI object view (vslib) and every piece of private state that cannot be derived from SAI objects: VPP-assigned handles (sw_if_index, ACL, PBH, policer, BFD, tunnel and NAT indexes, FDB entries) and counter baselines. |
 | SAI-3 | **Restore state.** At warm start, restore the saved state and rebuild every derived in-memory index, such as `SaiObjectDB`, from the restored SAI objects. VPP must not be programmed during this step. |
-| SAI-4 | **Validate.** Check the restored handles against the running VPP (dumps, tags, VPP boot identity). On any mismatch, fail the warm start and fall back to cold. |
+| SAI-4 | **Validate.** Check the restored state against the running VPP (boot identity, dumps, tags). Checks that need no restored SAI state (VPP boot identity, presence and version of the saved state) run before syncd starts. A mismatch there falls back to a syncd-only cold start, while orchagent stays warm. A mismatch found during the warm switch create escalates to a full cold boot after one restart. Neither case may leave SONiC retrying a warm start that cannot succeed (§6.3.2). |
 | SAI-5 | **Reconcile.** Apply the apply-view differences as correct incremental VPP changes against restored objects, which requires idempotent create, set and remove handlers. |
 | SAI-6 | **Re-attach.** Reconnect to the running VPP, re-subscribe to interface, BFD and MAC events, and re-send current port oper status. |
 | SAI-7 | **Cold boot means clean VPP.** On every cold start in remote mode (config reload, cold reboot, non-warm service restart, or syncd's own fallback to cold), reset VPP with the VM's tunables so its state matches the empty SAI DB. |
@@ -184,7 +189,7 @@ The lifecycles are coupled as well. Restarting syncd, swss or the VM restarts VP
 | ID | Requirement |
 |----|-------------|
 | PL-1 | The same image supports both modes. Local mode stays the default; the host selects remote mode. |
-| PL-2 | The mode is chosen once per deployment and stays consistent across the env file, the ifmap, `config_db.json` and the SAI profile. A mismatch must be reported, never silently switched. |
+| PL-2 | The mode is chosen once per deployment and stays consistent across the env file, the ifmap, `config_db.json` and the SAI profile. A mismatch must stop syncd from starting, with a clear error, and must never be switched silently. |
 | PL-3 | Guest memory sharing must not require a large host hugepage reservation by default, so it fits CI VMs. |
 | PL-4 | Existing local-mode behaviour and tests stay unchanged. |
 | PL-5 | The host owns VPP's resources (NICs, vhost sockets, hugepages, CPUs) and the port map. The VM owns only a whitelisted set of VPP tunables, applied on cold reset. |
@@ -225,7 +230,7 @@ Components:
   - runs `vpp-dp-agent` for stats and control.
 - **SONiC VM:** runs everything SONiC runs today, except VPP:
   - in the `syncd` container, a socat relay provides `/run/vpp/api.sock` and `/run/vpp/cli.sock`, so the SAI, `vppctl` and `vpp_api_test` are unchanged;
-  - the virtio NICs are renamed to `Ethernet0..N` and act as the SONiC host interfaces.
+  - the virtio NICs act as the SONiC host interfaces. They are parked at boot and renamed to `Ethernet0..N` when the SAI creates each host interface, so they follow the same lifecycle as local-mode taps (§6.2.7).
 
 Behaviour across a SONiC restart:
 - **vhost-user reconnect.** VPP is the vhost-user server and QEMU connects as a client with `reconnect=1`. When the VM goes away, VPP sees those host-interface links go down; when it comes back, QEMU reconnects. Transit forwarding never depends on these links.
@@ -250,7 +255,7 @@ Phase 1 has three parts:
 flowchart LR
   Qemu["QEMU -fw_cfg opt/sonic/vpp_remote_api"] --> Hook["10-01-vpp-cfg-init, first boot or factory"]
   Hook --> EnvFile["syncd_vpp_env: VPP_REMOTE=y, VPP_REMOTE_API"]
-  Qemu -.->|"every boot: mismatch check"| PortsSetup["vpp_ports_setup.sh: skip UIO bind"]
+  Qemu -.->|"every boot: mismatch fails syncd"| PortsSetup["vpp_ports_setup.sh: skip UIO bind"]
   EnvFile --> PortsSetup
   EnvFile --> VppInit["vpp_init.sh: exec relay instead of vpp"]
   EnvFile --> SyncdInit["config_syncd_vpp: /tmp/sai_vpp.profile + SAI_VPP_REMOTE=true"]
@@ -264,17 +269,36 @@ flowchart LR
   - `-fw_cfg name=opt/sonic/vpp_remote_cli,string=vsock:2:5004` is optional.
   - `-fw_cfg name=opt/sonic/vpp_remote_agent,string=vsock:2:5003` gives the `vpp-dp-agent` address.
   - `-fw_cfg name=opt/sonic/vpp_ifmap,file=<path>` carries the port map rendered by the launcher (§6.2.10).
-  - libvirt passes the same through `<qemu:commandline>`.
+  - `-fw_cfg name=opt/sonic/vpp_hostif_map,file=<path>` carries the host-interface NIC map, also rendered by the launcher from the topology file (§6.2.6, §6.2.7).
+  - **Under libvirt**, the entries use libvirt's native fw_cfg element (libvirt 6.5.0 or later), not raw `-fw_cfg` arguments:
+    ```xml
+    <sysinfo type='fwcfg'>
+      <entry name='opt/sonic/vpp_remote_api'>vsock:2:5002</entry>
+      <entry name='opt/sonic/vpp_remote_cli'>vsock:2:5004</entry>
+      <entry name='opt/sonic/vpp_remote_agent'>vsock:2:5003</entry>
+      <entry name='opt/sonic/vpp_ifmap' file='/run/vpp/vhost/sonic_vpp_ifmap.ini'/>
+      <entry name='opt/sonic/vpp_hostif_map' file='/run/vpp/vhost/sonic_vpp_hostif_map.ini'/>
+    </sysinfo>
+    ```
+    - libvirt validates the entries and shows them in `virsh dumpxml`. They survive `virsh edit` and migration, and they don't mark the domain as tainted with `custom-argv`.
+    - The names must start with `opt/`, which ours do. libvirt rejects names reserved for its own use, such as `opt/com.coreos/config`.
+    - A `file=` entry is opened by QEMU, so the file must be readable by the QEMU user and allowed by the host's security driver (AppArmor or SELinux). The launcher puts both maps in the bind-mounted vhost directory, which the domain already uses for its vhost-user sockets.
+    - **Fallback:** on a libvirt older than 6.5.0, the same entries go through `<qemu:commandline>` as `-fw_cfg` arguments. The guest sees no difference: both forms appear under `/sys/firmware/qemu_fw_cfg/by_name/opt/sonic/`.
 - **Value format:** `vsock:<cid>:<port>` (or `tcp:<host>:<port>` as backup option).
 - **Guest side:** the existing factory hook `sonic-platform-modules-vpp/.../factory-default-hooks.d/10-01-vpp-cfg-init` gains `detect_vpp_mode()`, called before `setup_ports_list()`:
   1. `modprobe qemu_fw_cfg`, then read `/sys/firmware/qemu_fw_cfg/by_name/opt/sonic/vpp_remote_api/raw` (and `vpp_remote_cli`).
   2. Validate against `^(vsock:[0-9]+:[0-9]+|tcp:[A-Za-z0-9.-]+:[0-9]+)$`. `syncd_vpp_env` is sourced as shell, so the value must be validated, the same as `VPP_WORKERS` today.
   3. Write `VPP_REMOTE=y`, `VPP_REMOTE_API=...`, `VPP_REMOTE_CLI=...` and `VPP_REMOTE_AGENT=...` after the env file is truncated. Local mode writes none of them.
-  4. In remote mode, `eth1..ethN` are host-interface NICs, not data ports. `VPP_DPDK_PORTS` stays empty with `DPDK_DISABLE=y`. The hook copies `sonic_vpp_ifmap.ini` from the `opt/sonic/vpp_ifmap` fw_cfg blob instead of generating it, and sizes `port_config.ini` and `config_db.json` from it (§6.2.10).
+  4. In remote mode, `eth1..ethN` are host-interface NICs, not data ports. `VPP_DPDK_PORTS` stays empty with `DPDK_DISABLE=y`. The hook copies `sonic_vpp_ifmap.ini` from the `opt/sonic/vpp_ifmap` fw_cfg blob instead of generating it, and sizes `port_config.ini` and `config_db.json` from it (§6.2.10). It also copies `sonic_vpp_hostif_map.ini` from the `opt/sonic/vpp_hostif_map` blob. Neither map is a static hwsku file in remote mode, so the topology file stays their single source.
 - **Latched at first boot:** `config-setup` runs factory hooks only from `generate_config factory`. That is first boot with no `config_db.json`, no minigraph and ZTP off, or an explicit `config-setup factory`.
   - This is fine for CI, because sonic-mgmt `refresh-dut` recreates the disk on every deploy.
   - Changing the mode of an installed VM is a deliberate `config-setup factory`, which also regenerates the ifmap and `config_db.json` consistently (PL-2).
-- **Every-boot guard:** `vpp_ports_setup.sh start` already runs before `syncd.service`. It compares whether the fw_cfg entry exists with `VPP_REMOTE` and, on mismatch, logs an error pointing to `config-setup factory`.
+- **Every-boot guard:** `vpp_ports_setup.sh start` is already an `ExecStartPre` of `syncd.service` (`syncd.service.j2.patch`). It compares whether the fw_cfg entry exists with `VPP_REMOTE`. On a mismatch it logs an error pointing to `config-setup factory` and exits non-zero, so `syncd.service` fails, swss does not program anything, and `show services` makes the failure visible. Neither direction can produce a working dataplane, so logging alone would only hide the fault:
+  - **Flag added after a local-mode install** (`VPP_REMOTE=n`): the VM would start its own VPP and bind `eth1..ethN`, which are now the vhost-user host-interface NICs, as DPDK data ports, while the remote VPP stays unprogrammed. The DUT would look up but forward nothing.
+  - **Flag removed from a remote-mode install** (`VPP_REMOTE=y`): the VM skips the UIO binding and points the relays at an agent that isn't there. `cold-reset` would fail anyway, but with a misleading "agent unreachable" error.
+  - **Topology changed after install** (remote mode): the guard also compares the installed `sonic_vpp_ifmap.ini` and `sonic_vpp_hostif_map.ini` with the `opt/sonic/vpp_ifmap` and `opt/sonic/vpp_hostif_map` blobs. A difference means the launcher's topology file changed without `config-setup factory`. The VM would then park the wrong NICs, or size `port_config.ini` from a stale port list, so the guard fails `syncd.service` in the same way.
+  
+  Recovery is deliberate: either fix the host's launch arguments, or run `config-setup factory` to adopt the new mode. There is no warn-only override.
 - **Kernel:** `CONFIG_FW_CFG_SYSFS` is excluded only for `marvell-prestera-armhf` in `kconfig-exclusions`, so amd64 has the module. Fallback: an SMBIOS type-11 OEM string, read from `/sys/firmware/dmi/entries/11-0/raw`.
 - **Container:** `syncd_vpp_env` already reaches the syncd container with `--env-file` (`docker_image_ctl.j2.patch`).
 
@@ -290,7 +314,16 @@ flowchart LR
     - vsock is prefered option.
 - `socat` is added to `docker-syncd-vpp/Dockerfile.j2`.
 - `vpp_ports_setup.sh` skips UIO binding in remote mode.
-- `config_syncd_vpp()` keeps `vpp_api_check "/run/vpp/api.sock"`, which now also confirms the remote VPP is reachable before syncd starts.
+- **`vpp_api_check` is bounded and logged in remote mode.** `config_syncd_vpp()` calls `vpp_api_check "/run/vpp/api.sock"` before syncd starts. Today it retries `show_version` every second, forever and silently. It runs inside the container from `syncd_start.sh`, after `syncd.service` has already passed its `ExecStartPre`. So a broken API path would leave systemd reporting syncd as running while syncd never starts. The broken path could be the VM-side relay, vsock, the container-side relay, or the container itself. Usually orchagent's switch create then times out and swss restarts, which hides the cause. In remote mode:
+  - **Progress log:** every 10 s, log the wait with the configured `VPP_REMOTE_API` address and the attempt count.
+  - **Bound:** give up after `VPP_API_WAIT_SEC`, 120 s by default. Before giving up, find the failing hop with a short probe and log it:
+    - is the VM-side relay process running;
+    - does the agent at `VPP_REMOTE_AGENT` answer `status`;
+    - does `status` report VPP up and its API relay healthy.
+  - **Failure is visible:** the check then exits non-zero. `syncd` is a critical process, so supervisord's exit listener stops the syncd container, `syncd.service` stops, and the failure shows in `show services` and syslog.
+  - **Local mode is unchanged:** it keeps waiting without a bound, because VPP is a sibling process in the same container and may be slow to start (PL-4).
+
+  On a warm start this failure leaves VPP untouched, still forwarding with its last state. The restarts that follow retry the warm start once the path is back, within systemd's start limits. On the warm path, `warm-check` in `startplatform` (§6.3.2) catches most of these cases earlier, before the syncd container starts, because the agent's `status` also reports relay health (§6.2.5). fast-reboot skips `warm-check`, so the bounded `vpp_api_check` is its first contact with the remote VPP.
 - **Decision: socat rather than native TCP in VPP.** VPP's `clib_socket` accepts `tcp:<host>:<port>` for both `socksvr` and `vl_socket_client_connect`, but:
   - `vppctl` is `AF_UNIX`-only;
   - `clib_socket` sets neither `TCP_NODELAY` nor keepalive;
@@ -339,7 +372,7 @@ In local mode the profile is unchanged.
   - `vpp-dp-agent`.
 - **`vpp-dp-agent`:** a new service listening on vsock port 5003 (or TCP). Its commands:
   - `stats_dump <pattern>` reads the local stats segment and returns name/type/values;
-  - `status` returns the VPP pid, start time, boot-id and interface list, used to detect a VPP restart and to check the port map;
+  - `status` returns the VPP pid, start time, boot-id and interface list, used to detect a VPP restart and to check the port map. It also returns the health of the API and CLI relays: whether the relay processes are running, and whether VPP answers on `/run/vpp/api.sock`. `vpp-dp-ctl` (`cold-reset`, `warm-check`) and the timeout diagnosis in `vpp_api_check` (§6.2.2) use this;
   - `cold_reset <tunables>` re-renders startup.conf from the host-owned values plus the whitelisted tunables sent by the VM, restarts VPP with empty state, and returns the new boot-id;
   - `stop` stops VPP, so the dataplane stops forwarding until the next `cold_reset`.
 
@@ -362,11 +395,29 @@ In local mode the profile is unchanged.
 
 A topology file lists each port's name, data NIC, PCI slot and MAC, plus the default VPP tunables. It is the single source for the QEMU arguments and for the two files the launcher renders from it (§6.2.10):
 - `vpp_dp_env`, passed to `docker-vpp-dataplane` with `--env-file`;
-- `sonic_vpp_ifmap.ini`, passed to the VM as the `opt/sonic/vpp_ifmap` fw_cfg blob.
+- `sonic_vpp_ifmap.ini`, passed to the VM as the `opt/sonic/vpp_ifmap` fw_cfg blob;
+- `sonic_vpp_hostif_map.ini`, passed to the VM as the `opt/sonic/vpp_hostif_map` fw_cfg blob. Each line is `<osif> <pci-address>`, for example `Ethernet0 0000:00:05.0`, using the same slot the launcher gives that port's `virtio-net-pci` device. The PCI slot is written in one place only, and the guest gets it from the launcher instead of from a separate copy in the hwsku.
 
 #### 6.2.7 SONiC VM side
 
-- Rename the virtio NICs to `EthernetN` by PCI slot, using a new hwsku file `sonic_vpp_hostif_map.ini`. This runs as a systemd unit or udev rule before syncd.
+- **Host-interface netdev lifecycle.** In local mode, a host-interface netdev lives exactly as long as its SAI host interface. linux-cp creates the tap when the SAI creates the host interface. The tap disappears when the SAI removes it, or when VPP dies on a cold stop, and all kernel state on it disappears with it: addresses, neighbors, routes, sub-interfaces, bridge, LAG and VRF membership, qdiscs and per-device sysctls. The guest's virtio NICs survive SONiC cold restarts, so remote mode reproduces that lifecycle explicitly:
+  - **Boot:** a systemd unit (or a udev rule) running before syncd names each host-interface NIC listed in `sonic_vpp_hostif_map.ini` with a parking name, `vhif<N>`, where `N` is the port number of its `EthernetN`. The map comes from the launcher's topology file through fw_cfg (§6.2.1, §6.2.6). It finds the NIC under `/sys/bus/pci/devices/<pci-address>/net/`. It does not name it `EthernetN`. As in local mode, no `EthernetN` exists before syncd creates the host interface. Otherwise portsyncd would report the ports ready before orchagent creates the host interfaces, and intfmgrd or teammgrd could act on them early.
+  - **Create:** `RemoteVhostBackend` (§6.2.8) looks up the port's PCI address in the same map and finds its netdev by PCI address, whatever it is currently named. It takes the parked NIC down, renames it to the host interface name (`ip link set dev vhif0 name Ethernet0`), and then adds the LCP pair. If the NIC is already named `EthernetN`, it is adopted as is, with no scrub. This is a warm start, or the syncd-only cold start of §6.3.2 path 1, and in both cases orchagent kept its kernel state.
+  - **Remove at runtime** (for example, dynamic port breakout): the backend deletes the LCP pair, scrubs the NIC and parks it again as `vhif<N>`. The netdev disappears, as a tap would.
+  - **Cold-stop sweep:** on a cold stop, syncd does not remove its objects. So `stopplatform2` runs `vpp_hostif_scrub --all` next to `vpp-dp-ctl stop` (§6.2.10). It scrubs and parks every NIC in the host-interface map, and deletes every `cpu0.<vid>` device.
+    - When it runs, nothing in SONiC is reconfiguring these netdevs: on a cold stop, `swss.sh stop` stops the swss container before stopping its dependents and syncd (`stop_peer_and_dependent_services`).
+    - Warm and fast stops skip the sweep, as they skip the VPP stop.
+    - A first boot or a VM reboot needs no sweep, because the NICs come up fresh and parked.
+  - **Scrub** leaves a NIC in the state of a freshly created tap:
+    1. take the link down and run `nomaster`, which removes it from its Bridge, PortChannel or VRF;
+    2. delete every device stacked on it: VLAN sub-interfaces such as `Ethernet0.10`, and `cpu0.<vid>` on `cpu0`;
+    3. flush IPv4 and IPv6 addresses, neighbors, and routes through the device in all tables;
+    4. delete its qdiscs, root and `clsact`;
+    5. restore the permanent MAC (`ethtool -P`, the launcher's MAC) and the boot MTU;
+    6. reset the per-device sysctls under `net.ipv4.conf.<dev>` and `net.ipv6.conf.<dev>` from `default`;
+    7. rename the NIC back to `vhif<N>`.
+
+  `vpp_hostif_scrub` ships in `sonic-platform-modules-vpp`. The SAI's remove path runs the same steps.
 - Load the `vsock` and `vmw_vsock_virtio_transport` modules.
 
 #### 6.2.8 libsaivpp changes
@@ -374,9 +425,10 @@ A topology file lists each port's name, data NIC, PCI slot and MAC, plus the def
 - **API connection:** add reconnect with backoff to the command and event connections in `SaiVppXlate.c`, because the remote end can now go away independently of syncd.
 - **Host interface backend:** factor `vs_create_hostif_tap_interface()` and `vs_remove_hostif_tap_interface()` behind a `HostIfBackend` interface:
   - `LocalTapBackend` is today's behaviour.
-  - `RemoteVhostBackend` differs from today in only two places:
+  - `RemoteVhostBackend` differs from today in only three places:
     - it sends the same `lcp_itf_pair_add_del` as today (`config_lcp_hostif()` in `SaiVppXlate.c`) with `host_if_type = LCP_API_ITF_HOST_VHOST` instead of TAP. linux-cp then finds the existing vhost interface by its tag (§6.2.9), so the SAI needs no vhost interface name or index;
-    - before pairing, it waits for the guest kernel netdev `EthernetN`, renamed by §6.2.7.
+    - before pairing, instead of creating a tap, it renames the port's parked guest NIC `vhif<N>` to `EthernetN`, or adopts it if it already has that name (§6.2.7);
+    - on remove, instead of deleting a tap, it scrubs the NIC and parks it again as `vhif<N>` (§6.2.7).
 
     MAC, MTU, admin and IPv6 handling are unchanged, because they act on the guest's `EthernetN` exactly as on today's tap (§6.2.9).
 - **Dynamic LCP pairs in remote mode:**
@@ -519,7 +571,7 @@ In local mode, `vpp_init.sh` renders VPP's startup.conf from `syncd_vpp_env` ins
 - In remote mode `is_ip_nbr_active()` in `SwitchVppNbr.cpp` always returns true, whatever `NO_LINUX_NL` says. Neighbors must be programmed by the SAI, because netlink cannot cross the VM, and a stale env value must not silently turn that off.
 - **`VPP_CONF_DB` and `vppcfgd`:** in local mode `vppcfgd` renders `/etc/sonic/vpp/startup.conf` from CONFIG_DB `PLATFORM|vpp` in the VM. The remote VPP never reads that file, and `PLATFORM|vpp` holds a full startup config, including host-owned sections. In Phase 1, `vppcfg_load.py` is a no-op in remote mode and `VPP_CONF_DB` is ignored with a log line. Mapping `PLATFORM|vpp` onto the tunable whitelist is an open item (§8).
 
-**Port map.** The VM cannot discover the host's NIC names or the vhost interface names. The launcher therefore renders `sonic_vpp_ifmap.ini` (port to phy hwif, as in local mode) from the same topology file as `vpp_dp_env`, and passes it as the `opt/sonic/vpp_ifmap` fw_cfg blob. The factory hook copies it into the hwsku directory (§6.2.1), so the port map and the remote flag come from one source. At every cold reset, `vpp-dp-ctl` checks the agent's `status` interface list against the ifmap. It fails the reset if any phy hwif is missing, or if any port has no vhost interface tagged with its name (PL-2).
+**Port map.** The VM cannot discover the host's NIC names or the vhost interface names. The launcher therefore renders `sonic_vpp_ifmap.ini` (port to phy hwif, as in local mode) from the same topology file as `vpp_dp_env`, and passes it as the `opt/sonic/vpp_ifmap` fw_cfg blob. The host-interface NIC map `sonic_vpp_hostif_map.ini` travels the same way, as the `opt/sonic/vpp_hostif_map` blob. The factory hook copies both into the hwsku directory (§6.2.1), so the port maps, the PCI slots and the remote flag all come from one source. At every cold reset, `vpp-dp-ctl` checks the agent's `status` interface list against the ifmap. It fails the reset if any phy hwif is missing, or if any port has no vhost interface tagged with its name (PL-2).
 
 **Reset and stop hooks in `syncd.sh`.** This follows the vendor pattern already in `files/scripts/syncd.sh`: `startplatform` resets the Mellanox ASIC (`reset_mellanox_drivers`), and `stopplatform2` stops the BlueField dataplane (`bfnet.sh stop`) on non-warm stops. Both run on the VM host from `syncd.service`, after `check_warm_boot` has read `WARM_RESTART_ENABLE_TABLE`. A `vpp` block is added to each:
 
@@ -533,23 +585,29 @@ function reset_vpp_dataplane() {
 }
 ```
 
-- `startplatform` calls `reset_vpp_dataplane` when `sonic_asic_platform` is `vpp` and `WARM_BOOT` is not `true`.
-- `stopplatform2` calls `vpp-dp-ctl stop` under the same conditions. This stops stale forwarding while SONiC is down, which matters on a cold reboot.
+- `startplatform` calls `reset_vpp_dataplane` when `sonic_asic_platform` is `vpp` and `WARM_BOOT` is not `true`. When `WARM_BOOT` is `true` and `FAST_BOOT` is not, it calls `vpp-dp-ctl warm-check` instead (Phase 2, §6.3.2).
+- `stopplatform1` checks for the warm-failure marker `/host/warmboot/vpp_warm_failed` (Phase 2, §6.3.2).
+- `stopplatform2` calls `vpp-dp-ctl stop` under the same conditions. This stops stale forwarding while SONiC is down, which matters on a cold reboot. It then runs `vpp_hostif_scrub --all`, which removes the kernel state left on the guest's host-interface NICs and parks them, as a cold stop does to local-mode taps (§6.2.7).
 - `vpp-dp-ctl` is a small client shipped in `sonic-platform-modules-vpp`. It connects straight to `VPP_REMOTE_AGENT` over vsock or TCP, because `startplatform` runs before the syncd container and its relays exist. It has a bounded timeout and exits non-zero on failure, so `syncd.service` fails and swss does not start against a stale dataplane.
 - In local mode both calls return immediately.
 
 | SONiC event | Stop hook | Start hook | Result |
 |-------------|-----------|------------|--------|
-| `config reload`, cold `reboot`, non-warm `systemctl restart swss/syncd` | `stop` | `cold_reset` | Clean VPP with the current tunables |
+| `config reload`, cold `reboot`, non-warm `systemctl restart swss/syncd` | `stop`, then `vpp_hostif_scrub --all` | `cold_reset` | Clean VPP with the current tunables, and clean, parked guest NICs |
 | First boot | none | `cold_reset` | Clean VPP |
 | VM crash or power-off | none (VPP keeps forwarding stale state) | `cold_reset` | Clean VPP |
-| `warm-reboot`, swss/syncd warm restart | none | none | VPP untouched (Phase 2) |
+| `warm-reboot`, swss/syncd warm restart | none | `warm-check` passes | VPP untouched (Phase 2) |
+| Warm restart whose pre-check fails (VPP boot-id changed, saved state missing or of an unsupported version) | none | `warm-check` removes the vslib warm-boot file, then `cold_reset` | syncd starts cold and replays ASIC_DB into the clean VPP; orchagent stays warm (§6.3.2) |
+| Warm restart whose validation fails inside the warm switch create | `stopplatform1` sees the failure marker and disables warm restart | `cold_reset` on the next start | One restart, then a full cold boot (§6.3.2) |
 | `fast-reboot` | none (fast sets the warm-restart flag, so VPP keeps forwarding while the VM reboots) | none | syncd starts with `-t fast`, a cold SAI init. The SAI safety net resets VPP before programming (§6.3.7) |
 | Warm requested but syncd falls back to cold internally | none | none | Caught by the SAI safety net below |
 
-**SAI safety net.** syncd can still start cold after `startplatform` saw `WARM_BOOT=true`: `Syncd::performStartupLogic` forces cold when the warm-boot file is missing or on the very first syncd run. A bare `docker restart syncd` also skips `syncd.sh`. To cover these cases, `reset_vpp_dataplane` records the boot-id returned by the reset in `/host/warmboot/vpp_dp_reset`, which the syncd container sees as `/var/warmboot/vpp_dp_reset`. On a cold `initialize_default_objects` in remote mode, `SwitchVpp` asks the agent for `status`:
-- **The boot-id matches the recorded one:** this start already reset VPP. The SAI deletes the file and continues.
-- **The file is missing or the boot-id differs:** the SAI calls `cold_reset` with no payload, so the last applied tunables are reused, and waits for VPP before programming.
+**SAI safety net.** syncd can still start cold after `startplatform` saw `WARM_BOOT=true`: `Syncd::performStartupLogic` forces cold when the warm-boot file is missing or on the very first syncd run. A bare `docker restart syncd` also skips `syncd.sh`. To cover these cases, `reset_vpp_dataplane` records the boot-id returned by the reset in `/host/warmboot/vpp_dp_reset`, which the syncd container sees as `/var/warmboot/vpp_dp_reset`. In remote mode, the cold `SwitchVpp` constructor runs the check at the start of `vpp_dp_initialize()`, before `init_vpp_client()` connects to VPP and before the `vppProcessEvents` thread subscribes to events. It talks only to the agent, and asks it for `status`:
+- **The boot-id matches the recorded one:** this start already reset VPP. The SAI deletes the file and connects.
+- **The file is missing or the boot-id differs:** the SAI calls `cold_reset` with no payload, so the last applied tunables are reused. It then waits until VPP answers on the API relay, and only then connects.
+- **The agent is unreachable or the reset fails:** the constructor throws, so the switch create fails and syncd exits. It never connects to, or programs, a VPP of unknown state.
+
+Running the check this late, in `initialize_default_objects`, would be wrong. By then the constructor has already connected and subscribed, so the reset would restart VPP under live connections. Every per-thread API client would then need to reconnect, and the interface, BFD and MAC event subscriptions would need to be re-registered (§6.3.1), all just as programming starts. With the check first, the cold path never sees a VPP restart after it connects. The warm constructor, the one that takes a `WarmBootState`, skips the check: on a warm start, `warm-check` (§6.3.2) and warm validation decide whether VPP is usable.
 
 ```mermaid
 sequenceDiagram
@@ -566,8 +624,9 @@ sequenceDiagram
     Agent-->>Ctl: "new boot-id, interface list"
     Ctl->>Ctl: "check ifmap, write /host/warmboot/vpp_dp_reset"
     Svc->>Sai: "start syncd container"
-    Sai->>Agent: "status"
+    Sai->>Agent: "status, in vpp_dp_initialize before connecting"
     Sai->>Sai: "boot-id matches, delete marker"
+    Sai->>Vpp: "init_vpp_client, subscribe to events"
     Sai->>Vpp: "program from empty state"
 ```
 
@@ -607,13 +666,14 @@ flowchart LR
 **`vm_set` role changes:**
 - **`start_sonic_vm.yml`:** for a DUT with `vpp_remote: true`, start `docker-vpp-dataplane` first, using the image from the same build as `sonic-vpp.img`. The matching stop and remove tasks clean it up.
 - **Data ports:** the `vlab-vpp-N-<i>` front-panel ports keep their OVS wiring, so the PTF port mapping is unchanged, but they are handed to the VPP container, as veths attached with af_packet.
-- **Topology file:** rendered from the testbed's port list, as the input to the launcher logic in §6.2.6. It produces `vpp_dp_env` and the `opt/sonic/vpp_ifmap` blob.
+- **Topology file:** rendered from the testbed's port list, as the input to the launcher logic in §6.2.6. It produces `vpp_dp_env` and the `opt/sonic/vpp_ifmap` and `opt/sonic/vpp_hostif_map` blobs. The PCI slots in the hostif map are the same slots `sonic.xml.j2` assigns to the vhostuser interfaces.
 - **`sonic.xml.j2`, `vpp_remote` branch:**
   - keep the mgmt interface;
   - make the front-panel interfaces `<interface type='vhostuser'>` with `mode='client'`, reconnect enabled, and a fixed PCI slot;
   - add `<memoryBacking><source type='memfd'/><access mode='shared'/></memoryBacking>` and `<vsock model='virtio'>`;
-  - add the `-fw_cfg` arguments from §6.2.1, and a `-qmp` socket in the bind-mounted vhost directory for carrier mirroring (§6.2.9);
-  - keep `virtio-net-pci.ctrl_vlan=off`.
+  - add the fw_cfg entries from §6.2.1 as a native `<sysinfo type='fwcfg'>` element. The `-fw_cfg` form in `<qemu:commandline>` is used only if the server's libvirt is older than 6.5.0;
+  - add a `-qmp` socket in the bind-mounted vhost directory for carrier mirroring (§6.2.9), through `<qemu:commandline>`;
+  - keep `virtio-net-pci.ctrl_vlan=off`, which is already in `<qemu:commandline>`, so the `qemu` XML namespace stays in either case.
 - **vCPU budget:** VPP's cores move from the DUT to the server. Reduce `vpp_vcpus` and pin the container's cores.
 
 **Testbeds:** `vtestbed.yaml` and `veos_vtb` get two new testbeds, mirroring the local ones. Existing VPP testbeds stay in local mode.
@@ -631,7 +691,7 @@ Remote flag (Part 0):
   - [ ] no `vpp` process runs in the VM;
   - [ ] `vppctl show version` inside syncd returns the remote VPP's version;
   - [ ] syncd starts and creates the switch against the remote VPP.
-- [ ] A mode mismatch after first boot is logged by `vpp_ports_setup.sh`.
+- [ ] A mode mismatch after first boot, in either direction, makes `vpp_ports_setup.sh` log the error and fail `syncd.service`, and swss programs nothing. After `config-setup factory` the DUT comes up in the new mode.
 - [ ] Unit tests cover the capability query and the `RESTART_WARM` set, with and without `SAI_VPP_REMOTE`.
 
 Disaggregation (Part A):
@@ -639,6 +699,9 @@ Disaggregation (Part A):
 - [ ] Punt and inject work on every host-interface type: physical port, sub-port, port channel, VLAN/BVI and loopback. BGP, ARP/ND, LACP and LLDP come up.
 - [ ] Host interfaces (§6.2.9):
   - [ ] `show lcp` lists every port pair with host type `vhost`, and no tap is created for physical ports or sub-ports;
+  - [ ] before syncd creates the host interfaces, the guest has only parked `vhif<N>` NICs and no `EthernetN`;
+  - [ ] after `config reload` with a different config, no addresses, neighbors, routes, sub-interfaces, memberships, qdiscs or `cpu0.<vid>` devices from the old config remain on the guest NICs;
+  - [ ] removing a port at runtime makes its `EthernetN` disappear, and re-adding it brings back a clean `EthernetN`;
   - [ ] deleting a pair, including on a cold SONiC restart, keeps the vhost interface;
   - [ ] the guest `EthernetN` has the router MAC and the configured MTU, and a jumbo frame (9100) is punted and injected intact;
   - [ ] taking a phy's link down (for example the peer cEOS port or PTF veth) makes the guest `EthernetN` lose carrier within a second, and it comes back on link up;
@@ -651,6 +714,7 @@ Disaggregation (Part A):
   - [ ] `stopplatform2` stops VPP forwarding on cold stops;
   - [ ] tunables changed in the VM's `syncd_vpp_env` (for example `VPP_WORKERS`) take effect after the next cold reset;
   - [ ] a non-whitelisted key, an unreachable agent or an ifmap mismatch fails `syncd.service` with a clear log, and swss does not start;
+  - [ ] with the API path broken after `startplatform` (the VM-side relay, the container-side relay or the container stopped), `vpp_api_check` logs its progress every 10 s. After `VPP_API_WAIT_SEC` it logs the failing hop and exits, which stops the syncd container. syncd never hangs silently;
   - [ ] a bare `docker restart syncd` is caught by the SAI safety net, which resets VPP.
 - [ ] Local mode is unchanged.
 
@@ -669,9 +733,62 @@ Goal: a warm restart of swss/syncd and a full warm reboot of the VM, with no dat
 - New VPP patch `0029-l2-macs-events-allow-resubscribe.patch`. It drops the stale `want_l2_macs_events` subscriber when its API client disconnects, or lets a new client take over the subscription.
 - Check that interface and BFD event registrations are cleaned up the same way.
 
-#### 6.3.2 Cold start
+#### 6.3.2 Cold start and warm-start fallback
 
-Cold start is set up in Phase 1 (§6.2.10): `startplatform` in `syncd.sh` resets VPP through `vpp-dp-ctl` before syncd starts, and the SAI safety net in `initialize_default_objects` catches cold starts the script did not see. Either way VPP matches the empty SAI DB before anything is programmed (SAI-7). Phase 2 adds the boot-id to the warm-boot state, so a warm start against a VPP that was reset or restarted underneath SONiC fails validation and falls back to cold (SAI-4).
+Cold start is set up in Phase 1 (§6.2.10): `startplatform` in `syncd.sh` resets VPP through `vpp-dp-ctl` before syncd starts, and the SAI safety net, run in the cold `SwitchVpp` constructor before the SAI connects to VPP, catches cold starts the script did not see. Either way VPP matches the empty SAI DB before anything is programmed (SAI-7).
+
+**Why a failed warm create does not fall back by itself.** Once the warm switch create has started, syncd cannot turn it into a cold start:
+- If the VPP SAI fails `create_switch` on the warm path, `Syncd::performWarmRestartSingleSwitch()` throws (`Syncd.cpp` ~L6443–6454).
+- `Syncd::run()` catches the exception, sends a switch shutdown request and waits in shutdown mode.
+- orchagent, which has already restored its databases in warm mode, exits. swss and syncd then stop.
+- The `WARM_RESTART_ENABLE_TABLE` flags are still set, and orchagent's `restore_count` exists. So `swss.sh` doesn't flush the databases, syncd starts warm again, and it hits the same failure.
+
+The loop ends only when one of these happens:
+- after a full warm reboot, `finalize-warmboot.sh` disables warm restart after 5 minutes;
+- `swss.service` reaches its start limit (3 starts in 20 minutes), which leaves the DUT down;
+- nothing clears a service-level warm restart, so it keeps looping.
+
+The design therefore decides before syncd starts wherever it can, and otherwise escalates explicitly.
+
+**Path 1: pre-check, then a syncd-only cold start.** This covers the common failures: VPP restarted or the container was replaced, the saved state is missing, or an image change made it incompatible.
+- **Inputs:** at warm shutdown, the SAI writes `/var/warmboot/vpp_dp_warm`, containing the VPP boot-id and the SAI warm-state format version, next to the vslib warm-boot file (§6.3.5).
+- **The check:** on the warm path, `startplatform` runs `vpp-dp-ctl warm-check`. The check passes only if all three hold:
+  - `vpp_dp_warm` exists and its boot-id matches the agent's `status`;
+  - its format version is one this image supports;
+  - the vslib warm-boot file (`SAI_WARM_BOOT_READ_FILE`) exists.
+- **On a mismatch:**
+  - `warm-check` logs the reason;
+  - it removes the vslib warm-boot file and `vpp_dp_warm`;
+  - it calls `cold_reset` and writes the reset marker, as `reset_vpp_dataplane` does.
+- **Effect in syncd:**
+  - `performStartupLogic()` forces a cold start, because the warm-boot file is missing (`Syncd.cpp` L382–387);
+  - the cold branch of `onSyncdStart()` runs `HardReiniter`, which replays the ASIC_DB view into the clean VPP;
+  - the SAI safety net finds the matching reset marker.
+- **Effect in orchagent:** it continues its warm restore and reconciles against the same ASIC_DB, so the control plane and the reprogrammed dataplane agree.
+- **Cost:** transit traffic is lost from the reset until the replay completes. The control plane stays warm, so BGP graceful restart and LACP are not affected.
+- **Agent unreachable, or `status` reports the API relay down:** `warm-check` fails `syncd.service` with a clear log, the same as a failed `cold_reset`. It does not fall back to cold, because VPP may still be forwarding correctly. Fixing the path and restarting resumes the warm start.
+- **fast-reboot is skipped:** `FAST_BOOT` is true, and the fast path resets VPP through the safety net (§6.3.7).
+
+**Path 2: failure inside the warm create, then one restart and a full cold boot.** Some checks need the restored state, so they can only run inside the warm `create_switch`: component load, handle validation against VPP dumps, and `cpu0` host paths (§6.3.3, §6.3.5). If one fails:
+1. The SAI writes `/var/warmboot/vpp_warm_failed` with the reason and fails the create. syncd throws and sends the shutdown request as above, and orchagent exits.
+2. `stopplatform1` in `syncd.sh` runs on the VM host when `syncd.service` stops. It finds `/host/warmboot/vpp_warm_failed` and then:
+   - logs the reason;
+   - sets `enable` to `false` in `WARM_RESTART_ENABLE_TABLE|system`, `|swss` and `|syncd`;
+   - removes the vslib warm-boot file, `vpp_dp_warm` and the marker.
+3. swss restarts after its `RestartSec` of 30 s, sees `WARM_BOOT=false` and flushes the databases. syncd restarts cold, and `startplatform` calls `cold_reset`. The DUT comes back with a full cold boot after one extra restart, well within the swss start limit.
+
+```mermaid
+flowchart TD
+  WarmStart["startplatform, WARM_BOOT=true"] --> Check{"warm-check: boot-id, version, files"}
+  Check -->|pass| WarmCreate["syncd warm create_switch"]
+  Check -->|fail| P1["remove warm-boot file, cold_reset"]
+  P1 --> Hard["syncd cold: HardReiniter replays ASIC_DB, orchagent stays warm"]
+  WarmCreate -->|validation ok| Reconcile["apply view, reconcile"]
+  WarmCreate -->|validation fails| Marker["SAI writes vpp_warm_failed, create fails"]
+  Marker --> Shut["shutdown request, orchagent exits"]
+  Shut --> Stop1["stopplatform1: disable warm restart flags, remove files"]
+  Stop1 --> Cold["swss flushes DBs, syncd cold, cold_reset"]
+```
 
 #### 6.3.3 Warm start sequence
 
@@ -681,7 +798,7 @@ Cold start is set up in Phase 1 (§6.2.10): `startplatform` in `syncd.sh` resets
 2. Load and validate the saved components (§6.3.5).
 3. Rebuild the `cpu0` host paths (§6.2.8). VPP kept the `cpu0` sub-interfaces, but a VM reboot lost the guest's VLAN devices and `tc` rules.
    - Dump VPP's sub-interfaces on `cpu0`. Each one's VLAN ID and tag (`tap_Loopback0`, `tap_bvi32768`) give back the VLAN ID map and the allocator state, so the map is not saved separately.
-   - Validate: a sub-interface with no tag, a tag matching no restored loopback or decap BVI, or a restored object with no sub-interface fails the warm start (SAI-4).
+   - Validate: a sub-interface with no tag, a tag matching no restored loopback or decap BVI, or a restored object with no sub-interface fails the warm switch create, which escalates to a full cold boot (§6.3.2, path 2).
    - Recreate `cpu0.<vid>` and its `tc` rule in the guest where it is missing. A swss/syncd-only warm restart finds them still present.
 4. Re-subscribe to VPP events.
 5. Re-send the current port oper status as notifications.
@@ -742,7 +859,10 @@ class VppWarmBootComponent
   - `SwitchStateBase::dump_switch_database_for_warm_restart()` becomes virtual. `SwitchVpp` appends one line per component, `SAI_VPP_STATE <key> <json {version,data}>`, the same way `SAI_VS_FDB_INFO` lines are written today (`SwitchStateBase.cpp` ~L3494).
   - `readWarmBootFile()` stores these lines in a new `WarmBootState::m_extState` map.
 - **Tagging:** where VPP supports tags (ACL tag, policer name, `sw_interface_tag_add_del`), VPP objects are tagged with their SAI OID, so validation is a cheap match from tag to handle.
-- **Failure handling:** a missing component, a version mismatch, a failed validation, or a changed VPP boot-id (agent `status`) fails the warm start. The fallback is a cold reset of VPP and a cold boot (SAI-4).
+- **Boot-id file:** at warm shutdown, `SwitchVpp` also writes `/var/warmboot/vpp_dp_warm`, containing the VPP boot-id and the warm-state format version. `vpp-dp-ctl warm-check` reads it before syncd starts (§6.3.2).
+- **Failure handling (SAI-4, §6.3.2):**
+  - a changed VPP boot-id, a missing or unsupported saved state, or missing warm files are caught by `warm-check` before syncd starts. The result is a syncd-only cold start through `HardReiniter`;
+  - a missing component, a component version mismatch, or a failed validation against VPP dumps is found inside the warm create. The SAI writes `vpp_warm_failed` and fails the create, and after one restart the DUT comes up with a full cold boot.
 
 #### 6.3.6 SONiC integration
 
@@ -769,7 +889,7 @@ SONiC has two more reboot types between cold and warm:
 **fast-reboot is supported in remote mode.**
 - `scripts/fast-reboot` sets `FAST_RESTART_ENABLE_TABLE|system` and `config warm_restart enable system`. syncd is shut down with type `FAST`, which keeps the data plane running on switch removal.
 - Because the warm-restart flag is set, the `syncd.sh` hooks (§6.2.10) neither stop nor reset VPP at shutdown, so VPP keeps forwarding while the VM reboots.
-- syncd then starts with `-t fast`, and `performStartupLogic()` skips the warm path for fast. The VPP SAI sees a cold `initialize_default_objects`. The safety net finds no reset marker from this start and calls `cold_reset` before programming, so VPP matches the empty SAI DB (SAI-7).
+- syncd then starts with `-t fast`, and `performStartupLogic()` skips the warm path for fast. The VPP SAI takes the cold constructor path. The safety net finds no reset marker from this start and calls `cold_reset` before the SAI connects to VPP, so VPP matches the empty SAI DB (SAI-7).
 - The traffic gap runs from that reset until reprogramming finishes: VPP restart plus replay, typically a few seconds against fast-reboot's 30-second budget.
 - No SAI save or restore is involved, so fast-reboot needs only Phase 1 plus the platform enablement in §6.3.6. It is verified in Phase 2, next to warm-reboot, because both share the reboot scripts and tests.
 
@@ -793,7 +913,10 @@ SONiC has two more reboot types between cold and warm:
 - [ ] A swss/syncd warm restart and a full VM `warm-reboot` complete. `show warm_restart state` reaches `reconciled` for every daemon, and VPP keeps its pid.
 - [ ] Zero data-plane loss for transit traffic during both flows, measured with PTF. CPU-path recovery stays within the protocol timers.
 - [ ] Incremental changes made during the restart (a route added or withdrawn, a neighbor changed) are applied correctly after reconciliation.
-- [ ] A forced validation failure (for example, VPP restarted during the SONiC restart) falls back to a cold start cleanly.
+- [ ] Warm-start fallback (§6.3.2):
+  - [ ] if VPP was restarted during a SONiC warm restart, `warm-check` catches it. syncd starts cold and `HardReiniter` replays ASIC_DB into the clean VPP, orchagent reconciles warm, and traffic recovers;
+  - [ ] a validation failure inside the warm create (for example, a deleted `cpu0` sub-interface) leads to exactly one restart and then a full cold boot. The warm-restart flags are cleared, and there is no restart loop;
+  - [ ] `HardReiniter` replay works with the VPP SAI. No VPP flow uses it today, so it gets its own unit test.
 - [ ] After a VM `warm-reboot`, the `cpu0` VLAN ID map is rebuilt from VPP's sub-interface dump with the same VLAN IDs. The guest `cpu0.<vid>` devices and `tc` rules are recreated, and loopback and L3VNI host traffic recovers without any VPP change.
 - [ ] fast-reboot (§6.3.7):
   - [ ] VPP keeps forwarding while the VM reboots;
@@ -929,6 +1052,8 @@ Known exception: `sflow/test_sflow.py`, in the t0-vpp list, is expected to fail 
 | `platform_tests/test_advanced_reboot.py::test_fast_reboot` | fast-reboot with PTF traffic. Downtime is within the 30 s budget, VPP's boot-id changes exactly once, and the control plane recovers (§6.3.7) |
 | `platform_tests/test_advanced_reboot.py::test_cancelled_fast_reboot` | A cancelled fast-reboot leaves the system consistent, and VPP is not reset |
 | `platform_tests/test_reboot.py::test_fast_reboot` | fast-reboot followed by full health checks |
+| `platform_tests/test_reboot.py::test_cold_reboot` | Cold reboot followed by full health checks. VPP's boot-id changes and no stale VPP objects remain (SAI-7). Phase 1 |
+| `platform_tests/test_reload_config.py::test_reload_configuration` | `config reload` resets VPP and the DUT comes back healthy (SAI-7). Phase 1 |
 | `platform_tests/test_service_warm_restart.py::test_service_warm_restart` | Per-service warm restart (swss, syncd, bgp, teamd) |
 | `platform_tests/test_cont_warm_reboot.py::test_continuous_reboot` | Repeated warm reboots: no leaked VPP clients, subscriptions or handles |
 | `upgrade_path/test_warmboot_data_consistency.py` / `common/snapshot_comparison/warm_vs_cold.py` | Redis state after warm boot matches the cold-boot state |
@@ -943,6 +1068,7 @@ These are new tests under `tests/vpp/remote/`:
 | `test_hostif_reconnect` | After a VM restart, every `EthernetN` vhost link comes back up, and BGP, LACP and LLDP re-establish (DP-4) |
 | `test_hostif_carrier` | Shut the neighbor side of a link (cEOS interface or PTF veth). The DUT's kernel `EthernetN` loses carrier, kernel routes through it are withdrawn, and `show interfaces status` reports oper down. Restoring the link brings both back. Repeated after a VM restart (§6.2.9) |
 | `test_cpu0_host_paths` | A BGP session to a loopback address and, on an EVPN L3VNI setup, a ping or BGP session to a tenant-VRF address of the DUT both reach the guest through `cpu0.<vid>`. The VPP sub-interface tags match the guest VLAN devices. The same holds after a VM `warm-reboot`, with unchanged VLAN IDs (§6.2.8, §6.3.3) |
+| `test_hostif_cold_cleanup` | Configure IPs, a sub-port, a PortChannel member, a VLAN member, a VRF binding and static neighbors. After `config reload` to a config without them, and after a non-warm `systemctl restart swss`, none of that kernel state remains on the guest `EthernetN`. A warm restart, by contrast, keeps all of it (§6.2.7) |
 | `test_hostif_attributes` | The guest `EthernetN` MAC equals the router MAC and its MTU follows `config interface mtu`. A 9100-byte ping to the DUT's interface IP succeeds, which exercises jumbo punt and inject (§6.2.9) |
 | `test_cold_boot_resets_vpp` | Parametrized over `config reload`, a cold reboot and a non-warm `systemctl restart syncd`. Each one makes `cold_reset` run: the VPP boot-id changes, stale objects are gone, and VPP stops forwarding between the stop and the reset (SAI-7) |
 | `test_dp_tunables` | A changed `VPP_WORKERS` in the DUT's `syncd_vpp_env` is reflected in `show threads` on the remote VPP after `config reload` (PL-5) |
@@ -953,12 +1079,15 @@ These are new tests under `tests/vpp/remote/`:
 
 | Test | Purpose |
 |------|---------|
-| Restart VPP during a SONiC warm restart | Boot-id validation fails and the DUT falls back to cold cleanly (SAI-4) |
+| Restart VPP during a SONiC warm restart, or during a VM `warm-reboot` | `warm-check` finds a changed boot-id, removes the warm-boot file and resets VPP. syncd starts cold and replays ASIC_DB, orchagent reconciles warm, and BGP sessions stay up through graceful restart (SAI-4, §6.3.2) |
 | Kill the VM (hard power-off) | With TCP, keepalive releases the stale VPP clients within seconds; with vsock, the transport resets them. The next syncd subscribes to MAC events successfully (DP-6) |
-| Corrupt or remove `SAI_VPP_STATE` lines from the warm-boot file | Warm start is refused and the cold fallback is taken |
-| Delete a `cpu0` sub-interface, or remove its tag, in VPP before a warm restart | Host-path validation fails, and the cold fallback is taken (§6.3.3) |
-| Mode mismatch (fw_cfg added or removed after first boot) | `vpp_ports_setup.sh` logs the mismatch error, and nothing switches silently (PL-2) |
+| Remove `/var/warmboot/vpp_dp_warm`, or write an unsupported format version into it, before a warm restart | `warm-check` fails and path 1 is taken: a syncd-only cold start (§6.3.2) |
+| Corrupt or remove `SAI_VPP_STATE` lines from the warm-boot file | The warm create fails, `vpp_warm_failed` is written, and after one restart the DUT comes up with a full cold boot. The warm-restart flags are cleared (§6.3.2, path 2) |
+| Delete a `cpu0` sub-interface, or remove its tag, in VPP before a warm restart | Host-path validation fails inside the warm create, and path 2 is taken (§6.3.3) |
+| Force an in-create validation failure on three warm restarts in a row | Each one ends in a single restart and a full cold boot. `swss.service` never reaches its start limit |
+| Mode mismatch (fw_cfg added or removed after first boot) | `vpp_ports_setup.sh` logs the mismatch and fails `syncd.service`. No local VPP starts, no NIC is bound to DPDK, and swss programs nothing. `config-setup factory` recovers the DUT in the new mode (PL-2) |
 | Agent unreachable at cold start | `syncd.service` fails with a clear `vpp-dp-ctl` error, swss does not start, and the service recovers once the agent is back |
+| Stop the container-side API relay, the VM-side relay, or the whole `docker-vpp-dataplane` container; then do a cold start, a warm restart and a fast-reboot | Cold and warm starts fail at `vpp-dp-ctl` (`cold-reset` or `warm-check`), which names the relay. fast-reboot, and any break after `startplatform`, is caught by the bounded `vpp_api_check`, which logs the failing hop and exits. A warm restart leaves VPP forwarding, and the warm start resumes once the relay is back (§6.2.2) |
 | Non-whitelisted or out-of-range tunable (for example `VPP_DPDK_PORTS`, or too many workers) | `cold_reset` is rejected, nothing is applied, and the failure is logged (PL-5) |
 | Ifmap names a hwif the remote VPP does not have | The cold reset fails the port-map check, and syncd does not start (PL-2) |
 | Warm-boot file removed before a warm restart, and a bare `docker restart syncd` | syncd starts cold; the SAI safety net finds no matching reset marker and resets VPP (SAI-7) |
@@ -979,7 +1108,8 @@ These are the Phase 4 tests (§6.5). Until Phase 4 is complete, every test that 
 - Final default ports (API 5002, agent 5003, CLI 5004, sFlow relay 5005) and whether the topology file also sets them.
 - The sFlow relay's queue depth, and whether its drop counter is reported through USERSOCK `SFLOW_VPP_ATTR_DROPS` or only logged (§6.5.3).
 - The `vpp-dp-agent` implementation language and protocol (line JSON or a binary format), and whether it authenticates when TCP is used.
-- The `vpp-dp-ctl cold-reset` timeout, kept within `syncd.service`'s start timeout.
+- The `vpp-dp-ctl cold-reset` timeout, kept within `syncd.service`'s start timeout, and the default for `VPP_API_WAIT_SEC` (120 s proposed).
+- Whether the in-create escalation (§6.3.2) should clear the warm-restart flags from inside the syncd container, rather than from `stopplatform1`, so it doesn't rely on swss's 30 s `RestartSec` for ordering.
 - Upstreaming the linux-cp `VHOST` host type (§6.2.9), so the VPP patch can be dropped.
 - How long CPU-path traffic is lost during a full VM warm reboot compared with BGP graceful-restart and LACP timers. To be measured in Phase 2.
 
