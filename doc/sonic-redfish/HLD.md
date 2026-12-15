@@ -127,6 +127,13 @@ Identifiers use the bmcweb defaults: the Manager is `bmc`, the ComputerSystem is
     }
     ```
 
+#### Manager Discovery
+
+- **GET /redfish/v1/Managers**
+  - **Purpose**: The Manager collection, linked from the service root. Its one member is `/redfish/v1/Managers/bmc`.
+- **GET /redfish/v1/Managers/bmc**
+  - **Purpose**: The BMC Manager resource (`Id` `bmc`). It carries the `Oem.SONiC.RackManager` block, which gives the targets of the `SONiC.SubmitAlert` and `SONiC.SubmitTelemetry` actions (see [Rack Manager Alert and Telemetry](#rack-manager-alert-and-telemetry-sonic-oem)).
+
 #### Firmware Management
 
 - **GET /redfish/v1/UpdateService/FirmwareInventory**
