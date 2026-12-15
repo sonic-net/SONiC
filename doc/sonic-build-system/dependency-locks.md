@@ -410,7 +410,7 @@ flowchart TB
 
 ```mermaid
 flowchart TB
-  R1["R1. swss-common: own hub, bindings hook, checks<br/>(merged)"] --> R2["R2. buildimage: submodule update"]
+  R1["R1. swss-common: own hub, bindings hook, checks<br/>(merged)"] --> R2["R2. buildimage: submodule update<br/>(merged)"]
   R1 --> R3["R3. registry: release swss-common"]
   R1 --> R1b["R1b. swss-common: same-commit check reads<br/>the version Bazel resolved"]
   R2 --> R4["R4. host-services"]
@@ -542,7 +542,7 @@ Every PR, grouped by track, in merge order within each track. **Merge after** li
 | F1 | Not opened yet | `sonic-buildimage` | Bazel builds FIPS from the `sonic-fips` commit Make's bundle was built from; a check compares every FIPS package with `rules/sonic-fips.mk` | [Azure/sonic-fips#106](https://github.com/Azure/sonic-fips/pull/106) and the bundle it builds (both builds move to SymCrypt 1.11.3); a `sonic-bazel-registry` release of `sonic-fips` at that commit | P, H, R, D |
 | R1 | [#1348](https://github.com/sonic-net/sonic-swss-common/pull/1348) (merged) | `sonic-swss-common` | Own Rust hub, bindings hook, checks | - | P, H, G2 |
 | R1b | [#1355](https://github.com/sonic-net/sonic-swss-common/pull/1355) (draft) | `sonic-swss-common` | The Common-commit check reads the version Bazel resolved, not the minimum in `MODULE.bazel` | R1 | Everything |
-| R2 | [#31605](https://github.com/sonic-net/sonic-buildimage/pull/31605) | `sonic-buildimage` | Submodule update to R1 | R1 | R3 |
+| R2 | [#31633](https://github.com/sonic-net/sonic-buildimage/pull/31633) (merged) | `sonic-buildimage` | Submodule update to R1 | R1 | R3 |
 | R3 | [sonic-bazel-registry#62](https://github.com/sonic-net/sonic-bazel-registry/pull/62) | `sonic-bazel-registry` | Release `sonic-swss-common` with R1 | R1 | R2 |
 | R4 | [sonic-host-services#551](https://github.com/sonic-net/sonic-host-services/pull/551) (draft) | `sonic-host-services` | Bazel reads its own `Cargo.lock` | R2, R3 | R5, R6, R7 |
 | R5 | [sonic-swss#5282](https://github.com/sonic-net/sonic-swss/pull/5282) (draft) | `sonic-swss` | The same, for `countersyncd` | R2, R3 | R4, R6, R7 |
