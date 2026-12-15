@@ -362,7 +362,7 @@ Read it with:
 sonic-db-cli STATE_DB hgetall 'REDFISH_CERT_STATUS|global'
 ```
 
-**Syslog.** Every decision the script takes (staged, skipped and why, mTLS enabled, guard refusal, staging failure) is logged via `logger` and lands in the host syslog, giving a time-ordered trail of what happened when. STATE_DB gives current state at a glance; syslog gives the history.
+**Syslog.** The script logs what it stages, a staging failure, a guard refusal and, at container start, why nothing was staged. The lines go through `logger` and land in the host syslog, giving a time-ordered trail of what happened when. Two things are not in this trail: there is no line for mTLS itself, which is reported as `mtls_enforced` in STATE_DB, and the watcher skips a source that is not ready without a line, which shows as `last_error` in STATE_DB. STATE_DB gives current state at a glance; syslog gives the history.
 
 ## Walkthrough
 
