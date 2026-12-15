@@ -231,7 +231,7 @@ The first three keys are today's keys with the System Health HLD example values,
 |---|---|---|---|
 | `bmc_booting` | `blue_blink` | First power-on / BMC booting / BMC reboot mid-run | CPLD (hardware default) |
 | `bmc_normal` | `blue` | BMC up and healthy, Switch-Host admin down | `bmcctld` (BMC) |
-| `bmc_fault` | `amber` | BMC runtime failure, e.g. a container down on the BMC | `healthd` (Switch-Host, via `BmcChecker`) |
+| `bmc_fault` | `amber` | BMC runtime failure, e.g. a container down on the BMC | `healthd` (in Switch-Host, via `BmcChecker`) |
 | `bmc_down` | `red` | BMC down / fails to boot, including BMC and Switch-Host both down | CPLD (hardware) |
 | `switch_booting` | `green_blink` | Switch-Host booting / reboot mid-run | x86 Host (via CPLD register) |
 | `switch_down` | `red` | Switch-Host down / fails to boot, BMC up | `bmcctld` (BMC) |
@@ -254,7 +254,6 @@ The first three keys are today's keys with the System Health HLD example values,
 1. A **SONiC wide default file** defines the default color for every **new** state. It ships with the SONiC image. **[TBD]** File path.
 2. The existing **platform file** (`led_color` section) can override any key. Keys not overridden fall back to the default file.
 3. A platform that cannot show a color or blink pattern (e.g. no blue, no yellow, no blinking) overrides that key with a color it supports. This is the fallback mechanism.
-4. The diagram (Section 5), state matrix (Section 8) and color meanings (Section 9) refer to these keys. Colors shown there are the proposed defaults for new keys, and the platform-configured color for existing keys.
 
 ### 8.3 Notes
 
@@ -271,17 +270,15 @@ The first three keys are today's keys with the System Health HLD example values,
 | x86 Switch-Host | Drives the LED through a CPLD register during host boot and normal operation. `healthd` (system-health) sets Amber on runtime failures on both Switch and BMC, as today. |
 | BMC + CPLD | Critical leak uses a hardware interlock. The switch is forced down and the LED is Solid Red. |
 
-
 ## 10. Impact on existing daemons (proposed)
 
 ### 10.1 `healthd` (Switch-Host)
+The healthd in switch-host can control the LED.
 
 | # | Change | Needed when |
 |---|---|---|
-| 1 | **Leak guard:** do not overwrite the LED while a leak is active (leak state read from the BMC) | Always, unless the CPLD enforces LED priority in hardware (WG item 13.2 #2) |
-| 2 | Use `bmc_fault` instead of `fault` when only the BMC category is Not OK | Only if `bmc_fault` must differ from `fault` |
-| 3 | Use `switch_booting` instead of `booting` on BMC platforms | Only if `switch_booting` is kept as a separate key |
-| 4 | Read the new `led_color` keys from the default file and platform file | If change 2 or 3 is made. **[TBD]** Check whether today's config loader ignores unknown keys. |
+| 1 | **Leak guard:** do not overwrite the LED while a leak is active (leak state read from the BMC) | Always, unless the CPLD enforces LED priority in hardware |
+| 2 | Use `bmc_fault` instead of `fault` when only the BMC category is Not OK |
 
 **Minimal option:** use the existing `fault` for any runtime fault (drop `bmc_fault`), and let platforms set `booting: green_blink` in their platform file (drop `switch_booting`). Then the only `healthd` change is the leak guard, and that one also goes away if the CPLD enforces priority. The existing `booting` / `normal` / `fault` behavior is unchanged in every option.
 
@@ -293,7 +290,6 @@ The first three keys are today's keys with the System Health HLD example values,
 | 2 | Set `switch_down` when the Switch-Host is down or fails to boot while the BMC is up. |
 | 3 | Set `leak_minor` / `leak_critical` on leak detection (leak data from `thermalctld`), on the SysLed and the Leak LED (if present). For a critical leak, work with the CPLD interlock that forces the Switch-Host down. |
 | 4 | Read `led_color` from the default file and the platform file in the image, not from CONFIG_DB, so it works on first boot. |
-| 5 | Hand the LED to the x86 Host when the Switch-Host starts booting, except while a leak is active. **[TBD]** Exact hand-off point; depends on the CPLD arbitration item (13.2 #2). |
 
 ### 10.3 Platform API (vendor)
 
