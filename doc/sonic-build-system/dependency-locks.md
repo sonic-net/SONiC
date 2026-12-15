@@ -376,14 +376,15 @@ Each box is one PR from [section 14](#14-openaction-items); a box named by its P
 ```mermaid
 flowchart TB
   subgraph Docker["Docker images"]
-    P1["P1. One .in per pin + lock check"] --> P2["P2. Raise lock to Make's versions"]
+    P1["P1. One .in per pin + lock check<br/>(merged)"] --> P2["P2. Raise lock to Make's versions"]
     P1 --> P3["P3. Check: same pin in two .in"]
     P1 --> P4["P4. grpcio pair moves together"]
     P2 --> P5["P5. pip owns lock packages<br/>+ sonic-build-infra"]
     P2 --> P8["P8. gNOI generator gets its own lock"]
-    P1a["P1a. sonic-ycabled accepts protobuf 7 (merged)<br/>(then submodule update)"] --> P8
+    P1a["P1a. sonic-ycabled accepts protobuf 7<br/>(then submodule update)<br/>(merged)"] --> P8
     P8 --> P6["P6. Make reads the lock<br/>base, config-engine"]
     P10a["P10a. snappi accepts protobuf 7<br/>openapiart, then a snappi release"] --> P10b["P10b. sonic-ycabled generator 1.85.4"]
+    P10e["P10e. sonic-ycabled codegen lock regenerates"] --> P10b
     P10b --> P10["P10. Generator joins the runtime lock"]
     P8 --> P10
     H2 --> P6
@@ -517,27 +518,28 @@ No increase. Packages installed by both Debian and pip are installed once.
 
 ### 14. Open/Action items
 
-Every PR, grouped by track, in merge order within each track. **Merge after** lists what must merge first. **Can merge alongside** lists PRs with no order between them. A PR marked *draft* waits on a PR it builds on, or builds against a temporary stand-in until the release it names exists.
+Every PR, grouped by track, sorted by step; Merge after gives the order. **Merge after** lists what must merge first. **Can merge alongside** lists PRs with no order between them. A PR marked *draft* waits on a PR it builds on, or builds against a temporary stand-in until the release it names exists.
 
 | # | PR | Repo | Change | Merge after | Can merge alongside |
 |---|----|------|--------|-------------|---------------------|
-| P1 | [#31583](https://github.com/sonic-net/sonic-buildimage/pull/31583) | `sonic-buildimage` | One `.in` per pin, generated locks, lock check | - | H, R |
-| P2 | [#31604](https://github.com/sonic-net/sonic-buildimage/pull/31604) | `sonic-buildimage` | Raise config-engine lock to Make's versions | P1 | P3, P4, H, R |
-| P1a | [sonic-platform-daemons#1026](https://github.com/sonic-net/sonic-platform-daemons/pull/1026) (merged) | `sonic-platform-daemons` | `sonic-ycabled` accepts `protobuf` 7 (one line) | None | All but P8 |
-| P8 | [#31616](https://github.com/sonic-net/sonic-buildimage/pull/31616) (draft) | `sonic-buildimage` | gNOI code generator gets its own lock; runtime lock and PMON move to `grpcio` 1.85.4, `protobuf` 7.36.2 | P2; P1a and the `sonic-platform-daemons` submodule update | P3, P4, H, R |
-| P10a | [open-traffic-generator/openapiart#522](https://github.com/open-traffic-generator/openapiart/pull/522) | `openapiart` (generates snappi) | snappi's runtime pins accept `protobuf` 7 and `grpcio` 1.85 | None | Everything |
-| P10c | [#31731](https://github.com/sonic-net/sonic-buildimage/pull/31731) (draft) | `sonic-buildimage` | `docker-sonic-mgmt` takes `protobuf` 6 and current snappi, off end-of-life 5.29 | None | Everything |
-| P10b | Not opened yet | `sonic-platform-daemons` | `sonic-ycabled`'s generator moves to `grpcio-tools` 1.85.4 | P10a and a snappi release with it | Everything but P10 |
-| P10 | Not opened yet | `sonic-buildimage` | The gNOI generator joins the runtime lock at 1.85.4 and P8's generator lock goes; `docker-sonic-mgmt` takes `protobuf` 7; includes the `sonic-platform-daemons` submodule update to P10b | P8, P10b, P10c | P6, P7, H, R |
-| P3 | [#31596](https://github.com/sonic-net/sonic-buildimage/pull/31596) | `sonic-buildimage` | Lock check fails on the same pin in two `.in` files | P1 | P2, P4, H, R |
-| P4 | [#31597](https://github.com/sonic-net/sonic-buildimage/pull/31597) | `sonic-buildimage` | `grpcio` and `grpcio-tools` move together; `protobuf` and `jinjanator-plugins` lose their own pin | P1 | P2, P3, H, R |
+| P1 | ~~[#31583](https://github.com/sonic-net/sonic-buildimage/pull/31583)~~ (merged) | `sonic-buildimage` | ~~One `.in` per pin, generated locks, lock check~~ | - | H, R |
+| P1a | ~~[sonic-platform-daemons#1026](https://github.com/sonic-net/sonic-platform-daemons/pull/1026)~~ (merged) | `sonic-platform-daemons` | ~~`sonic-ycabled` accepts `protobuf` 7 (one line)~~ | None | All but P8 |
+| P2 | [#31604](https://github.com/sonic-net/sonic-buildimage/pull/31604) | `sonic-buildimage` | Raise config-engine lock to Make's versions | P1 (merged) | P3, P4, H, R |
+| P3 | [#31596](https://github.com/sonic-net/sonic-buildimage/pull/31596) | `sonic-buildimage` | Lock check fails on the same pin in two `.in` files | P1 (merged) | P2, P4, H, R |
+| P4 | [#31597](https://github.com/sonic-net/sonic-buildimage/pull/31597) | `sonic-buildimage` | `grpcio` and `grpcio-tools` move together; `protobuf` and `jinjanator-plugins` lose their own pin | P1 (merged) | P2, P3, H, R |
 | P5 | [#31611](https://github.com/sonic-net/sonic-buildimage/pull/31611) (draft) | `sonic-buildimage`, `sonic-build-infra` | `pip` owns lock packages: drop duplicate `python3-*`; `cffi` and `redis` into the lock; overlap check | P2 | P3, P4, P6, P7, H, R |
 | P6 | [#31609](https://github.com/sonic-net/sonic-buildimage/pull/31609) (draft) | `sonic-buildimage` | Make reads the lock: base and config-engine images (reuses H2's pip hook change) | P8, H2, [#31488](https://github.com/sonic-net/sonic-buildimage/pull/31488) (merged; `bitarray` 2.8.5) | P5, R |
 | P7 | [#31610](https://github.com/sonic-net/sonic-buildimage/pull/31610) (draft) | `sonic-buildimage` | Make reads the lock: database, orchagent, snmp (`docker-snmp` gets a `requirements.in`) | P6 | P5, R |
-| P9a | [sonic-build-infra#42](https://github.com/sonic-net/sonic-build-infra/pull/42) | `sonic-build-infra` | `site_packages` reads its requirements from a file (`requires_file`), as `py_wheel` does | None | P9 |
+| P8 | [#31616](https://github.com/sonic-net/sonic-buildimage/pull/31616) (draft) | `sonic-buildimage` | gNOI code generator gets its own lock; runtime lock and PMON move to `grpcio` 1.85.4, `protobuf` 7.36.2 | P2; P1a and the `sonic-platform-daemons` submodule update | P3, P4, H, R |
 | P9 | [#31652](https://github.com/sonic-net/sonic-buildimage/pull/31652) (draft) | `sonic-buildimage` | 11 wheels: `setup.py`, `py_wheel` and `site_packages` read one `install-requirements.txt`, with lower bounds; the lock alone sets the installed version | [#31488](https://github.com/sonic-net/sonic-buildimage/pull/31488) (merged); P9a and its registry release; P6, P7, H2 (Make installs from the locks first) | P9b, R |
-| P9c | [sonic-pipelines#285](https://github.com/sonic-net/sonic-pipelines/pull/285) | `sonic-pipelines` | The shared Renovate preset widens ranges in `install-requirements.txt`, as it does in `setup.py`, so Renovate keeps each lower bound | None | Everything |
+| P9a | [sonic-build-infra#42](https://github.com/sonic-net/sonic-build-infra/pull/42) | `sonic-build-infra` | `site_packages` reads its requirements from a file (`requires_file`), as `py_wheel` does | None | P9 |
 | P9b | Not opened yet (@Bojun-Feng) | `sonic-host-services`, `sonic-utilities`, `sonic-snmpagent`, `sonic-platform-common`, `sonic-py-swsssdk` | Same rule: one `install-requirements.txt` per package, one PR per repo | P9a and its registry release; P9c | P9, H, R |
+| P9c | [sonic-pipelines#285](https://github.com/sonic-net/sonic-pipelines/pull/285) | `sonic-pipelines` | The shared Renovate preset widens ranges in `install-requirements.txt`, as it does in `setup.py`, so Renovate keeps each lower bound | None | Everything |
+| P10 | [#31742](https://github.com/sonic-net/sonic-buildimage/pull/31742) (draft) | `sonic-buildimage` | The gNOI generator joins the runtime lock at 1.85.4 and P8's generator lock goes; `docker-sonic-mgmt` takes `protobuf` 7; includes the `sonic-platform-daemons` submodule update to P10b | P8, P10b, P10c | P6, P7, H, R |
+| P10a | [open-traffic-generator/openapiart#522](https://github.com/open-traffic-generator/openapiart/pull/522) | `openapiart` (generates snappi) | snappi's runtime pins accept `protobuf` 7 and `grpcio` 1.85 | None | Everything |
+| P10b | [sonic-platform-daemons#1038](https://github.com/sonic-net/sonic-platform-daemons/pull/1038) (draft) | `sonic-platform-daemons` | `sonic-ycabled`'s generator moves to `grpcio-tools` 1.85.4 | P10a and a snappi release with it; P10e | Everything but P10 |
+| P10c | [#31731](https://github.com/sonic-net/sonic-buildimage/pull/31731) (draft) | `sonic-buildimage` | `docker-sonic-mgmt` takes `protobuf` 6 and current snappi, off end-of-life 5.29 | None | Everything |
+| P10e | [sonic-platform-daemons#1037](https://github.com/sonic-net/sonic-platform-daemons/pull/1037) | `sonic-platform-daemons` | sonic-ycabled's Bazel codegen lock regenerates again (grpcio-tools back to 1.71.0, as setup.py) | None | Everything |
 | H1 | [#31598](https://github.com/sonic-net/sonic-buildimage/pull/31598) | `sonic-buildimage` | Universal host lock, including the host's `sonic-config-engine` requirements | - | P, R, H3 |
 | H2 | [#31600](https://github.com/sonic-net/sonic-buildimage/pull/31600) | `sonic-buildimage` | Make's host build reads the host lock | H1 | P, R, H3, H4 |
 | H3 | [sonic-build-infra#38](https://github.com/sonic-net/sonic-build-infra/pull/38) | `sonic-build-infra` | `runtime_lock` can check a lock another tool made | - | P, R, H1, H2 |
@@ -547,19 +549,19 @@ Every PR, grouped by track, in merge order within each track. **Merge after** li
 | H7 | [#31615](https://github.com/sonic-net/sonic-buildimage/pull/31615) | `sonic-buildimage` | Host: `pip` owns lock packages: drop 6 duplicate `python3-*` packages | H8 | H5, H6 |
 | H8 | [#31613](https://github.com/sonic-net/sonic-buildimage/pull/31613) | `sonic-buildimage` | VS test host's offline wheelhouse is built from the host lock, not a hand copy | H2 | H5, H6 |
 | H9 | [#31740](https://github.com/sonic-net/sonic-buildimage/pull/31740) (draft) | `sonic-buildimage` | Renovate keeps the host lock current; pins copied from another file (`grpcio`, and the `==` pins in wheel `setup.py` files) stay off | H6, H7, H8 | P, R |
-| G2 | [#31603](https://github.com/sonic-net/sonic-buildimage/pull/31603) (draft) | `sonic-buildimage` | The 4 `runtime_lock` locks become uv locks ([7.2](#72-python)) | P1, H3 and its registry release | P2-P7, H1, H2, H4-H9, R |
+| G2 | [#31603](https://github.com/sonic-net/sonic-buildimage/pull/31603) (draft) | `sonic-buildimage` | The 4 `runtime_lock` locks become uv locks ([7.2](#72-python)) | P1 (merged), H3 and its registry release | P2-P7, H1, H2, H4-H9, R |
 | D1 | [sonic-build-infra#40](https://github.com/sonic-net/sonic-build-infra/pull/40) | `sonic-build-infra` | Bazel's APT lock moves to Make's current snapshot; toolchain and sysroot packages get their own namespace | - | P, H, R, D1a, F1 |
 | D1a | [sonic-bazel-registry#66](https://github.com/sonic-net/sonic-bazel-registry/pull/66) (draft) | `sonic-bazel-registry` | `rules_distroless`: a root's lock is checked against the root's requests only | - | All but D2 |
 | D2 | [#31635](https://github.com/sonic-net/sonic-buildimage/pull/31635) (draft) | `sonic-buildimage` | The image's APT lock moves into `sonic-buildimage` on Make's snapshot; check that both builds match, and flag compiler drift from the toolchain lock; the weekly upgrade PR moves both | D1 and its registry release, D1a | P, H, R |
 | F1 | Not opened yet | `sonic-buildimage` | Bazel builds FIPS from the `sonic-fips` commit Make's bundle was built from; a check compares every FIPS package with `rules/sonic-fips.mk` | [Azure/sonic-fips#106](https://github.com/Azure/sonic-fips/pull/106) and the bundle it builds (both builds move to SymCrypt 1.11.3); a `sonic-bazel-registry` release of `sonic-fips` at that commit | P, H, R, D |
-| R1 | [#1348](https://github.com/sonic-net/sonic-swss-common/pull/1348) (merged) | `sonic-swss-common` | Own Rust hub, bindings hook, checks | - | P, H, G2 |
+| R1 | ~~[#1348](https://github.com/sonic-net/sonic-swss-common/pull/1348)~~ (merged) | `sonic-swss-common` | ~~Own Rust hub, bindings hook, checks~~ | - | P, H, G2 |
 | R1b | [#1355](https://github.com/sonic-net/sonic-swss-common/pull/1355) | `sonic-swss-common` | The Common-commit check reads the version Bazel resolved, not the minimum in `MODULE.bazel` | R1 | Everything |
-| R2 | [#31633](https://github.com/sonic-net/sonic-buildimage/pull/31633) (merged) | `sonic-buildimage` | Submodule update to R1 | R1 | R3 |
+| R2 | ~~[#31633](https://github.com/sonic-net/sonic-buildimage/pull/31633)~~ (merged) | `sonic-buildimage` | ~~Submodule update to R1~~ | R1 | R3 |
 | R3 | [sonic-bazel-registry#62](https://github.com/sonic-net/sonic-bazel-registry/pull/62) | `sonic-bazel-registry` | Release `sonic-swss-common` with R1 | R1 | R2 |
 | R4 | [sonic-host-services#551](https://github.com/sonic-net/sonic-host-services/pull/551) (draft) | `sonic-host-services` | Bazel reads its own `Cargo.lock` | R2, R3 | R5, R6, R7 |
 | R5 | [sonic-swss#5282](https://github.com/sonic-net/sonic-swss/pull/5282) (draft) | `sonic-swss` | The same, for `countersyncd` | R2, R3 | R4, R6, R7 |
-| R6a | [sonic-bazel-registry#64](https://github.com/sonic-net/sonic-bazel-registry/pull/64) (draft) | `sonic-bazel-registry` | Register `rules_rs` 0.1.0.sonic.1: a path crate inherits `*.workspace = true` from its own workspace | None | R1-R5, R7 |
 | R6 | [#31606](https://github.com/sonic-net/sonic-buildimage/pull/31606) (draft) | `sonic-buildimage` | The same, for its five Rust packages | R2, R6a | R4, R5, R7 |
+| R6a | [sonic-bazel-registry#64](https://github.com/sonic-net/sonic-bazel-registry/pull/64) (draft) | `sonic-bazel-registry` | Register `rules_rs` 0.1.0.sonic.1: a path crate inherits `*.workspace = true` from its own workspace | None | R1-R5, R7 |
 | R7 | [sonic-dash-ha#265](https://github.com/sonic-net/sonic-dash-ha/pull/265) (draft) | `sonic-dash-ha` | Use `sonic-swss-common`'s Bazel setup instead of its own copy | R2, R3 | R4, R5, R6 |
 | R8 | [#31608](https://github.com/sonic-net/sonic-buildimage/pull/31608) (draft) | `sonic-buildimage` | Submodule updates to R4, R5, R7 | R4, R5, R6, R7 | - |
 | R9 | [sonic-swss-common#1352](https://github.com/sonic-net/sonic-swss-common/pull/1352) (draft) | `sonic-swss-common` | CI builds from its own lock only | R8 | - |
@@ -576,8 +578,8 @@ Other actions:
 
 | Item | When | Owner |
 |------|------|-------|
-| Make the Python lock check required on `master` | After P1 | `sonic-buildimage` maintainers |
-| Make Bazel build checks required on `master` | TSC target 2026-12-18. Until P1 and G2 merge, Python PRs hit the cases in [4](#4-overview); until R1-R8 merge, Rust crate changes do | `sonic-buildimage` maintainers |
+| Make the Python lock check required on `master` | After P1 (merged) | `sonic-buildimage` maintainers |
+| Make Bazel build checks required on `master` | TSC target 2026-12-18. Until G2 merges (P1 has), Python PRs hit the cases in [4](#4-overview); until R1-R8 merge, Rust crate changes do | `sonic-buildimage` maintainers |
 | Update bot settings: stop edits to Python locks alone (`sonic-pipelines`) | After P7, H4, H9, G2 | `sonic-pipelines` maintainers |
 | Remove `sonic-swss-common`'s public Rust targets that released modules still use | After R11 | `sonic-swss-common` maintainers |
 
