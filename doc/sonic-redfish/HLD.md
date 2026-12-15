@@ -305,8 +305,10 @@ The `docker-sonic-redfish` image bundles all components required for Redfish API
 | bmcweb-start.sh   | sonic-buildimage `dockers/docker-sonic-redfish` | Reads the Redfish port from CONFIG_DB and starts bmcweb through `bmcweb-activate` |
 | rsyslogd          | Base image                          | Forwards container logs to the host syslog                             |
 | supervisord       | Base image                          | Process manager for container services (standard SONiC pattern)        |
-| `bmcweb` account  | Created in the image                | Local account used for Redfish authentication                          |
+| stage-credentials.sh | sonic-buildimage `dockers/docker-sonic-redfish` | Stages the TLS credentials for bmcweb and gates its start, see the [Redfish Certificate Provisioning HLD](https://github.com/sonic-net/SONiC/pull/2461) |
 | dbus-daemon, redis-server | Host                        | The host system bus and Redis sockets are bind mounted. Neither runs inside the container |
+
+The image has no local user account. Access is decided by mTLS and the trusted common names in CONFIG_DB.
 
 #### 6.2.2 Process Architecture
 
@@ -321,7 +323,9 @@ Inside the `redfish` container, **supervisord** manages the following processes 
 | supervisor-proc-exit-listener | -                              | Monitors critical process exits for the `redfish` container |
 | rsyslogd                      | -                              | Log forwarding                                              |
 | sonic-dbus-bridge             | `rsyslogd:running`             | Reads SONiC data sources, exposes OpenBMC D-Bus objects     |
-| bmcweb                        | `sonic-dbus-bridge:running`    | Redfish HTTP server, started by `bmcweb-start.sh` through `bmcweb-activate` on the configured port |
+| stage-credentials             | `rsyslogd:running`             | One-shot `stage-credentials.sh --once`. Stages the credentials that are already present, then exits |
+| bmcweb                        | `sonic-dbus-bridge:running`, `stage-credentials:exited` | Redfish HTTP server. Started as `stage-credentials.sh --guard`, which checks the staged credentials and then execs `bmcweb-start.sh`, which starts bmcweb through `bmcweb-activate` on the configured port |
+| credentials-watcher           | `stage-credentials:exited`     | `stage-credentials.sh --watch`. Restages the credentials and restarts bmcweb when they change |
 
 `sonic-dbus-bridge` and `bmcweb` are critical processes. Either exiting marks the container unhealthy and triggers the feature auto-restart policy.
 
@@ -458,11 +462,11 @@ The `sonic-dbus-bridge` architecture consists of the following key components:
 
 ### 6.4 bmcweb Extensions
 
-bmcweb is cloned at a pinned commit and a short patch series (`patches/`) is applied at build time. Patches only wire in code. The SONiC route implementations live in separate directories of the sonic-redfish repository and use only public bmcweb helpers:
+bmcweb is cloned at a pinned commit and a short patch series (`patches/`) is applied at build time. Most patches only wire in code, and a few carry small fixes to bmcweb itself (listed under `patches/` below). The SONiC route implementations live in separate directories of the sonic-redfish repository and use only public bmcweb helpers:
 
 - **`oem-extension/`** – Routes for `Oem.SONiC.RackManager` and the `SubmitAlert` / `SubmitTelemetry` POST handlers, which validate the request (privilege, manager id, body size, JSON) and forward the body verbatim to `com.sonic.RackManager`, plus the `SonicManager.v1_0_0.json` schema. Contract: [oem-extension/README.md](https://github.com/sonic-net/sonic-redfish/blob/master/oem-extension/README.md).
 - **`rmc-events/`** – Routes for `LeakDetection`, the `LeakDetectors` collection and members (canonical and deprecated URIs), and two D-Bus signal monitors. `DbusLeakDetectorMonitor` matches `PropertiesChanged` on `LeakDetector` objects and emits `Environmental.1.1.LeakDetected*` events. `DbusHostStateMonitor` matches `PropertiesChanged` of `CurrentHostState` on `host0` and emits `ResourceEvent.1.3.ResourcePowering{On,Off}` / `ResourcePowered{On,Off}` events with `OriginOfCondition` `/redfish/v1/Systems/system`. Both go through bmcweb's `EventServiceManager`.
-- **`patches/`** – Debian packaging for bmcweb, `Product = SONiCBMC-<base MAC>` at the service root, registration of the extensions above, the `LeakDetection` / `LeakDetectors` navigation links, the `Environmental` / `ResourceEvent` registry prefixes and `LeakDetector` / `ComputerSystem` resource types for subscriptions, the supported `ResetType` set for `ComputerSystem.Reset`, and two SONiC robustness fixes (the serial console lookup that needs systemd on the bus is optional, and a property write while the bridge is off the bus returns `503` instead of `404`).
+- **`patches/`** – Debian packaging for bmcweb, `Product = SONiCBMC-<base MAC>` at the service root, registration of the extensions above, the `LeakDetection` / `LeakDetectors` navigation links, the `Environmental` / `ResourceEvent` registry prefixes and `LeakDetector` / `ComputerSystem` resource types for subscriptions, the supported `ResetType` set for `ComputerSystem.Reset`, and the SONiC fixes to bmcweb itself: the serial console lookup that needs systemd on the bus is optional, a missing `xyz.openbmc_project.Settings` service no longer fails `GET /redfish/v1/Systems/system` (`getStopBootOnFault`), a property write while the bridge is off the bus returns `503` instead of `404`, an unknown Switch-Host state omits `PowerState` and reports `UnavailableOffline` on the Systems and Chassis resources, and an mTLS session is removed when its connection is closed.
 
 Repository layout and build instructions are in the [sonic-redfish README](https://github.com/sonic-net/sonic-redfish/blob/master/README.md).
 
@@ -471,7 +475,7 @@ Repository layout and build instructions are in the [sonic-redfish README](https
 - **Redis** (hiredis): CONFIG_DB and STATE_DB on the BMC, keyspace notifications enabled.
 - **D-Bus system bus** (sdbusplus, statically linked at a pinned revision).
 - **bmcweb** at a pinned upstream commit with the SONiC patch set.
-- **Platform daemons**: `thermalctld` (producer of `LIQUID_COOLING_INFO`), `bmcctld` (consumer of `RACK_MANAGER_COMMAND` / `RACK_MANAGER_ALERT`, producer of the `RACK_MANAGER_COMMAND` status and result, `HOST_STATE`, `BMC_FW_INVENTORY`), see [pmon-bmc-design.md](../bmc/sonicBMC/pmon-bmc-design.md).
+- **Platform daemons**: `thermalctld` (producer of `LIQUID_COOLING_INFO`), `bmcctld` (consumer of `RACK_MANAGER_COMMAND` / `RACK_MANAGER_ALERT`, producer of the `RACK_MANAGER_COMMAND` status and result and `HOST_STATE`), see [pmon-bmc-design.md](../bmc/sonicBMC/pmon-bmc-design.md). `BMC_FW_INVENTORY` has no producer today (see [Restrictions](#9-restrictions--limitations)).
 
 ## 7. High-Level Design
 
@@ -739,6 +743,7 @@ Memory usage is dominated by the sdbusplus connections and their object servers,
 - `config.yaml` is installed and accepted on the command line, but the YAML parser is not implemented. The bridge runs with compiled-in defaults.
 - Runtime propagation is implemented for STATE_DB keys only. Identity changes in CONFIG_DB `DEVICE_METADATA|localhost` after startup require a bridge restart.
 - `CHASSIS_STATE|chassis0` is still read by the bridge and exported on the `Inventory.Manager` connection, but bmcweb resolves chassis power state through the `State.Chassis` bus name, where it is derived from the Switch-Host state. No platform daemon produces `CHASSIS_STATE` today.
+- No platform daemon writes `BMC_FW_INVENTORY|SONIC_OS` and `BMC_FW_INVENTORY|BIOS` today, so the `switch` and `bios` firmware inventory members report `N/A`.
 - `ResetType` values other than `On`, `ForceOff`, `GracefulShutdown` and `PowerCycle` are rejected with `400`. `ResetActionInfo` advertises the same four values.
 - One host power command is in flight at a time. Requests beyond the 10-entry queue are rejected, and a command that `bmcctld` never completes blocks the queue for up to 600 s.
 - A `LeakDetector` is created for a `LIQUID_COOLING_INFO|*` row that appears after startup, but it is not removed when the row is deleted. Removing a detector requires a bridge restart.
