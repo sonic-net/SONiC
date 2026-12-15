@@ -237,7 +237,7 @@ bmcweb reads certificates only at startup, so applying a change means restarting
 
 ## How mTLS is enforced
 
-Staging the CA is what turns client certificate authentication on. bmcweb's own authentication settings are left at their defaults, which already give the behaviour DSP0266 requires, and nothing writes bmcweb's persistent state file `/bmcweb_persistent_data.json`.
+Staging the CA is what turns client certificate authentication on. bmcweb's own authentication settings are left at their defaults, which already give the behaviour DSP0266 requires, and staging never writes bmcweb's persistent state file `/bmcweb_persistent_data.json`. bmcweb itself creates this file at its first start, when it stores a generated system UUID.
 
 The defaults that matter, in its `auth_config` block:
 
@@ -614,7 +614,7 @@ Preconditions for this section: a valid trio (call it v1) is staged and `in_sync
 
 1. The served certificate is now v2 (new serial) and still chains to the same CA.
 2. An mTLS request with the original client cert (unchanged, same CA) still succeeds with HTTP 200.
-3. `/bmcweb_persistent_data.json` is unchanged by the rotation.
+3. Staging does not change `/bmcweb_persistent_data.json` during the rotation.
 4. The fingerprint stamp advanced to the v2 trio, and `source_fingerprint` equals `applied_fingerprint`.
 5. The provisioned marker still exists and the stamp advanced to the new trio (the unit remains provisioned; rotation never clears the marker).
 
