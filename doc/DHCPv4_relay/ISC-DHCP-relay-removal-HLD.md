@@ -22,6 +22,7 @@
 | Date | Status | Summary |
 | --- | --- | --- |
 | 2026-12-14 | Draft | Recommend ISC DHCP relay removal from `master`. Define CLI compatibility, configuration conversion, previous-release upgrade and downgrade, reboot behavior and required test changes. |
+| 2026-12-15 | Draft | Specify schema changes and relay-only conversion failures; document native Option 82 identity and public VXLAN validation evidence. |
 
 ## 2. Scope
 
@@ -50,7 +51,7 @@ SONiC began applying downstream ISC relay patches on June 24, 2017 and introduce
 
 ### SONiC native relay capabilities
 
-SONiC native relay uses one process for all VLANs and applies ConfigDB updates without restarting the relay container. Its structured configuration supports VRF and source-interface selection, extended Option 82 handling, dual-ToR operation, relay chaining and per-VLAN diagnostics. EVPN/VXLAN support has already been validated. These capabilities and the database-driven configuration model address SONiC's current and future functional requirements, which the ISC implementation does not meet. The maintained [native DHCPv4 relay HLD](DHCPv4-relay-agent-High-Level-Design.md) describes the features and packet flows.
+SONiC native relay uses one process for all VLANs and applies ConfigDB updates without restarting the relay container. Its structured configuration supports VRF and source-interface selection, extended Option 82 handling, dual-ToR operation, relay chaining and per-VLAN diagnostics. EVPN/VXLAN support has existing validation. Public corroborating evidence includes CONFIG_DB-based EVPN tunnel discovery tests in [native relay PR #109](https://github.com/sonic-net/sonic-dhcp-relay/pull/109) and [Mellanox SN4600C VNET/VXLAN forwarding results in PR #153](https://github.com/sonic-net/sonic-dhcp-relay/pull/153#issuecomment-7430084129). Section 13.3 distinguishes those results from removal-image acceptance. These capabilities and the database-driven configuration model address SONiC's current and future functional requirements, which the ISC implementation does not meet. The maintained [native DHCPv4 relay HLD](DHCPv4-relay-agent-High-Level-Design.md) describes the features and packet flows.
 
 ## 5. Requirements
 
@@ -64,7 +65,7 @@ SONiC native relay uses one process for all VLANs and applies ConfigDB updates w
 
 The `dhcp_relay` container runs `dhcp4relay` under Supervisor. For an external DHCP server, it reads helpers and options from `CONFIG_DB.DHCPV4_RELAY`. In bundled DHCP server mode, it follows the server configuration and `STATE_DB.DHCP_SERVER_IPV4_SERVER_IP`. Remove ISC subprocess management from `dhcprelayd` while retaining the monitor lifecycle and server integration that it still owns. Supervisor always selects `dhcp4relay` for IPv4, independently of the old engine selector.
 
-Host configuration conversion finishes before `config-setup.service` reports success. `dhcp_relay.service` already requires that service. Conversion therefore precedes relay startup on both file-based and restored-database boot paths. [Relay service ordering](https://github.com/sonic-net/sonic-buildimage/blob/7c672d6760f68c4566aa43e26f02ff26383c2c7a/files/build_templates/dhcp_relay.service.j2) · [Host config setup](https://github.com/sonic-net/sonic-buildimage/blob/7c672d6760f68c4566aa43e26f02ff26383c2c7a/files/image_config/config-setup/config-setup)
+Host configuration setup attempts relay conversion before `config-setup.service` reports success. It records the result separately in each namespace's `STATE_DB`. A failed relay conversion leaves DHCPv4 relay stopped and logs the VLAN or field error; management, routing and other services can still start. The DHCPv4 Supervisor command checks for successful conversion in the current boot before executing `dhcp4relay`. Both file-based and restored-database boot paths use this check. [Relay service ordering](https://github.com/sonic-net/sonic-buildimage/blob/7c672d6760f68c4566aa43e26f02ff26383c2c7a/files/build_templates/dhcp_relay.service.j2) · [Host config setup](https://github.com/sonic-net/sonic-buildimage/blob/7c672d6760f68c4566aa43e26f02ff26383c2c7a/files/image_config/config-setup/config-setup)
 
 ## 7. High-level design
 
@@ -96,7 +97,7 @@ The proposed command behavior is as follows. `<vid>` is a numeric VLAN ID and `<
 
 | Existing command or option | Behavior after removal |
 | --- | --- |
-| `config dhcp_relay ipv4 helper add <vid> <IPs> [options]` | Continues to work. Adds SONiC native configuration. |
+| `config dhcp_relay ipv4 helper add <vid> <IPs> [options]` | Continues to work. Creates native configuration or appends helpers to an existing entry while preserving its options. Duplicate addresses are rejected. |
 | `config dhcp_relay ipv4 helper update <vid> <IPs> [options]` | Continues to work. Updates SONiC native helpers and supplied options. |
 | `config dhcp_relay ipv4 helper del <vid> <IPs>` | Continues to work. Deletes the listed SONiC native helpers. |
 | `config vlan dhcp_relay add <vid> <IPs>` | Continues to work. IPv4 addresses update `DHCPV4_RELAY`. |
@@ -115,32 +116,49 @@ The proposed command behavior is as follows. `<vid>` is a numeric VLAN ID and `<
 
 Native configuration commands retain `--source-interface`, `--link-selection`, `--vrf-selection`, `--server-id-override`, `--server-vrf`, `--agent-relay-mode` and `--max-hop-count`, including their existing validation and delete forms. Native helper and option changes apply live. They do not restart the container. [Configuration CLI](https://github.com/sonic-net/sonic-buildimage/blob/7c672d6760f68c4566aa43e26f02ff26383c2c7a/dockers/docker-dhcp-relay/cli/config/plugins/dhcp_relay.py) · [Show CLI](https://github.com/sonic-net/sonic-buildimage/blob/7c672d6760f68c4566aa43e26f02ff26383c2c7a/dockers/docker-dhcp-relay/cli/show/plugins/show_dhcp_relay.py) · [Clear CLI](https://github.com/sonic-net/sonic-buildimage/blob/7c672d6760f68c4566aa43e26f02ff26383c2c7a/dockers/docker-dhcp-relay/cli/clear/plugins/clear_dhcp_relay.py)
 
-Keep `DEVICE_METADATA|localhost.has_sonic_dhcpv4_relay` as a deprecated compatibility field, set to `True` in generated and saved configurations. The previous release reads this field to select native relay on downgrade. The new image never uses it to select an engine. File import consumes old `False` values during conversion. New CLI, GCU and model writes cannot select ISC. Keep native dependency checks active regardless of the field. `FEATURE.dhcp_relay` remains the service enable/disable control.
+Keep `DEVICE_METADATA|localhost.has_sonic_dhcpv4_relay` as a deprecated compatibility field, set to `True` in generated and saved configurations. The previous release reads this field to select native relay on downgrade. The new image never uses it to select an engine. File import consumes old `False` values during conversion. New CLI, GCU and model writes cannot select ISC. GCU also rejects deleting this compatibility field, including through a parent-object replacement, so a later boot does not mistake canonical native configuration for an old ISC-default input. Keep native dependency checks active regardless of the field. `FEATURE.dhcp_relay` remains the service enable/disable control.
+
+#### Explicit schema changes
+
+The proposal changes the YANG schema as well as the producers and consumers of configuration.
+
+| Table and field | Before removal | After removal and import behavior |
+| --- | --- | --- |
+| `VLAN.dhcp_servers` | Ordered `inet:ip-address` list; requires an IPv4 prefix on the VLAN. Used by ISC for IPv4. | Deprecated and restricted to `inet:ipv6-address`. Convert active IPv4 helpers to `DHCPV4_RELAY` and remove those IPv4 values. Retain any IPv6 values as inactive data, without the old IPv4-prefix dependency. They never enable IPv6 relaying. New IPv4 writes to this field fail validation. |
+| `DEVICE_METADATA.localhost.has_sonic_dhcpv4_relay` | Boolean-compatible string, default `false`; selects an engine. | Deprecated, default `True`, with a `must` constraint requiring the exact compatibility value `True`. Generated and saved configurations include it explicitly for downgrade. File import consumes the old value before validation; live GCU updates cannot remove it or select ISC. |
+| `DHCPV4_RELAY.dhcpv4_servers` | Ordered IPv4 helper list in the native relay table. | Schema unchanged. Becomes the sole active external IPv4 helper list. |
+| `DHCPV4_RELAY.server_vrf` | Leafref to `VRF.name`, although the CLI also accepts `default` without a VRF row. | Union of the `default` sentinel and the existing VRF leafref. Named VRFs must still exist. Existing link-selection, server-ID override and VRF-selection requirements remain. This makes model validation accept the CLI's existing default-routing-table behavior. |
+| Native relay options, including `agent_relay_mode` and `max_hop_count` | Existing native options and defaults, including hop limit 4. | Schema and defaults unchanged. Converted ISC entries explicitly use `discard` and hop limit 10. |
+| `VLAN.dhcpv6_servers` and `DHCP_RELAY` | Existing IPv6 configuration. | Unchanged. Retained IPv6 values in the deprecated IPv4 field are not copied here. |
+
+`STATE_DB.DHCP_RELAY_MIGRATION|STATE` is a new operational status record, not a ConfigDB schema change. Its `state` is `pending`, `ready` or `failed`; `boot_id` identifies the boot for which conversion ran, and `error` records a failure. Each namespace owns its record. Startup requires `ready` with the current boot ID, so a restored record cannot authorize startup after a failed warm upgrade.
 
 ### 9.2 ConfigDB migration
 
 Use a shared, deterministic converter in `sonic-utilities`. The current `db_migrator.py` only runs helper conversion for an explicit native selector and selected older schema versions. Running it after config load also cannot fix input rejected during file validation. The removal therefore needs both a file-import integration and a database-migration integration. [Current host migrator](https://github.com/sonic-net/sonic-utilities/blob/00927a41033dea4324283a734fc4c8e0a868768f/scripts/db_migrator.py)
 
-For the previous ISC-default release, an omitted selector or `False` means that ISC was active. `True` means SONiC native relay was active. Use that effective engine to select the source configuration before setting the compatibility field to `True`.
+For the previous ISC-default release, an omitted selector, `False`, or lowercase `true` means that ISC was active: the old Supervisor template selected native relay only for the exact string `True`. Use that effective engine to select the source configuration before setting the compatibility field to `True`.
 
 | Previous effective state | Conversion |
 | --- | --- |
 | ISC active, legacy helpers present | Replace each VLAN's native entry with its active legacy helper list. Do not activate staged native options or combine helper lists. Set `agent_relay_mode=discard` and `max_hop_count=10` to preserve the ISC command policy and hop limit. |
-| ISC active, both helper tables populated | The same rule applies. The legacy list wins even when the native list differs. Log that the inactive native entry was replaced. |
+| ISC active, both helper tables populated | The same rule applies. The legacy list wins even when the native list differs. |
 | ISC active, no legacy helpers on a VLAN | Keep that VLAN unconfigured for external relaying. Remove any inactive native entry for the VLAN so conversion does not enable forwarding that was disabled. |
 | SONiC native active, native entry present | Preserve the complete native entry, including its helpers, source interface, server VRF, options and hop limit. Remove the unused legacy helper field. |
 | SONiC native selected, only legacy helpers present | Convert the legacy list to a native entry. This retains support for saved files that select native relay before their helpers have been migrated. |
 | No helpers in either table | Keep external relay forwarding unconfigured. |
 
-Remove `VLAN.dhcp_servers` after conversion and preserve all other configuration. Preserve helper order. For converted ISC entries, explicitly retaining hop limit 10 avoids adopting the native model's default of 4. Existing dual-ToR and deployment-specific native behavior remains automatic. [ISC command generation](https://github.com/sonic-net/sonic-buildimage/blob/7c672d6760f68c4566aa43e26f02ff26383c2c7a/src/sonic-dhcp-utilities/dhcp_utilities/dhcprelayd/dhcprelayd.py) · [Native defaults](https://github.com/sonic-net/sonic-buildimage/blob/7c672d6760f68c4566aa43e26f02ff26383c2c7a/src/sonic-yang-models/yang-models/sonic-dhcpv4-relay.yang)
+Remove converted IPv4 values from `VLAN.dhcp_servers` and retain any inactive IPv6 values as described in section 9.1. Preserve all other configuration. Preserve helper order. For converted ISC entries, explicitly retaining hop limit 10 avoids adopting the native model's default of 4. Existing dual-ToR and deployment-specific native behavior remains automatic. [ISC command generation](https://github.com/sonic-net/sonic-buildimage/blob/7c672d6760f68c4566aa43e26f02ff26383c2c7a/src/sonic-dhcp-utilities/dhcp_utilities/dhcprelayd/dhcprelayd.py) · [Native defaults](https://github.com/sonic-net/sonic-buildimage/blob/7c672d6760f68c4566aa43e26f02ff26383c2c7a/src/sonic-yang-models/yang-models/sonic-dhcpv4-relay.yang)
 
 Apply the converter at these entry points.
 
-1. For upgrade files and `config load/reload`, convert a copy of the input before strict YANG validation and before merging or flushing ConfigDB. Validate the full result. Invalid input fails with the VLAN and field name while the current running configuration remains intact.
-2. For warm boot into the removal image, convert the restored ConfigDB in `config-setup`'s database migration path before marking initialization complete. This path cannot rely on reloading a JSON file. A conversion failure must fail `config-setup` and prevent relay startup. Add an explicit failure check because the current wrapper marks initialization complete after invoking the migrator.
-3. Persist the converted boot configuration using a temporary file and atomic rename. Keep the pre-upgrade configuration with the previous image for recovery. Commit the database changes and compatibility field together in a Redis transaction. Mark conversion complete only after both the database and saved configuration are verified. Repeating a partially completed conversion must produce the same result. `config save` exports the canonical table and compatibility field.
+1. For live `config load/reload`, convert a copy before merging or flushing ConfigDB. Validate relay data and references before committing a relay update. Full reload retains its existing strict validation; unrelated merge imports retain their existing behavior and can preserve extension tables without YANG models. Invalid relay input fails while the current running configuration remains intact.
+2. For boot, convert restored or loaded ConfigDB through the host migrator in every local namespace. If normal loading of a previous-image file fails, `config-setup` may use its forced boot-only fallback to load the old configuration before isolated relay conversion. A conversion error records `failed` and leaves the unconverted relay data intact; it does not fail shared configuration setup. The DHCPv4 startup command refuses to run until the namespace has `ready` for the current boot. General database migration failures still propagate through the database startup wrapper.
+3. Persist the converted boot configuration using a temporary file and atomic rename. Keep the pre-upgrade configuration with the previous image for recovery. Commit database changes and the compatibility field together in a Redis transaction. Record `ready` only after both database conversion and saved-file conversion succeed. A persistence failure keeps the relay stopped even if the database transaction already completed. Repeating the operation must produce the same result. `config save` exports the canonical table and compatibility field.
 
-For a partial `config load`, convert only entries present in the input. Explicit native-table updates remain native updates. Legacy helper fragments become native helper updates with the ISC compatibility defaults. Reject a fragment containing both representations for the same VLAN unless it includes the source selector needed to apply the precedence table. Do not delete configuration for VLANs absent from a merge input.
+After correcting a failed relay configuration, run `db_migrator.py -o migrate_dhcp_relay` in the affected namespace (`-n asicN` when applicable), confirm `STATE_DB` reports `ready` for the current boot, then restart `dhcp_relay`. The startup check reports the recorded error until conversion succeeds.
+
+For a partial `config load`, convert only entries present in the input. Explicit native-table updates remain native updates. Legacy helper fragments become native helper updates with the ISC compatibility defaults. Reject a fragment containing both representations for the same VLAN unless it includes the source selector needed to apply the precedence table. Do not delete configuration for VLANs absent from a merge input. A hostname or other metadata field does not turn a fragment into a full configuration. Recognize a saved full dump by its `VERSIONS.DATABASE` record; ambiguous fragments still need an explicit source selector.
 
 Minigraph import generates the canonical table and compatibility field directly, using ISC compatibility defaults when translating legacy helpers. GCU and northbound updates use that table after boot and reject new legacy helper fields. Configuration normalization is a host operation, so container startup no longer needs a second helper migration.
 
@@ -156,6 +174,16 @@ Minigraph import generates the canonical table and compatibility field directly,
 | Install or boot the previous release while carrying the new configuration | Native table and compatibility field `True` | Previous release selects its native relay and uses the carried helper configuration. ISC remains installed in that previous image but is not selected. |
 
 The rollback procedure is to select the previous image and restore its matching pre-upgrade configuration before cold boot. Carrying the new configuration to the previous release is separately supported through its native relay. Downgrades to earlier releases are outside this proposal.
+
+### 9.4 Option 82 identity and server policy
+
+For external servers, native relay deliberately sends circuit ID `hostname:alias:Vlan1000`, while ISC sends `hostname:alias`. The VLAN suffix was present in the [initial native implementation, PR #67](https://github.com/sonic-net/sonic-dhcp-relay/pull/67). The [native design](DHCPv4-relay-agent-High-Level-Design.md) specifies using that suffix to select the downstream VLAN on a server reply.
+
+The suffix matters when several VLANs share a physical port or PortChannel, or when `source_interface` makes several VLANs use a loopback address as `giaddr`. In the latter case, `giaddr` identifies the relay rather than the client VLAN. The current [reply path](https://github.com/sonic-net/sonic-dhcp-relay/blob/ed5893cdfbd09d7248d082e94825cd802b4e2bcb/dhcp4relay/src/dhcp4relay.cpp#L964-L1025) first reads the VLAN from circuit ID; its fallback maps `giaddr` to a local SVI. A shared loopback cannot select the client VLAN through that fallback. This supports the source-interface and link-selection design used for anycast gateway and dual-ToR deployments. VXLAN and multihoming are deployment contexts for those requirements, rather than independent reasons to assume every deployment needs the suffix.
+
+Native remote ID also uses the device MAC, whereas ISC's `%P` uses the receiving interface MAC; those values can differ. The bundled DHCP server keeps its existing two-part circuit-ID handling. Removal does not change either native encoding.
+
+An external server with exact circuit-ID or remote-ID reservations may need a policy update before an ISC-to-native upgrade. Existing per-engine packet tests expect different identities and do not prove reservation compatibility. Test the deployed server and version with its actual reservations, including DORA and renewal. Section 14 tracks whether a deployment requires a native compatibility option; the removal converter does not silently select a two-part format whose reply routing has not been established.
 
 ## 10. Warm reboot and fast reboot
 
@@ -194,7 +222,7 @@ The author still needs to measure the completed removal image under DHCP traffic
 
 ## 12. Restrictions and limitations
 
-There is no ISC fallback on the removal image. All SONiC ISC patches are already applied during the existing build. Removal must preserve their supported external behavior through native relay, including Option 82 identity, dual-ToR handling, deployment-specific source selection and primary/secondary subnet behavior. These are regression cases for the built image. They do not require operators to identify or reapply patches.
+There is no ISC fallback on the removal image. All SONiC ISC patches are already applied during the existing build. Removal must preserve their supported external behavior through native relay, including dual-ToR handling, deployment-specific source selection and primary/secondary subnet behavior. The intentional native Option 82 identity difference and required server-policy checks are described in section 9.4. These are regression cases for the built image. They do not require operators to identify or reapply patches.
 
 Helpers and native options supported by the previous release can be carried back to that release. Configuration using a feature introduced only in the removal release must be restored from the previous image's checkpoint before downgrade.
 
@@ -218,8 +246,9 @@ Existing forwarding tests cover much of native relay behavior. They do not cover
 | New coverage | Assertions |
 | --- | --- |
 | Shared conversion unit tests | Every row in section 9.2, including conflicting lists, dormant native options, omitted/`False`/`True` selectors, several VLANs, no helpers, preserved order, hop limit 10, unrelated fields and a second pass. |
-| File and database integration tests | Full and partial old-schema `config load/reload` before validation, restored warm-boot Redis, minigraph input, saved-file persistence, retry after an interrupted write and failure before DB replacement. Verify initialization is not marked complete on conversion failure. |
-| Model and CLI compatibility tests | Legacy engine requests fail before writes. Native aliases and options work. GCU rejects new legacy fields. Interface/VRF deletion checks work without the selector. Saved output contains native helpers and compatibility field `True`. |
+| File and database integration tests | Full and partial old-schema `config load/reload` before validation, restored warm-boot Redis, minigraph input, saved-file persistence, retry after an interrupted write and failure before DB replacement. Verify relay readiness remains failed on conversion or persistence errors while unrelated services can initialize. Reject stale readiness restored from another boot, and isolate status by namespace. |
+| Installed-image migration tests (`sonic-mgmt/tests/dhcp_relay/test_dhcp_relay_migration.py`) | Verify native-only executables and current-boot readiness, native fragments containing metadata, legacy precedence, invalid-input preservation and GCU compatibility-field deletion rejection. Restore configuration through a checkpoint after each mutating case. |
+| Model and CLI compatibility tests | Legacy engine requests fail before writes. Native aliases and options work. GCU rejects new legacy fields. GCU cannot remove the compatibility field. Interface/VRF dependency checks remain active regardless of that field, and inactive retained IPv6 values do not block IPv4 changes. Saved output contains native helpers and compatibility field `True`. |
 | Make and Bazel artifact acceptance | Inspect the built image, package manifest and SBOM. Reject `isc-dhcp-relay`, its debug package, `/usr/sbin/dhcrelay`, ISC init/default files and per-VLAN Supervisor entries. Require native relay and monitor binaries. |
 | Previous-release image tests | Execute every upgrade/downgrade row in section 9.3 and supported warm/fast cases in section 10. Compare effective helpers and packet options, check DORA and renewal, then save/reload/reboot and repeat. |
 | Resource regression | Measure container peak/steady memory and CPU under load, plus conversion time and peak memory at the tested VLAN/helper scale. |
@@ -228,13 +257,19 @@ The removal PR author owns adding these tests, running the VS/VPP upgrade and re
 
 ### 13.3 Results available so far
 
-The default-change PRs report successful VS upgrade and downgrade lease exchanges. Both relay modes passed ten restart rounds in the paired `t0-vpp` run. OFFER and ACK stress cases passed under expected-failure marks. DISCOVER and REQUEST stress cases were skipped. These results establish behavior for images that still contain ISC. They do not validate complete removal. EVPN support is already validated, and the isolated memory baseline in section 11 was measured separately. [Buildimage validation](https://github.com/sonic-net/sonic-buildimage/pull/28115) · [Management validation](https://github.com/sonic-net/sonic-mgmt/pull/29757)
+The default-change PRs report successful VS upgrade and downgrade lease exchanges. Both relay modes passed ten restart rounds in the paired `t0-vpp` run. OFFER and ACK stress cases passed under expected-failure marks. DISCOVER and REQUEST stress cases were skipped. These results establish behavior for images that still contain ISC. They do not validate complete removal. EVPN/VXLAN support has existing validation outside a dedicated `sonic-mgmt` EVPN topology. Public evidence includes:
+
+- [PR #109](https://github.com/sonic-net/sonic-dhcp-relay/pull/109) adds tests for exact EVPN `<tunnel>-<vlan id>` netdevice discovery from `VXLAN_TUNNEL_MAP`, including hyphenated names, startup priming and runtime add/delete. These are component tests.
+- [PR #153 hardware results](https://github.com/sonic-net/sonic-dhcp-relay/pull/153#issuecomment-7430084129) report a Mellanox SN4600C with VNET `Vnet1` and VNI 10000: replies through `Vxlan10000` were relayed 2/2 with the fix, versus 0/2 with the stock binary. The report also covers client requests in `Vnet1`, ignoring mismatched STATE_DB VRF updates, and restart binding to the correct VNET. This establishes a tested VNET/VXLAN path, not the complete EVPN multihoming matrix.
+
+Both fixes are included in the native relay revision pinned by the removal PR. There is no dedicated EVPN topology in the current `sonic-mgmt` relay suite. Record the existing EVPN feature-validation image and topology, and rerun the applicable scenarios on the removal image. The isolated memory baseline in section 11 was measured separately. [Buildimage validation](https://github.com/sonic-net/sonic-buildimage/pull/28115) · [Management validation](https://github.com/sonic-net/sonic-mgmt/pull/29757)
 
 The completed removal image, new conversion integrations, warm/fast image changes and loaded resource measurements remain unvalidated. The author must attach those results before asking to merge the removal implementation.
 
 ## 14. Open items
 
 - Record any compatibility or feature gap raised during review, with its affected deployment, owner and required validation.
+- Establish whether an external DHCP server deployment cannot migrate reservations or policy from `hostname:alias` and the ISC remote ID. Record the server/version, exact matching rule and failing exchange. If compatibility is needed, define a configurable native format and a reliable reply-to-VLAN lookup for shared loopback, overlapping VRF addresses and trunk/PortChannel cases before implementing it. A format toggle alone is insufficient; retain the native three-part default and test bundled-server behavior separately.
 - Identify the exact previous-release image for the upgrade/downgrade matrix and the physical dual-ToR, EVPN/VRF and SmartSwitch testbeds used for removal acceptance.
 - Decide when to retire the deprecated compatibility field after previous-release downgrade no longer requires it.
 
