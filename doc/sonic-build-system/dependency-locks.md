@@ -403,6 +403,7 @@ flowchart TB
     H1 --> H4["H4. Bazel VS reads it"]
     H7 --> H9["H9. Bot updates the host lock"]
     H8 --> H9
+    H6 --> H9
   end
   H3["H3. runtime_lock checks an existing lock<br/>sonic-build-infra"] --> H4
   H3 --> G2["G2. runtime_lock locks become uv locks"]
@@ -545,7 +546,7 @@ Every PR, grouped by track, in merge order within each track. **Merge after** li
 | H6 | [#31602](https://github.com/sonic-net/sonic-buildimage/pull/31602) | `sonic-buildimage` | Core uploader moves off end-of-life `azure-storage` to `azure-storage-file-share` | H2 | H5, H7, H8 |
 | H7 | [#31615](https://github.com/sonic-net/sonic-buildimage/pull/31615) | `sonic-buildimage` | Host: `pip` owns lock packages: drop 6 duplicate `python3-*` packages | H8 | H5, H6 |
 | H8 | [#31613](https://github.com/sonic-net/sonic-buildimage/pull/31613) | `sonic-buildimage` | VS test host's offline wheelhouse is built from the host lock, not a hand copy | H2 | H5, H6 |
-| H9 | Not opened yet | `sonic-buildimage` | Update bot keeps the host lock current | H7, H8 | P, R |
+| H9 | [#31740](https://github.com/sonic-net/sonic-buildimage/pull/31740) (draft) | `sonic-buildimage` | Renovate keeps the host lock current; pins copied from another file (`grpcio`, and the `==` pins in wheel `setup.py` files) stay off | H6, H7, H8 | P, R |
 | G2 | [#31603](https://github.com/sonic-net/sonic-buildimage/pull/31603) (draft) | `sonic-buildimage` | The 4 `runtime_lock` locks become uv locks ([7.2](#72-python)) | P1, H3 and its registry release | P2-P7, H1, H2, H4-H9, R |
 | D1 | [sonic-build-infra#40](https://github.com/sonic-net/sonic-build-infra/pull/40) | `sonic-build-infra` | Bazel's APT lock moves to Make's current snapshot; toolchain and sysroot packages get their own namespace | - | P, H, R, D1a, F1 |
 | D1a | [sonic-bazel-registry#66](https://github.com/sonic-net/sonic-bazel-registry/pull/66) (draft) | `sonic-bazel-registry` | `rules_distroless`: a root's lock is checked against the root's requests only | - | All but D2 |
