@@ -240,7 +240,7 @@ At a high level, `sonic-dbus-bridge`:
 - Provide `xyz.openbmc_project.State.Host` and `xyz.openbmc_project.State.Chassis` interfaces that mirror the Switch-Host power state published by `bmcctld` in `HOST_STATE|switch-host`.
 - Provide `xyz.openbmc_project.Software.Version` objects for the switch NOS, BMC firmware and BIOS versions.
 - Provide `xyz.openbmc_project.Inventory.Item.LeakDetector` objects for every `LIQUID_COOLING_INFO|*` sensor and emit `PropertiesChanged` on state changes.
-- Reflect changes in `HOST_STATE`, `RACK_MANAGER_COMMAND`, `CHASSIS_STATE` and `LIQUID_COOLING_INFO` into D-Bus without polling.
+- Reflect changes in `HOST_STATE`, `RACK_MANAGER_COMMAND` and `LIQUID_COOLING_INFO` into D-Bus without polling.
 - Publish host power transition requests into STATE_DB (`RACK_MANAGER_COMMAND`) for `bmcctld` to consume and track each command to its `DONE` or `FAILED` result.
 - Deliver leak detector and Switch-Host power state changes to Redfish event subscribers.
 - Expose the SONiC OEM `RackManager` actions and persist alerts and telemetry into STATE_DB (`RACK_MANAGER_ALERT`, `RACK_MANAGER_DATA`) following the platform DB schema.
@@ -398,7 +398,8 @@ The `sonic-dbus-bridge` architecture consists of the following key components:
 
 ##### 6.3.3.3 RedisStateSubscriber
 
-- Dedicated thread subscribed to STATE_DB keyspace notifications for `DEVICE_METADATA`, `CHASSIS_STATE`, `HOST_STATE|switch-host`, the `RACK_MANAGER_COMMAND|*` pattern (`PSUBSCRIBE`, so dynamic `CMD_<id>` keys are covered) and every `LIQUID_COOLING_INFO|<sensor>` discovered at startup.
+- Dedicated thread subscribed to STATE_DB keyspace notifications for `HOST_STATE|switch-host` and for the `RACK_MANAGER_COMMAND|*` and `LIQUID_COOLING_INFO|*` patterns (`PSUBSCRIBE`, so dynamic `CMD_<id>` keys and leak sensors added after startup are covered).
+- It also subscribes to the names `DEVICE_METADATA` and `CHASSIS_STATE`, but these two subscriptions never fire, because neither name is a STATE_DB key: `DEVICE_METADATA|localhost` is in CONFIG_DB and the chassis key is `CHASSIS_STATE|chassis0` (see [Restrictions](#9-restrictions--limitations)).
 - Requires Redis keyspace notifications to be enabled, which is the SONiC default.
 
 #### 6.3.4 D-Bus Export Components
@@ -530,7 +531,7 @@ During startup, BridgeApp loads configuration, connects to D-Bus, and initialize
 4. DBusExporter creates chassis, system, software and leak sensor objects. Each is registered in the ObjectMapper.
 5. StateManager reads `HOST_STATE|switch-host`, creates `/xyz/openbmc_project/state/host0` and `/xyz/openbmc_project/state/chassis0` with the mapped initial state and connects RedisStatePublisher to STATE_DB.
 6. RackManagerReceiver registers `/com/sonic/RackManager` and UserMgr creates the user objects (both non-fatal on failure).
-7. UpdateEngine starts in event-driven mode with StateManager attached, and RedisStateSubscriber subscribes to the STATE_DB keys and the `RACK_MANAGER_COMMAND|*` pattern. Failure to subscribe is fatal.
+7. UpdateEngine starts in event-driven mode with StateManager attached, and RedisStateSubscriber subscribes to `HOST_STATE|switch-host` and to the `RACK_MANAGER_COMMAND|*` and `LIQUID_COOLING_INFO|*` patterns. Failure to subscribe is fatal.
 8. The health report is logged and the event loop runs. supervisord then starts bmcweb.
 
 ![Startup sequence][Startup]
@@ -557,7 +558,7 @@ The HTTP and ObjectMapper flow stays the same, but the set of D-Bus objects behi
 
 1. A platform daemon writes a subscribed STATE_DB hash (for example `thermalctld` updates `LIQUID_COOLING_INFO|leakage1`).
 2. Redis publishes the keyspace event. RedisStateSubscriber re-reads the hash and calls `UpdateEngine::onRedisFieldChange` for each field.
-3. UpdateEngine compares with its cache and, only if something actually changed, rebuilds the InventoryModel (`CHASSIS_STATE`) or refreshes the single leak sensor (`LIQUID_COOLING_INFO`).
+3. UpdateEngine compares with its cache and, only if something actually changed, creates or refreshes the single leak sensor (`LIQUID_COOLING_INFO`).
 4. DBusExporter updates the D-Bus object. For leak sensors `set_property` emits `PropertiesChanged`.
 5. Subsequent bmcweb requests observe the new values, and bmcweb's leak monitor generates a Redfish event when `DetectorState` changed.
 
