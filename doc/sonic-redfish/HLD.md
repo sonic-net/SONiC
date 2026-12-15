@@ -151,7 +151,7 @@ Identifiers use the bmcweb defaults: the Manager is `bmc`, the ComputerSystem is
   - **Purpose**: Rack Manager controls the power state of the Switch-Host.
   - **Behaviour**: bmcweb writes the requested transition on the bridge's `State.Host` object (`State.Chassis` for `ForceOff`). `sonic-dbus-bridge` publishes a `RACK_MANAGER_COMMAND|CMD_<id>` row into STATE_DB which `bmcctld` executes. The resulting power state change comes back through `HOST_STATE|switch-host` and is pushed to event subscribers.
   - **Supported Reset Types**: `On` publishes `POWER_ON`, `ForceOff` publishes `POWER_OFF`, `GracefulShutdown` publishes `GRACEFUL_SHUT` and `PowerCycle` publishes `POWER_CYCLE`. Any other standard `ResetType` (`ForceOn`, `ForceRestart`, `GracefulRestart`, `Nmi`) is rejected with `400 Base.ActionParameterNotSupported`. A value outside the Redfish enum is rejected with `400 Base.ActionParameterUnknown`. Neither writes a `RACK_MANAGER_COMMAND` row. `ResetActionInfo` advertises only the four supported values.
-  - **Errors**: a full bridge command queue is reported as `409`, and a bridge that is not on the bus as `503` with `Retry-After`.
+  - **Errors**: a full bridge command queue is reported as `409`, and a bridge that is not on the bus as `503` with `Retry-After`. The bridge also serves the mTLS user lookup, so a request that arrives while the bridge is down can fail on that lookup first, with `401` or `500`. All three mean "retry later, no command was published".
 
 #### Rack Manager Alert and Telemetry (SONiC OEM)
 
@@ -578,7 +578,7 @@ The HTTP and ObjectMapper flow stays the same, but the set of D-Bus objects behi
    | `GracefulShutdown` | `host0` `RequestedHostTransition` = `State.Host.Transition.Off`            | `GRACEFUL_SHUT`                  |
    | `PowerCycle`       | `host0` `RequestedHostTransition` = `State.Host.Transition.Reboot`         | `POWER_CYCLE`                    |
 
-3. StateManager validates the transition and queues it. A full queue (10 entries) is refused with `xyz.openbmc_project.Common.Error.Unavailable`, which bmcweb reports as `409`. If the bridge is not on the bus at all, bmcweb answers `503` with `Retry-After`.
+3. StateManager validates the transition and queues it. A full queue (10 entries) is refused with `xyz.openbmc_project.Common.Error.Unavailable`, which bmcweb reports as `409`. If the bridge is not on the bus at all, bmcweb answers `503` with `Retry-After`. If the bridge is already down at the mTLS user lookup, the request fails there first with `401` or `500`, as for the OEM actions in [7.5](#75-rack-manager-alert-and-telemetry-flow).
 4. When no other command is in flight, StateManager maps the transition and RedisStatePublisher writes a new row:
 
    ```text
@@ -602,7 +602,7 @@ The HTTP and ObjectMapper flow stays the same, but the set of D-Bus objects behi
    | unrecognised                               | `ONLINE` / `OFFLINE` | `Running` / `Off`        |                      |                        |
    | unrecognised                               | unrecognised         | unchanged                |                      | none                   |
 
-7. On the `RACK_MANAGER_COMMAND|CMD_<id>` status notification the bridge logs `DONE` at NOTICE or `FAILED` at ERR and releases the action slot so the next queued request can be published. A command that reaches neither state within 600 s is logged at ERR and the slot is released anyway. The timeout only frees the bridge's slot. It does not cancel the command in `bmcctld`, which may still complete it later. The Rack Manager must therefore **re-read `PowerState`** (`GET /redfish/v1/Systems/system`) **before retrying** a reset after a `503`, a `409`, a slot timeout or a bridge restart, and only resend the request if the host is not already in (or transitioning to) the requested state. A `RACK_MANAGER_COMMAND` row that was pending before a bridge restart is no longer tracked by the bridge and is left to `bmcctld`.
+7. On the `RACK_MANAGER_COMMAND|CMD_<id>` status notification the bridge logs `DONE` at NOTICE or `FAILED` at ERR and releases the action slot so the next queued request can be published. A command that reaches neither state within 600 s is logged at ERR and the slot is released anyway. The timeout only frees the bridge's slot. It does not cancel the command in `bmcctld`, which may still complete it later. The Rack Manager must therefore **re-read `PowerState`** (`GET /redfish/v1/Systems/system`) **before retrying** a reset after a `503` (or the `401` / `500` of a bridge that is down), a `409`, a slot timeout or a bridge restart, and only resend the request if the host is not already in (or transitioning to) the requested state. A `RACK_MANAGER_COMMAND` row that was pending before a bridge restart is no longer tracked by the bridge and is left to `bmcctld`.
 8. bmcweb's `DbusHostStateMonitor` turns each `CurrentHostState` change into a `ResourceEvent.1.3` message (`Severity` `OK`, `OriginOfCondition` `/redfish/v1/Systems/system`) and `EventServiceManager` delivers it to every matching subscription. `GET /redfish/v1/Systems/system` reports the same state as `PowerState`.
 
 The state and `ResetType` tables are defined once in `sonic-dbus-bridge/include/host_state_mapping.hpp` and are covered by unit tests.
