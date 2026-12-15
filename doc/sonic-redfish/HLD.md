@@ -430,7 +430,7 @@ The `sonic-dbus-bridge` architecture consists of the following key components:
 
 ##### 6.3.4.4 RedisStatePublisher
 
-- Writes `RACK_MANAGER_COMMAND|CMD_<id>` rows (`command`, `status=PENDING`, `result`, `timestamp`) into STATE_DB following the platform DB schema.
+- Writes `RACK_MANAGER_COMMAND|CMD_<id>` rows (`command`, `status=PENDING`, `result`, `last_change_timestamp`) into STATE_DB following the platform DB schema.
 
 ##### 6.3.4.5 UserMgr
 
@@ -578,6 +578,8 @@ The HTTP and ObjectMapper flow stays the same, but the set of D-Bus objects behi
    | `GracefulShutdown` | `host0` `RequestedHostTransition` = `State.Host.Transition.Off`            | `GRACEFUL_SHUT`                  |
    | `PowerCycle`       | `host0` `RequestedHostTransition` = `State.Host.Transition.Reboot`         | `POWER_CYCLE`                    |
 
+   StateManager also accepts three D-Bus transitions that no `ResetType` sends: `State.Host.Transition.ForceWarmReboot` and `State.Host.Transition.PowerCycle` publish `POWER_CYCLE`, and `State.Chassis.Transition.On` publishes `POWER_ON`.
+
 3. StateManager validates the transition and queues it. A full queue (10 entries) is refused with `xyz.openbmc_project.Common.Error.Unavailable`, which bmcweb reports as `409`. If the bridge is not on the bus at all, bmcweb answers `503` with `Retry-After`. If the bridge is already down at the mTLS user lookup, the request fails there first with `401` or `500`, as for the OEM actions in [7.5](#75-rack-manager-alert-and-telemetry-flow).
 4. When no other command is in flight, StateManager maps the transition and RedisStatePublisher writes a new row:
 
@@ -586,10 +588,10 @@ The HTTP and ObjectMapper flow stays the same, but the set of D-Bus objects behi
    command               = GRACEFUL_SHUT
    status                = PENDING
    result                =
-   timestamp             = 2026-05-08T12:37:47.766120Z
+   last_change_timestamp = 2026-05-08T12:37:47.766120Z
    ```
 
-5. `bmcctld` picks up the pending command, moves `status` through `IN_PROGRESS` to `DONE` or `FAILED` (with a reason in `result`, for example `CRITICAL_LEAK_PRESENT`) and publishes the Switch-Host state to `HOST_STATE|switch-host`, as specified in [pmon-bmc-design.md](../bmc/sonicBMC/pmon-bmc-design.md).
+5. `bmcctld` picks up the pending command, moves `status` through `IN_PROGRESS` to `DONE` or `FAILED` and publishes the Switch-Host state to `HOST_STATE|switch-host`, as specified in [pmon-bmc-design.md](../bmc/sonicBMC/pmon-bmc-design.md). On `FAILED` the `result` field holds the reason: `POWER_DOWN_POLICY_CONFIGURED_EVENT_ACTIVE` when an active alert blocks a `POWER_ON`, `UNKNOWN_COMMAND` for a command `bmcctld` does not know, `ERROR` when the action itself failed, and `ABANDONED` for a command that a previous `bmcctld` run left `IN_PROGRESS`.
 6. On every `HOST_STATE|switch-host` notification the bridge re-reads the hash, maps it to `CurrentHostState` and emits `PropertiesChanged`. `CurrentPowerState` on `chassis0` follows (`On`, `Off`, `TransitioningToOn`, `TransitioningToOff`):
 
    | `device_power_state`                       | `device_status`      | `CurrentHostState`       | Redfish `PowerState` | Redfish event          |
@@ -697,7 +699,7 @@ The state and `ResetType` tables are defined once in `sonic-dbus-bridge/include/
 | `/redfish/v1/Systems/{SystemId}`                                                    | `Manufacturer`       | FRU > CONFIG_DB (4)      | EEPROM TLV `0x2B` / `DEVICE_METADATA\|localhost` | `manufacturer`  | `/xyz/openbmc_project/inventory/system/system0` | `xyz.openbmc_project.Inventory.Decorator.Asset`      | `Manufacturer`          |
 | `/redfish/v1/Systems/{SystemId}`                                                    | `Model`              | FRU > CONFIG_DB (4)      | EEPROM TLV `0x2E` / `DEVICE_METADATA\|localhost` | `platform`      | `/xyz/openbmc_project/inventory/system/system0` | `xyz.openbmc_project.Inventory.Decorator.Asset`      | `Model`                 |
 | `/redfish/v1/Systems/{SystemId}`                                                    | `PowerState`         | STATE_DB (6)             | `HOST_STATE\|switch-host`            | `device_power_state`, `device_status` | `/xyz/openbmc_project/state/host0` | `xyz.openbmc_project.State.Host`                        | `CurrentHostState`      |
-| `/redfish/v1/Systems/{SystemId}/Actions/ComputerSystem.Reset`                       | `ResetType`          | STATE_DB (6) (write)     | `RACK_MANAGER_COMMAND\|CMD_<id>`     | `command`, `status`, `result`, `timestamp` | `/xyz/openbmc_project/state/host0` (`chassis0` for `ForceOff`) | `xyz.openbmc_project.State.Host` (`State.Chassis` for `ForceOff`) | `RequestedHostTransition` (`RequestedPowerTransition`) |
+| `/redfish/v1/Systems/{SystemId}/Actions/ComputerSystem.Reset`                       | `ResetType`          | STATE_DB (6) (write)     | `RACK_MANAGER_COMMAND\|CMD_<id>`     | `command`, `status`, `result`, `last_change_timestamp` | `/xyz/openbmc_project/state/host0` (`chassis0` for `ForceOff`) | `xyz.openbmc_project.State.Host` (`State.Chassis` for `ForceOff`) | `RequestedHostTransition` (`RequestedPowerTransition`) |
 | `/redfish/v1/Systems/{SystemId}/Actions/ComputerSystem.Reset`                       | command result       | STATE_DB (6) (read)      | `RACK_MANAGER_COMMAND\|CMD_<id>`     | `status`, `result` | `/xyz/openbmc_project/state/host0`               | `xyz.openbmc_project.State.Host`                         | (logged, releases the action slot) |
 | **FIRMWARE INVENTORY**                                                              |                      |                          |                                      |                  |                                                    |                                                          |                         |
 | `/redfish/v1/UpdateService/FirmwareInventory/switch`                                | `Version`            | STATE_DB (6)             | `BMC_FW_INVENTORY\|SONIC_OS`         | `version`        | `/xyz/openbmc_project/software/switch`             | `xyz.openbmc_project.Software.Version`                   | `Version` (`Purpose=Host`) |
