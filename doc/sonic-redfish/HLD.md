@@ -50,6 +50,7 @@
 | --------- | ------------- | ------------- | ------------------------------------------- |
 | 0.1     | 10-Mar-2026 | Chinmoy Dey | Initial design document for sonic-redfish |
 | 0.2     | 09-Oct-2026 | Chinmoy Dey | Aligned with the sonic-redfish implementation. Covers `docker-sonic-redfish` packaging on host networking, the SONiC OEM `RackManager` alert and telemetry actions, leak detection resources and events, and the Switch-Host power state, control and event flow |
+| 0.3     | 15-Dec-2026 | Chinmoy Dey | Corrected statements that did not match the implementation: Managers endpoints, event `MessageId` format, leak sensor states, runtime subscriptions, error codes, the `RACK_MANAGER_COMMAND` row, container contents and the out-of-scope list |
 
 ### 1.1 Related documents
 
