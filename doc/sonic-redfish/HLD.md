@@ -185,6 +185,18 @@ Out of scope for this document (but possible future work):
 - Log services, event logs and firmware update workflows beyond `FirmwareInventory`.
 - Advanced thermal management and cooling optimization algorithms.
 
+The following standard Redfish resources and properties are not part of this design either. bmcweb is built with its default options, so a client that knows other bmcweb-based BMCs may expect them, but nothing on the SONiC BMC backs them and a client must not rely on them:
+
+- `ComputerSystem` `PowerRestorePolicy` and `PowerOnDelaySeconds`. The Switch-Host power-on delay is `power_on_delay` in CONFIG_DB `CHASSIS_MODULE|SWITCH-HOST` (see [pmon-bmc-design.md](../bmc/sonicBMC/pmon-bmc-design.md)).
+- `ComputerSystem` `LocationIndicatorActive` (identify LED).
+- `ComputerSystem` `GraphicalConsole`. Console access is the SONiC console on the BMC.
+- Setting the `Manager` `DateTime`.
+- The `Manager.ResetToDefaults` action.
+- `LeakDetector` reaction settings (`CriticalReactionType`, `ReactionDelaySeconds`). The leak policy is `LEAK_CONTROL_POLICY` in CONFIG_DB (see [pmon-bmc-design.md](../bmc/sonicBMC/pmon-bmc-design.md)).
+- `ComponentIntegrity` (SPDM attestation).
+- `Chassis` members other than `chassis`, for example a separate BMC board.
+- OEM actions of other BMC firmware.
+
 ## 3. Definitions / Abbreviations
 
 - **CONFIG_DB / STATE_DB** – SONiC Redis databases (index 4 and 6) containing configuration and runtime state on the BMC.
