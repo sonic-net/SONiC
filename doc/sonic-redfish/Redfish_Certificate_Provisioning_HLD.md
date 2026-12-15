@@ -260,7 +260,7 @@ One bmcweb condition must hold: bmcweb requests a client certificate only when n
 **Common name validation.** A certificate that the CA issued proves authenticity, but not that this particular client is meant to manage this BMC. The trusted common names are configured in CONFIG_DB, `REDFISH|certs` field `client_crt_cname`, as a comma separated list:
 
 - An entry without a wildcard matches exactly: `bmcweb` accepts only the common name `bmcweb`.
-- An entry of the form `*.example.com` matches any name ending in the remaining suffix, so it accepts `one.example.com` and `two.one.example.com`, but not `example.com` itself and not `example.com.edu`. A wildcard may only appear at the start of an entry. This is the same matching the SONiC REST API server performs for its client certificates.
+- An entry of the form `*.example.com` matches any name ending in the remaining suffix, so it accepts `one.example.com` and `two.one.example.com`, but not `example.com` itself and not `example.com.edu`. A wildcard may only appear at the start of an entry. This is the same rule the SONiC REST API server applies to one entry. The REST API server checks the common name of every certificate the client sends; here only the client (leaf) certificate is checked, because its common name is the identity bmcweb passes to the bridge. The bridge also removes white space around each entry of the list.
 - When the list is unset or empty, every common name is refused, as the SONiC REST API server does: being issued by the staged CA is not enough on its own.
 
 The list is read from CONFIG_DB on every request that needs a privilege: bmcweb asks `sonic-dbus-bridge` (`GetUserInfo`) before each such request, and the bridge reads `client_crt_cname` each time. Adding or removing a trusted name therefore takes effect on the next request, with no restart. This includes a client that is already connected: its next request is checked against the new list, and a removed name is answered with 403. The exception is the event stream (`/redfish/v1/EventService/SSE`), whose privilege is checked once when it is opened: a stream opened before a name was removed stays open until it is closed, and restarting bmcweb closes it. A failed read of the list refuses that request and is retried on the next.
@@ -561,7 +561,7 @@ Preconditions for this section: a valid trio is staged and `in_sync true`. This 
 
 1. `one.example.com` and `two.one.example.com` are accepted.
 2. `example.com` and `example.com.edu` are rejected: a wildcard matches names ending in the suffix, not the bare domain and not a longer unrelated domain.
-3. The same matching rules as the SONiC REST API server are observed.
+3. The same matching rules for an entry as in the SONiC REST API server are observed.
 
 **Test Case #3: An unset list refuses every common name**
 
