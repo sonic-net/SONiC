@@ -1913,47 +1913,50 @@ Ethernet1    Laser            False/                     False/                 
 #### 4.2.1 `show interfaces transceiver vdm PORT`
 
 This CLI shows the transceiver VDM and threshold values for a given port.
-The CLI will show VDM data for observables which are supported by the module vendor. If the module vendor does not support a particular observable, the CLI will not show data for that observable.
+The CLI will show VDM data for observables which are supported by the module vendor. Both VDM basic and statistic type observables will be displayed, and corresponding basic and statistic observables of the same field will be displayed in the same row (current, min, avg, max). For unsupported observables, the CLI will show `--` for the data.
+
 
 ```plaintext
 CLI output format:
 Current System Time: Day Mon DD HH:MM:SS YYYY
 Update interval: SS seconds
 Last updated: Day Mon DD HH:MM:SS YYYY
-                              High Alarm   High Warning   Low Warning   Low Alarm
-             Observable_Name  Threshold    Threshold      Threshold     Threshold
-Port         (Unit)           (Unit)       (Unit)         (Unit)        (Unit)
------------  ---------------  --------     --------       --------      --------
+
+<IFNAME>:
+    Parameter                   Unit    Lane    Current    Min        Avg        Max        Threshold    Threshold    Threshold    Threshold
+                                                Value                                       High         High         Low          Low
+                                                                                            Alarm        Warning      Warning      Alarm
+    --------------------------  ------  ------  ---------  ---------  ---------  ---------  -----------  -----------  -----------  -----------
 
 Example:
-admin@sonic#show interfaces transceiver vdm Ethernet1
-Current System Time: Wed Oct 17 03:46:41 2024
-Update interval: 10 seconds
-Last updated: Wed Oct 17 03:46:41 2024
-                    eSNR Media       High Alarm   High Warning   Low Warning   Low Alarm
-                    Input            Threshold    Threshold      Threshold     Threshold
-Port         Lane   (dB)             (dB)         (dB)           (dB)          (dB)
------------  -----  ---------------  --------     --------       --------      --------
-Ethernet1    1      23.480468        0            0              0             0
-             2      23.480468        0            0              0             0
-             3      23.480468        0            0              0             0
-             4      23.480468        0            0              0             0
-             5      23.480468        0            0              0             0
-             6      23.480468        0            0              0             0
-             7      23.480468        0            0              0             0
-             8      23.480468        0            0              0             0
-                    eSNR Media       High Alarm   High Warning   Low Warning   Low Alarm
-                    Output           Threshold    Threshold      Threshold     Threshold
-Port         Lane   (dB)             (dB)         (dB)           (dB)          (dB)
------------  -----  ---------------  --------     --------       --------      --------
-Ethernet1    1      23.480468        0            0              0             0
-             2      23.480468        0            0              0             0
-             3      23.480468        0            0              0             0
-             4      23.480468        0            0              0             0
-             5      23.480468        0            0              0             0
-             6      23.480468        0            0              0             0
-             7      23.480468        0            0              0             0
-             8      23.480468        0            0              0             0
+admin@sonic# show interfaces transceiver vdm Ethernet1
+Current System Time: Wed Jul 01 16:41:40 2026
+Update interval: 60 seconds
+Last updated: Wed Jul 01 16:41:16 2026
+
+Ethernet1:
+    Parameter                   Unit    Lane    Current    Min        Avg        Max        Threshold    Threshold    Threshold    Threshold
+                                                Value                                       High         High         Low          Low
+                                                                                            Alarm        Warning      Warning      Alarm
+    --------------------------  ------  ------  ---------  ---------  ---------  ---------  -----------  -----------  -----------  -----------
+    CD Long                     ps/nm   1       0.0        --         --         --         655340.0     655340.0     -655360.0    -655360.0
+    Errored Frames Media Input  N/A     1       0.0        0.0        0.0        0.0        1000.0       1.0          0.0          0.0
+    Errored Frames Host Input   N/A     1       0.0        0.0        0.0        0.0        1000.0       1.0          0.0          0.0
+    Errored Frames Host Input   N/A     2       0.0        0.0        0.0        0.0        1000.0       1.0          0.0          0.0
+    Errored Frames Host Input   N/A     3       0.0        0.0        0.0        0.0        1000.0       1.0          0.0          0.0
+    Errored Frames Host Input   N/A     4       0.0        0.0        0.0        0.0        1000.0       1.0          0.0          0.0
+    Laser Temperature           C       1       37.141     --         --         --         80.0         75.0         0.0          -5.0
+    Modulator Bias XI           %       1       42.843     --         --         --         99.001       95.0         5.0          0.999
+    Modulator Bias XP           %       1       68.826     --         --         --         99.001       95.0         5.0          0.999
+    Modulator Bias XQ           %       1       86.902     --         --         --         99.001       95.0         5.0          0.999
+    Modulator Bias YI           %       1       27.466     --         --         --         99.001       95.0         5.0          0.999
+    Modulator Bias YP           %       1       71.037     --         --         --         99.001       95.0         5.0          0.999
+    Modulator Bias YQ           %       1       48.985     --         --         --         99.001       95.0         5.0          0.999
+    Pre-FEC BER Media Input     N/A     1       1.250E-04  7.700E-05  1.230E-04  1.460E-04  1.250E-02    1.100E-02    0.0          0.0
+    Pre-FEC BER Host Input      N/A     1       0.0        0.0        0.0        2.340E-11  1.000E-05    1.000E-06    0.0          0.0
+    Pre-FEC BER Host Input      N/A     2       1.000E+00  1.000E+00  1.000E+00  1.000E+00  1.000E-05    1.000E-06    0.0          0.0
+    Pre-FEC BER Host Input      N/A     3       1.000E+00  1.000E+00  1.000E+00  1.000E+00  1.000E-05    1.000E-06    0.0          0.0
+    Pre-FEC BER Host Input      N/A     4       1.000E+00  1.000E+00  1.000E+00  1.000E+00  1.000E-05    1.000E-06    0.0          0.0
 .
 .
 .
@@ -1963,97 +1966,103 @@ Upto all observables supported by the module vendor
 #### 4.2.2 `show interfaces transceiver vdm flag PORT`
 
 This CLI shows the transceiver VDM flags for a given port.
-For a given observable, the CLI will show data only for only 1 lane if one or more lanes has a flag set to true. If none of the lanes have a flag set to true, no data will be shown for that observable.
-The `--detail` option can be used to show the data for all lanes and observables irrespective of the flag status. Please refer to the next section for the details on the usage of this option.
 
 ```plaintext
 CLI output format:
 Current System Time: Day Mon DD HH:MM:SS YYYY
 Update interval: SS seconds
 Last updated: Day Mon DD HH:MM:SS YYYY
-                              High Alarm                 High Warning               Low Warning                Low Alarm
-                              Flag/                      Flag/                      Flag/                      Flag/
-                              Change Count/              Change Count/              Change Count/              Change Count/
-                              Last Set Time/             Last Set Time/             Last Set Time/             Last Set Time/
-Port         Observable_Name  Last Clear Time            Last Clear Time            Last Clear Time            Last Clear Time
------------  ---------------  ---------------  ---------------  ---------------  ---------------
+
+<IFNAME>:
+    Parameter                   Lane    High Alarm    High Warning    Low Warning    Low Alarm
+                                        Flag          Flag            Flag           Flag
+    --------------------------  ------  ------------  --------------  -------------  -----------
 
 Example:
-admin@sonic#show interfaces transceiver vdm flag Ethernet1
-Current System Time: Wed Oct 17 03:46:41 2024
-Update interval: 10 seconds
-Last updated: Wed Oct 17 03:46:41 2024
-                              High Alarm                 High Warning               Low Warning                Low Alarm
-                              Flag/                      Flag/                      Flag/                      Flag/
-                              Change Count/              Change Count/              Change Count/              Change Count/
-                              Last Set Time/             Last Set Time/             Last Set Time/             Last Set Time/
-Port         Observable_Name  Last Clear Time            Last Clear Time            Last Clear Time            Last Clear Time
------------  ---------------  -------------------------  -------------------------  -------------------------  -------------------------
-Ethernet1    Laser Temp Media True/                      False/                     False/                     False/
-             Lane 1           1/                         0/                         2/                         0/
-                              Wed Oct 16 03:46:41 2024/  never/                     Wed Oct 16 02:46:41 2024   never/
-                              never                      never/                     Wed Oct 16 03:46:41 2024   never
-Ethernet1   PAM4 Level        False                      True                       False/                     False/
-            Transition        0/                         1/                         0/                         0/
-            Media Input       never/                     Wed Oct 16 03:46:41 2024/  never/                     never/
-            Lane 2            never                      never                      never                      never
+admin@sonic# show interfaces transceiver vdm flag Ethernet1
+Current System Time: Wed Jul 01 16:48:14 2026
+Update interval: 60 seconds
+Last updated: Wed Jul 01 16:47:46 2026
+
+Ethernet1:
+    Parameter                   Lane    High Alarm    High Warning    Low Warning    Low Alarm
+                                        Flag          Flag            Flag           Flag
+    --------------------------  ------  ------------  --------------  -------------  -----------
+    CD Long                     1       False         False           False          False
+    Errored Frames Media Input  1       False         False           False          False
+    Errored Frames Host Input   1       False         False           False          False
+    Errored Frames Host Input   2       False         False           False          False
+    Errored Frames Host Input   3       False         False           False          False
+    Errored Frames Host Input   4       False         False           False          False
+    Laser Temperature           1       False         False           False          False
+    Modulator Bias XI           1       False         False           False          False
+    Modulator Bias XP           1       False         False           False          False
+    Modulator Bias XQ           1       False         False           False          False
+    Modulator Bias YI           1       False         False           False          False
+    Modulator Bias YP           1       False         False           False          False
+    Modulator Bias YQ           1       False         False           False          False
+    Pre-FEC BER Media Input     1       False         False           False          False
+    Pre-FEC BER Host Input      1       False         False           False          False
+    Pre-FEC BER Host Input      2       False         False           False          False
+    Pre-FEC BER Host Input      3       False         False           False          False
+    Pre-FEC BER Host Input      4       False         False           False          False
 .
 .
 .
-Upto all observables with at least one lane having a flag set to true
+Upto all observables supported by the module vendor
 ```
 
 ##### 4.2.2.1 VDM flags dump using the `--detail` option
 
-With the `--detail` option, the VDM data for all types of observables will be displayed. With this option, the CLI will show data for all lanes and supported observables (irrespective of the flag status). For unsupported observables, the CLI will show `N/A` for the data.
+The `--detail` option can be used to show the flag, Change Count, Last Set Time and Last Clear Time for all observables supported by the module.
 
 ```plaintext
-admin@sonic#show interfaces transceiver vdm flag Ethernet1 --detail
-Current System Time: Wed Oct 17 03:46:41 2024
-Update interval: 10 seconds
-Last updated: Wed Oct 17 03:46:41 2024
-                              High Alarm                 High Warning               Low Warning                Low Alarm
-                              Flag/                      Flag/                      Flag/                      Flag/
-                              Change Count/              Change Count/              Change Count/              Change Count/
-                              Last Set Time/             Last Set Time/             Last Set Time/             Last Set Time/
-Port         Observable_Name  Last Clear Time            Last Clear Time            Last Clear Time            Last Clear Time
------------  ---------------  -------------------------  -------------------------  -------------------------  -------------------------
-Ethernet1    Laser Temp Media True/                      False/                     False/                     False/
-             Lane 1           1/                         0/                         2/                         0/
-                              Wed Oct 16 03:46:41 2024/  never/                     Wed Oct 16 02:46:41 2024   never/
-                              never                      never/                     Wed Oct 16 03:46:41 2024   never
-Ethernet1    Laser Temp Media False/                     False/                     False/                     False/
-             Lane 2           0/                         0/                         0/                         0/
-                              never/                     never/                     never/                     never/
-                              never                      never/                     never                      never
-Ethernet1    Laser Temp Media False/                     False/                     False/                     False/
-             Lane 3           0/                         0/                         0/                         0/
-                              never/                     never/                     never/                     never/
-                              never                      never/                     never                      never
-Ethernet1    Laser Temp Media False/                     False/                     False/                     False/
-             Lane 4           0/                         0/                         0/                         0/
-                              never/                     never/                     never/                     never/
-                              never                      never/                     never                      never
-Ethernet1    Laser Temp Media False/                     False/                     False/                     False/
-             Lane 5           0/                         0/                         0/                         0/
-                              never/                     never/                     never/                     never/
-                              never                      never/                     never                      never
-Ethernet1    Laser Temp Media False/                     False/                     False/                     False/
-             Lane 6           0/                         0/                         0/                         0/
-                              never/                     never/                     never/                     never/
-                              never                      never/                     never                      never
-Ethernet1    Laser Temp Media False/                     False/                     False/                     False/
-             Lane 7           0/                         0/                         0/                         0/
-                              never/                     never/                     never/                     never/
-                              never                      never/                     never                      never
-Ethernet1    Laser Temp Media False/                     False/                     False/                     False/
-             Lane 8           0/                         0/                         0/                         0/
-                              never/                     never/                     never/                     never/
-                              never                      never/                     never                      never
+admin@sonic# show interfaces transceiver vdm flag --detail Ethernet1
+Current System Time: Wed Jul 01 16:55:35 2026
+Update interval: 60 seconds
+Last updated: Wed Jul 01 16:55:16 2026
+
+Ethernet1:
+    Parameter       Lane    Detail        High Alarm        High Warning      Low Warning    Low Alarm
+    --------------  ------  ------------  ----------------  ----------------  -------------  -----------
+    CD Long         1       Flag          False             False             False          False
+                            Change Count  0                 0                 0              0
+                            Last Set      never             never             never          never
+                            Last Clear    never             never             never          never
+
+    Errored Frames  1       Flag          False             False             False          False
+    Media Input             Change Count  2                 2                 0              0
+                            Last Set      6 days, 23 hours  6 days, 23 hours  never          never
+                            Last Clear    6 days, 23 hours  6 days, 23 hours  never          never
+
+    Errored Frames  1       Flag          False             False             False          False
+    Host Input              Change Count  2                 2                 0              0
+                            Last Set      6 days, 23 hours  6 days, 23 hours  never          never
+                            Last Clear    6 days, 23 hours  6 days, 23 hours  never          never
+
+    Errored Frames  2       Flag          False             False             False          False
+    Host Input              Change Count  0                 0                 0              0
+                            Last Set      never             never             never          never
+                            Last Clear    never             never             never          never
+
+    Errored Frames  3       Flag          False             False             False          False
+    Host Input              Change Count  0                 0                 0              0
+                            Last Set      never             never             never          never
+                            Last Clear    never             never             never          never
+
+    Errored Frames  4       Flag          False             False             False          False
+    Host Input              Change Count  0                 0                 0              0
+                            Last Set      never             never             never          never
+                            Last Clear    never             never             never          never
+
+    Laser           1       Flag          False             False             False          False
+    Temperature             Change Count  0                 0                 0              0
+                            Last Set      never             never             never          never
+                            Last Clear    never             never             never          never
 .
 .
 .
-Upto all observables for all lanes
+Upto all observables supported by the module vendor
 ```
 
 ### 4.3 CLI Commands for transceiver status monitoring
@@ -2221,8 +2230,8 @@ The `DomInfoUpdateTask` thread is responsible for updating the dynamic diagnosti
 
 1. **Periodic update of the diagnostic information:**
     - The `DomInfoUpdateTask` thread periodically updates the diagnostic information for all the ports.
-    - The update period interval can be retrieved by reading the `dom_info_update_periodic_secs` field from the `/usr/share/sonic/device/{platform}/pmon_daemon_control.json` file.
-    - If this field or the file is absent, the default timer value is 0 seconds.
+    - The update period interval is configured via the `--dom_update_interval` command-line argument passed to the `xcvrd` daemon. The value is an integer specifying the interval in seconds. If not specified, the default interval is `DEFAULT_DOM_INFO_UPDATE_PERIOD_SECS` (60 seconds).
+    - If set to 0, the diagnostic information will be updated continuously without any delay between polling cycles.
 
 2. **Link change event:**
     - Only the **flag-related diagnostic information** is updated for a port when a link change event is detected by the `DomInfoUpdateTask` thread. Further details on the tables updated during a link change event are provided in the `Diagnostic Information Update During Link Change Event` section.
@@ -2233,14 +2242,15 @@ The `DomInfoUpdateTask` thread is responsible for updating the dynamic diagnosti
 #### 5.2.1 High-Level Steps for Updating Dynamic Diagnostic Information
 
 1. The `DomInfoUpdateTask` thread is created by the `xcvrd` process.
-2. The `dom_info_update_periodic_secs` value is retrieved from the `pmon_daemon_control.json` file to determine the interval for updating the diagnostic information for all the ports. If the `dom_info_update_periodic_secs` field is absent or set to 0, the diagnostic information will be updated continuously without any delay between updates.
-3. The `DomInfoUpdateTask` thread starts polling for the diagnostic information of the ports in a sequential manner:
-    - It first checks if the `dom_info_update_periodic_secs` value is set. If not, it defaults to 0 seconds.
-    - The thread then enters a loop that continues until the `task_stopping_event` is set.
-    - Within the loop, it checks if the current time has exceeded the `expiration_time`. If so, it sets a flag to update all diagnostic information in the database.
-    - It iterates over all physical ports, handling any port update events for ports that have undergone a link change and updating the flag-related tables accordingly.
-    - If the flag to update all diagnostic information is set, it reads the diagnostic information for the current port.
-    - After processing all ports, it resets the flag and updates the `expiration_time` to the current time plus the `dom_info_update_periodic_secs` interval.
+2. The `dom_update_interval` value (an integer in seconds) is passed to the `DomInfoUpdateTask` constructor via the `--dom_update_interval` command-line argument to `xcvrd`. This determines the interval for updating the diagnostic information for all the ports. If not specified, the default interval of `DEFAULT_DOM_INFO_UPDATE_PERIOD_SECS` (60 seconds) is used. If set to 0, the diagnostic information will be updated continuously without any delay between updates.
+3. The `DomInfoUpdateTask` thread polls the diagnostic information of the ports in a sequential manner:
+    - The thread enters a loop that continues until the `task_stopping_event` is set.
+    - Within the loop, it first handles any port configuration change events (port add/remove).
+    - It then enters an inner wait loop that calls `check_port_update()` with a `PORT_UPDATE_EVENT_SELECT_TIMEOUT_MSECS` (1000ms) timeout. This inner loop continues until the next periodic update time (`next_periodic_db_update_time`) is reached or the stop event is set. This ensures link change events are handled promptly while waiting for the next DOM polling cycle.
+    - Once the periodic update time is reached, the loop start time (`dom_loop_start_time`) is captured.
+    - It iterates over all physical ports; for each port, it calls `check_port_update()` with a `PORT_UPDATE_EVENT_SELECT_TIMEOUT_FAST_MSECS` (10ms) timeout to minimize DOM polling delays while still handling port change events.
+    - For each port, it reads and updates the diagnostic information.
+    - After processing all ports, it updates the `next_periodic_db_update_time` to `dom_loop_start_time + dom_update_interval`. Using the loop start time (rather than the post-processing time) ensures consistent polling intervals regardless of how long per-port processing takes.
 
 The following steps are performed to update all diagnostic information for a port:
 
@@ -2256,32 +2266,57 @@ The following steps are performed to update all diagnostic information for a por
     3. Update the VDM flag, change count, and time-related tables by comparing the current data with the previous data.
     4. Unfreeze the statistics by calling the CMIS API (`unfreeze_vdm_stats`) and wait for `UnfreezeDone` by calling `get_vdm_unfreeze_status`. The wait will continue until 1s (defined through `MAX_VDM_FREEZE_UNFREEZE_TIME_MSECS`) or until the `UnfreezeDone` bit is set. If the `UnfreezeDone` bit is not set within the timeout, an error message will be displayed.
 
+**Port Update Processing via `check_port_update()`:**
+
+Link change event detection and the subsequent flag-table update are encapsulated in the `check_port_update(timeout)` method, which is invoked from multiple points in the pseudo code below. This method:
+1. Calls `handle_port_update_event(timeout)` to poll for port update events, waiting up to `timeout` milliseconds.
+2. Iterates over `link_change_affected_ports` (the dictionary tracking ports with pending link-change-driven updates; see section 5.2.2 for details) and triggers `update_port_db_diagnostics_on_link_change()` for any port whose scheduled update time has elapsed.
+
+A two-tier timeout strategy is used to balance responsiveness with polling throughput:
+- **`PORT_UPDATE_EVENT_SELECT_TIMEOUT_MSECS` (1000ms)**: Used in the inner wait loop between DOM polling cycles. This allows port change events to be processed promptly without busy-waiting.
+- **`PORT_UPDATE_EVENT_SELECT_TIMEOUT_FAST_MSECS` (10ms)**: Used once per physical port during the active DOM polling loop. This minimizes the time added by port event handling during each iteration, allowing a fully-populated switch to complete a polling cycle within the target `dom_update_interval`.
+
 Pseudo code:
 
 ```python
-# Retrieve the update period interval
-dom_info_update_periodic_secs = parse_field_from_pmon_daemon_control('dom_info_update_periodic_secs')
-if dom_info_update_periodic_secs is None:
-    dom_info_update_periodic_secs = 0
+# dom_update_interval is configured via the --dom_update_interval CLI argument
+# (default: DEFAULT_DOM_INFO_UPDATE_PERIOD_SECS = 60 seconds)
+dom_info_update_periodic_secs = self.dom_update_interval
 
 next_periodic_db_update_time = time.time() + dom_info_update_periodic_secs
 
 while not dom_mgr.task_stopping_event.is_set():
-    if next_periodic_db_update_time <= time.time():
-        is_periodic_db_update_needed = True
+    handle_port_config_change()
+
+    # Wait for the next periodic update time, processing port change events
+    # with a 1000ms timeout between checks
+    stopping_event = False
+    while not stopping_event:
+        is_periodic_db_update_needed = next_periodic_db_update_time <= time.time()
+        if is_periodic_db_update_needed:
+            break
+        check_port_update(PORT_UPDATE_EVENT_SELECT_TIMEOUT_MSECS)  # 1000ms
+        if task_stopping_event.is_set():
+            stopping_event = True
+            break
+
+    if stopping_event:
+        break
+
+    # Capture loop start time to ensure consistent polling intervals
+    dom_loop_start_time = time.time()
 
     for physical_port, logical_ports in self.port_mapping.physical_to_logical.items():
-        if has_link_status_changed_for_any_port():
-            # After 1s post link change event, update the flag-related tables
-            # for the affected ports
-            update_flag_related_tables(ports_going_through_link_change)
+        # Use a fast 10ms timeout during DOM polling to minimize per-port delay
+        check_port_update(PORT_UPDATE_EVENT_SELECT_TIMEOUT_FAST_MSECS)  # 10ms
 
-        if is_periodic_db_update_needed:
-            read_diagnostic_info(physical_port)
+        if task_stopping_event.is_set():
+            break
 
-    if is_periodic_db_update_needed:
-        next_periodic_db_update_time = time.time() + dom_info_update_periodic_secs
-        is_periodic_db_update_needed = False
+        read_diagnostic_info(physical_port)
+
+    # Schedule next poll from loop start time for consistent intervals
+    next_periodic_db_update_time = dom_loop_start_time + dom_info_update_periodic_secs
 ```
 
 #### 5.2.2 Link Change Event Detection
