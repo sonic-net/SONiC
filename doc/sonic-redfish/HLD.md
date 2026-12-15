@@ -250,7 +250,7 @@ At a high level, `sonic-dbus-bridge`:
 
 - Event-driven updates with typical propagation latency below 1 second.
 - Robust startup when some data sources (FRU, platform.json, Redis, `HOST_STATE`) are missing.
-- No blocking operations in the D-Bus dispatch path. Redis writes for Rack Manager payloads happen on a worker thread with a bounded queue.
+- No long blocking operations in the D-Bus dispatch path. Redis writes for Rack Manager payloads happen on a worker thread with a bounded queue. Two short synchronous Redis calls stay on the event loop: the CONFIG_DB read of the trusted common names in `GetUserInfo`, and the `HMSET` that publishes a `RACK_MANAGER_COMMAND` row.
 - Deterministic, reproducible builds (pinned bmcweb and sdbusplus revisions).
 
 ### 5.3 Compatibility & Out-of-Scope Items
@@ -390,8 +390,8 @@ The `sonic-dbus-bridge` architecture consists of the following key components:
 
 ##### 6.3.3.1 InventoryModelBuilder
 
-- Merges data from Redis, FRU and platform.json into a single `InventoryModel` and tracks the source of each field.
-- Precedence: chassis identity fields use CONFIG_DB `DEVICE_METADATA` > FRU > platform.json > `Unknown`. System identity fields use FRU > CONFIG_DB > `Unknown`. The base MAC comes from CONFIG_DB `mac` only.
+- Merges data from Redis, FRU and platform.json into a single `InventoryModel` and tracks the source of the chassis identity fields.
+- Precedence: chassis `SerialNumber` and `Manufacturer` use CONFIG_DB `DEVICE_METADATA` > FRU > `Unknown`. Chassis `Model` uses CONFIG_DB `model` > CONFIG_DB `platform` > FRU > `Unknown`. Chassis `PartNumber` uses CONFIG_DB `part_number` > FRU > platform.json > CONFIG_DB `hwsku` > `Unknown`, and is the only field that falls back to platform.json. System identity fields use FRU > CONFIG_DB > `Unknown`. The base MAC comes from CONFIG_DB `mac` only.
 
 ##### 6.3.3.2 UpdateEngine
 
@@ -423,7 +423,7 @@ The `sonic-dbus-bridge` architecture consists of the following key components:
 
 ##### 6.3.4.2 ObjectMapperService
 
-- Minimal in-process implementation of `xyz.openbmc_project.ObjectMapper` (`GetObject`, `GetSubTree`, `GetSubTreePaths`) with every object exported by the bridge registered, so bmcweb can discover them.
+- Minimal in-process implementation of `xyz.openbmc_project.ObjectMapper` (`GetObject`, `GetSubTree`, `GetSubTreePaths`) with every object exported by the bridge registered, so bmcweb can discover them. `GetAssociatedSubTreePaths` is also present and always returns an empty list, because the bridge creates no association objects.
 
 ##### 6.3.4.3 StateManager
 
@@ -497,7 +497,7 @@ The `sonic-dbus-bridge` is organized into distinct functional blocks, each with 
 
 #### 7.1.3 Data Consolidation and Modeling
 
-- **InventoryModelBuilder** merges information from multiple sources using the per-field precedence rules in [6.3.3](#633-model-and-update-components) and tracks data provenance for each field.
+- **InventoryModelBuilder** merges information from multiple sources using the per-field precedence rules in [6.3.3](#633-model-and-update-components) and tracks data provenance for the chassis identity fields.
 - The resulting unified InventoryModel provides a single source of truth for chassis, system, firmware and leak sensor properties.
 
 #### 7.1.4 Change Detection and Synchronization
