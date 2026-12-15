@@ -571,6 +571,10 @@ Other actions:
 | Update bot settings: stop edits to Python locks alone (`sonic-pipelines`) | After P7, H4, H9, G2 | `sonic-pipelines` maintainers |
 | Remove `sonic-swss-common`'s public Rust targets that released modules still use | After R11 | `sonic-swss-common` maintainers |
 
+Open questions:
+
+- **Compiler sysroot drift between Make and Bazel ([7.5](#75-debian-packages)).** Between `sonic-build-infra` releases, Bazel can compile against older `-dev` packages (for example `libc6-dev`, `linux-libc-dev`) than Make's build container. D2 flags this without failing. This design relies on Debian's ABI stability within a stable release and adds no binary equivalence check (such as the one in [sonic-buildimage#28005](https://github.com/sonic-net/sonic-buildimage/pull/28005)). Revisit if a runtime failure is traced to this drift, or if Bazel starts linking a sysroot library statically.
+
 ### 15. References
 
 | Practice in this design | Source | What it says |
