@@ -190,9 +190,13 @@ The programs start in dependency order via `dependent_startup`:
 rsyslogd
   -> sonic-dbus-bridge
   -> stage-credentials (--once, runs and exits)
-       -> bmcweb (--guard, waits for stage-credentials to finish)
        -> credentials-watcher (--watch)
+
+sonic-dbus-bridge running + stage-credentials exited
+  -> bmcweb (--guard)
 ```
+
+`sonic-dbus-bridge` and `stage-credentials` both wait only for `rsyslogd`, so they start at the same time.
 
 `stage-credentials` must finish before bmcweb starts, so that a box that already has provisioned certs comes up with the real certificate on the very first bmcweb start. The watcher also waits for it, so the two never stage concurrently at boot.
 
@@ -368,7 +372,7 @@ sonic-db-cli STATE_DB hgetall 'REDFISH_CERT_STATUS|global'
 
 **Certificate rotation.** New versioned files are written and the stable symlinks repointed. If the watcher looks mid-rotation, the pair guard skips the pass. On the consistent pair, the fingerprint differs from the stamp, so it re-stages and bounces bmcweb. The restart closes every connection and with it every mTLS session; a client reconnects and is authenticated again from its certificate. The served serial changes; STATE_DB returns to `in_sync true` with the new fingerprints.
 
-**Container restarts (certificates already provisioned).** The oneshot stages before bmcweb's first start (or finds everything already matching and does nothing), so bmcweb comes up directly with the real certificate. No self-signed phase.
+**Container restarts (certificates already provisioned).** The oneshot stages before bmcweb's first start, so bmcweb comes up directly with the real certificate. No self-signed phase.
 
 **bmcweb alone restarts.** Every start passes the guard: staged cert valid, gate passes, bmcweb `exec`s. If the staged files are absent (for example after a container recreate), the guard re-stages from source first. On a provisioned unit with no valid cert available anywhere, the start is refused.
 
