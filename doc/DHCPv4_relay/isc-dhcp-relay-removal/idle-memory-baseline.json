@@ -1,0 +1,69 @@
+{
+  "measured_on": "2026-12-14",
+  "image_id": "sha256:5063fc75c969f6a89b9ef1636b22388a31ecd2ff7fb5e0a1e689ce273438358e",
+  "binary_sha256": {
+    "/usr/sbin/dhcp4relay": "349c7418294db6bec3181241f50b0b750ee5f378dfb49ee2ce07d14c6eec57c3",
+    "/usr/sbin/dhcrelay": "cacd5f7bcbd5a071ec76b3983096069595bed3cfe78483dd8bfe974ed011c48f"
+  },
+  "environment": {
+    "docker_network": "none",
+    "capabilities_added": [
+      "NET_ADMIN",
+      "NET_RAW"
+    ],
+    "redis": "private instance inside probe container",
+    "helpers_per_vlan": 1,
+    "member_ports_per_vlan": 1,
+    "traffic": "none",
+    "startup_wait_seconds": 4,
+    "samples": 3,
+    "sample_spacing_seconds": 0.5,
+    "native_snapshot_count_verified": true
+  },
+  "scope": "Idle relay-process PSS and RSS only. Excludes container services, Redis, kernel allocations and traffic load. Existing image, not a removal image.",
+  "results": [
+    {
+      "mode": "isc",
+      "vlans": 1,
+      "processes": 1,
+      "median_rss_kib": 3780,
+      "median_pss_kib": 2575
+    },
+    {
+      "mode": "sonic",
+      "vlans": 1,
+      "processes": 1,
+      "median_rss_kib": 9188,
+      "median_pss_kib": 7269
+    },
+    {
+      "mode": "isc",
+      "vlans": 8,
+      "processes": 8,
+      "median_rss_kib": 30896,
+      "median_pss_kib": 9623
+    },
+    {
+      "mode": "sonic",
+      "vlans": 8,
+      "processes": 1,
+      "median_rss_kib": 9200,
+      "median_pss_kib": 7276
+    },
+    {
+      "mode": "isc",
+      "vlans": 32,
+      "processes": 32,
+      "median_rss_kib": 125548,
+      "median_pss_kib": 33275
+    },
+    {
+      "mode": "sonic",
+      "vlans": 32,
+      "processes": 1,
+      "median_rss_kib": 9748,
+      "median_pss_kib": 7856
+    }
+  ],
+  "image_kind": "local development image"
+}
