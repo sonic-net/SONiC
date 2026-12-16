@@ -591,7 +591,7 @@ Open questions:
 | # | PR | Repo | Change | Merge after | Can merge alongside |
 |---|----|------|--------|-------------|---------------------|
 | P10 | [#31742](https://github.com/sonic-net/sonic-buildimage/pull/31742) (draft) | `sonic-buildimage` | The gNOI generator joins the runtime lock at 1.85.4 and P8's generator lock goes; build containers move to `grpcio-tools` 1.85.4 (P10e makes `sonic-ycabled` accept it); `docker-sonic-mgmt` takes `protobuf` 7 | P8, P10c, P10e; a snappi release that accepts `protobuf` 7 (open-traffic-generator/snappi#275) | P6, P7, H, R |
-| P10b | [sonic-platform-daemons#1038](https://github.com/sonic-net/sonic-platform-daemons/pull/1038) (draft) | `sonic-platform-daemons` | `sonic-ycabled`'s generator moves to `grpcio-tools` 1.85.4 | P10 and its build container images; P10e | Everything else |
+| P10b | [sonic-platform-daemons#1038](https://github.com/sonic-net/sonic-platform-daemons/pull/1038) (draft) | `sonic-platform-daemons` | `sonic-ycabled`'s generator moves to `grpcio-tools` 1.85.4 | P10 and its build container images; P10e; the `tests/bazel` archive moves to a `sonic-buildimage` commit with P8's lock | Everything else |
 
 ### 15. References
 
