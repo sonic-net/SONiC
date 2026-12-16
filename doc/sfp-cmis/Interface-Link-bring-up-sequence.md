@@ -218,7 +218,7 @@ The SI notification gates the administrative bring-up of a port. For a front-pan
 Only an up-transition on a currently-down MAC is gated. A port that is already admin-up — for example one retained across a warm reboot — is never deferred or bounced by the gate.
 
 The gate never leaves a present, readable module waiting forever — every case reaches a terminal value or is a deliberate hold:
-  - **xcvrd not expected** (`skip_xcvrd` in `pmon_daemon_control.json`): the port is never gated.
+  - **xcvrd not expected** (`skip_xcvrd` in `pmon_daemon_control.json`, or `FEATURE|pmon` state `disabled`/`always_disabled`): the port is never gated.
   - **No media settings apply** (passive copper, manager off, no `media_settings.json`): xcvrd publishes `SI_SETTINGS_UNAVAIL` and the port comes up without SI serdes programming.
   - **Present module whose EEPROM cannot be read** (`get_transceiver_info()` returns `None`, or an SFP/EEPROM read error): xcvrd keeps the port in its retry set and, once `SI_EEPROM_GIVEUP_HOLD_SECS` (~60 s, one retry interval) has elapsed since the first failed read, publishes `SI_SETTINGS_UNAVAIL` so the port comes up without SI serdes programming while xcvrd keeps retrying. `UNAVAIL` is soft — a later successful read upgrades the port to `SI_SETTINGS_NOTIFIED`.
   - **Empty cage**: no module means no notification, so the port stays deferred until a transceiver is inserted (which then publishes `NOTIFIED`/`UNAVAIL`). This is intentional — a port with no module carries no traffic — not a fault.
@@ -256,11 +256,11 @@ flowchart TD
 > - **Hot transceiver swap** (the common case): removal publishes `SI_SETTINGS_DEFAULT`, which re-arms the gate but leaves the MAC admin-up (config intent is unchanged). The new module's `SI_SETTINGS_NOTIFIED` then programs serdes on the still-up MAC, which bounces the link.
 > - **Late EEPROM read**: a port published as `SI_SETTINGS_UNAVAIL` (up on existing serdes) is later read successfully and upgraded to `SI_SETTINGS_NOTIFIED`, applying the correct serdes.
 >
-> In both cases the serdes write bounces the link once; the resulting host_tx_ready transition re-notifies xcvrd, so the CMIS bring-up sequence is still honoured. host_tx_ready is driven by the ASIC TX-ready signal, not forced by the gate, so a single bounce yields a single notification to xcvrd.
+> In both cases the serdes write bounces the link once. Whether that bounce re-runs the CMIS datapath init depends on how `host_tx_ready` is driven. On platforms with ASIC host_tx_ready sync (`m_cmisModuleAsicSyncSupported`) the field follows the ASIC TX-ready signal, so the bounce produces a clean `false`→`true` transition and xcvrd re-runs the CMIS bring-up. Without that capability, `setPortAdminStatus()` writes `host_tx_ready=false` before the admin-down and `true` after the admin-up; if both writes land before xcvrd reads the table, xcvrd sees only the unchanged `true`, drops it, and CMIS does not re-init after the serdes change. That coalescing is a limitation of the non-sync path, independent of the gate — the gate itself never writes `host_tx_ready`.
 
 ## Behavior across restart and reboot
 
-- **Warm reboot** — STATE_DB and APPL_DB PORT_TABLE are retained. The retained `si_settings_notification` means xcvrd does not re-publish, and OA, during its warm-restore stage, records the port as notified and replays the serdes like any other attribute while skipping only the pre-serdes MAC bounce. The replayed values match what the ASIC already runs, so the `PORT_SERDES` object stays consistent in the temporary view and APPLY_VIEW applies no change; the MAC stays up. No re-initialization, no link flap. (Skipping the serdes replay instead would leave the `PORT_SERDES` object inconsistent in the temporary view and fail reconciliation at APPLY_VIEW.)
+- **Warm reboot** — STATE_DB and APPL_DB PORT_TABLE are retained. The retained terminal `si_settings_notification` (`NOTIFIED`, or `UNAVAIL` for a port with no SI) means xcvrd does not re-publish, and OA, during its warm-restore stage, records the port as notified and replays the serdes like any other attribute while skipping only the pre-serdes MAC bounce. The replayed values match what the ASIC already runs, so the `PORT_SERDES` object stays consistent in the temporary view and APPLY_VIEW applies no change; the MAC stays up. No re-initialization, no link flap. (Skipping the serdes replay instead would leave the `PORT_SERDES` object inconsistent in the temporary view and fail reconciliation at APPLY_VIEW.) If the module's EEPROM is briefly unreadable while xcvrd rescans after the reboot, xcvrd keeps the retained value rather than downgrading it to `UNAVAIL`, so a later successful read does not re-notify and the already-up port is never bounced; a genuine module change is handled through OIR (`DEFAULT` re-arm), not this path.
 - **Fast reboot** — STATE_DB and APPL_DB PORT_TABLE are retained, but the ASIC re-initializes from zero. The retained `si_settings_notification` suppresses an xcvrd re-publish, so OA replays the serdes from the retained APPL_DB fields onto the fresh ASIC (programmed on a down MAC — there is no retained-up MAC to bounce), and the port comes up on the correct serdes rather than default. Like any fast reboot this is not hitless: the data plane is briefly down while it re-initializes.
 - **xcvrd-only crash/restart** — STATE_DB/APPL_DB are retained; the retained terminal value suppresses re-publish, so the port is not re-notified and does not flap.
 - **Cold swss/syncd/orchagent restart** (container crash) — clears APPL_DB and STATE_DB PORT_TABLE|Ethernet*, including `si_settings_notification`.
@@ -455,9 +455,10 @@ sequenceDiagram
 | Fast reboot | N | Y | N (APPL_DB value retained) | N (retained value) | Y | Y (data plane re-init) |
 | Swss warm restart | N | N | N (APPL_DB value retained) | N (retained up) | N | N |
 | Warm upgrade from pre-PR image | N | Y | Y (UNAVAIL, boot scan) | N (retained up) | N | N |
-| Fast upgrade from pre-PR image | N | Y | Y (NOTIFIED) | until notified | Y | Y |
+| Fast upgrade from pre-PR image | N | Y | Y (UNAVAIL; serdes replayed from APPL_DB) | until notified | Y | Y |
 | Swss restart, no `media_settings.json` | Y | Y (swss.sh) | Y (UNAVAIL) | until notified | Y | N/A |
-| xcvrd not expected (`skip_xcvrd`) / not running | N/A | N/A | N/A | N (gate disabled) | N/A | N/A |  
+| xcvrd not expected (`skip_xcvrd` / FEATURE pmon disabled) | N/A | N/A | N/A | N (gate off) | N/A | N/A |
+| xcvrd expected but not running (crash / pmon down) | N | N | N (none until it returns) | until notified (`si_admin_gate=deferred`) | N/A | N/A |  
 | config interface shutdown | N | N | N | N | N | N/A |
 | config interface startup | N | N | N | N (already notified) | N | N/A |
 
