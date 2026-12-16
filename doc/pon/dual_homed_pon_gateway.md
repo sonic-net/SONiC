@@ -33,6 +33,7 @@
     - [8.4.1 Ethernet Interface Failure - Active OLT interface](#841-ethernet-interface-failure---active-olt-interface)
     - [8.4.2 Ethernet Interface Failure - Standby OLT interface](#842-ethernet-interface-failure---standby-olt-interface)
     - [8.4.3 Active OLT Interface Failure](#843-active-olt-interface-failure)
+    - [8.4.4 Standby Uplink Interface Failure](#844-standby-uplink-interface-failure)
   - [8.5 Traffic Shift Away (TSA) Handling](#85-traffic-shift-away-tsa-handling)
     - [Gateway](#gateway)
     - [Peer Gateway](#peer-gateway)
@@ -185,15 +186,15 @@ module: sonic-pon-olt-protection
 
 ```
          container TUNNEL {
-			description "TUNNEL configuration for DualToR and Dual Homed PON Gateway solution";
-             list TUNNEL_LIST {
-                 key "mux_tunnel";
+            description "TUNNEL configuration for DualToR and Dual Homed PON Gateway solution";
+            list TUNNEL_LIST {
+                key "mux_tunnel";
 
-                 leaf mux_tunnel {
-					description "Tunnel name. Supports MuxTunnelN and PON_TUNNEL.";
-                     type string {
-						pattern "MuxTunnel[0-9]+|PON_TUNNEL[0-9]+";
-                     }
+                leaf mux_tunnel {
+                   description "Tunnel name. Supports MuxTunnelN and PonTunnelN.";
+                   type string {
+                      pattern "MuxTunnel[0-9]+|PonTunnel[0-9]+";
+                   }
 ```
 
 #### 7.2.2 CONFIG_DB example
@@ -205,7 +206,7 @@ module: sonic-pon-olt-protection
         "peer_switch": "sonic-peer-02"
     },
 
-"//2": "===== Reused from existing SONiC config (PORT, VLAN_SUB_INTERFACE, TUNNEL, PEER_SWITCH) =====",
+"//2": "===== Reused from existing SONiC config (PORT, VLAN, VLAN_INTERFACE TUNNEL, PEER_SWITCH) =====",
 
     "PORT": {
         "Ethernet0": {
@@ -215,49 +216,39 @@ module: sonic-pon-olt-protection
             "lanes": "0,1,2,3",
             "mtu": "9100",
             "speed": "100000"
-        },
-        "Ethernet4": {
-            "admin_status": "up",
-            "alias": "Eth4",
-            "index": "1",
-            "lanes": "4,5,6,7",
-            "mtu": "9100",
-            "speed": "100000"
         }
     },
 
-    "VLAN_SUB_INTERFACE": {
-        "Eth0.100": {
-            "admin_status": "up",
-            "vlan": "100"
+   "VLAN": {
+        "Vlan1000": {
+            "vlanid": "1000"
         },
-        "Eth0.100|172.16.10.1/24":        {},
-        "Eth0.100|fd00:10::1/64":         {},
-        "Eth0.200": {
-            "admin_status": "up",
-            "vlan": "200"
+        "Vlan2000": {
+            "vlanid": "2000"
+        }
+    },
+    "VLAN_INTERFACE": {
+        "Vlan1000": {},
+        "Vlan1000|192.168.10.1/24": {},
+        "Vlan1000|fc00:10::1/64": {},
+        "Vlan2000": {},
+        "Vlan2000|192.168.20.1/24": {},
+        "Vlan2000|fc00:20::1/64": {} 
+    },
+    "VLAN_MEMBER": {
+        "Vlan1000|Ethernet0": {
+            "tagging_mode": "untagged"
         },
-        "Eth0.200|172.16.20.1/24":        {},
-        "Eth0.200|fd00:20::1/64":         {},
-        "Eth4.300": {
-            "admin_status": "up",
-            "vlan": "300"
-        },
-        "Eth4.300|172.16.30.1/24":        {},
-        "Eth4.300|fd00:30::1/64":         {},
-        "Eth4.400": {
-            "admin_status": "up",
-            "vlan": "400"
-        },
-        "Eth4.400|172.16.40.1/24":        {},
-        "Eth4.400|fd00:40::1/64":         {}
+        "Vlan2000|Ethernet0": {
+            "tagging_mode": "tagged"
+        }
     },
 
    "TUNNEL": {
-        "PON_TUNNEL0": {
-            "tunnel_type":    "IPinIP",
-            "src_ip":         "10.0.0.1",
-            "dst_ip":         "10.0.0.2",
+        "PonTunnel0": {
+            "tunnel_type":    "IPINIP",
+            "src_ip":         "25.1.1.10",
+            "dst_ip":         "26.1.1.10",
             "dscp_mode":      "uniform",
             "encap_ecn_mode": "standard",
             "ecn_mode":       "copy_from_outer",
@@ -267,21 +258,17 @@ module: sonic-pon-olt-protection
 
     "PEER_SWITCH": {
         "sonic-peer-02": {
-            "address_ipv4":  "10.0.0.2"
+            "address_ipv4":  "25.1.1.10"
         }
     },
 
- "//3": "PON_OLT_INTF_PROTECTION references existing DEVICE_METADATA, PORT, TUNNEL, and PEER_SWITCH entries. server_ipv4/server_ipv6 are derived from VLAN_SUB_INTERFACE prefixes.",
+ "//3": "PON_OLT_INTF_PROTECTION references existing DEVICE_METADATA, PORT, TUNNEL, and PEER_SWITCH entries. server_ipv4/server_ipv6 are derived from VLAN_INTERFACE prefixes.",
 
     "PON_OLT_INTF_PROTECTION": {
         "Ethernet0": {
             "mode": "auto"
-        },
-        "Ethernet4": {
-            "mode": "auto"
         }
     }
-
 }
 
 ```
@@ -319,9 +306,9 @@ show pon protection olt-interface detail <port-name>
 ###### Config Commands
 
 ```
-sonic#                                  			        exec
-sonic# configure terminal               			        → sonic(config)#
-sonic(config)# pon protection olt-interface                 → sonic(config-pon-protection-<port-name>)#
+sonic#                                      exec
+sonic# configure terminal                   → sonic(config)#
+sonic(config)# pon protection olt-interface → sonic(config-pon-protection-<port-name>)#
 
 An example configuration
 sonic(config)# pon protection olt-interface Ethernet0
@@ -350,14 +337,14 @@ show pon protection olt-interface detail <port-name>
 
 | New/Existing Key | Table | Key | Field | Description |
 | --- | --- | --- | --- | --- |
-| New | PON_OLT_INTF_PROTECTION | &lt;portname&gt; |  | OLT interface protection instance |
+| New | PON_OLT_INTF_PROTECTION | &lt;portname&gt; |  | OLT interface protection instance.<br>Owner - User configuration (CLI / mgmt-framework / gNMI etc.) |
 |  |  |  | mode | "auto": Automatic detection of OLT Interface failures and recovery to initiate the dynamic reroute of traffic |
 | Existing | PEER_SWITCH | &lt;switchname&gt; |  |  |
 |  |  |  | address_ipv4 | IPv4 address; // peer Gateway ip address |
 | Existing | TUNNEL | &lt;pon_tunnel&gt; |  |  |
-|  |  |  | tunnel_type | "IPinIP" |
-|  |  |  | src_ip | IPv4 address; // self-loopback address |
-|  |  |  | dst_ip | IPv4 address; // Peer loopback address |
+|  |  |  | tunnel_type | "IPINIP" |
+|  |  |  | src_ip | IPv4 address; // peer switch loopback address |
+|  |  |  | dst_ip | IPv4 address; // self-loopback address |
 |  |  |  | dscp_mode | "uniform" |
 |  |  |  | encap_ecn_mode | "standard" |
 |  |  |  | ecn_mode | "copy_from_outer" |
@@ -372,33 +359,35 @@ show pon protection olt-interface detail <port-name>
 
 | New/Existing Key | Table | Key | Field | Description |
 | --- | --- | --- | --- | --- |
-| New | PON_OLT_INTF_PROTECTION_TABLE | &lt;portname&gt; |  | ponprotd notifies PonProtOrch to update route next hop targets (direct/tunnel) |
+| New | PON_OLT_INTF_PROTECTION_TABLE | &lt;portname&gt; |  | ponprotd notifies PonProtOrch to update route next hop targets (direct/tunnel).<br>Owner - ponprotd.|
 |  |  |  | state | "active \| standby \| unknown" |
 |  |  |  | direction | "direct \| tunnel" |
 |  |  |  | reason | "olt_intf_state \| tsa \| link_down"
 |  |  |  | state_change_time | timestamp; |
-| New | PON_OLT_INTF_PROTECTION_SWITCH_CMD | &lt;state&gt; |  | ponprotd notifies ponOrch to perform a switchover on active OLT interfaces for TSA events |
+| New | PON_OLT_INTF_PROTECTION_SWITCH_CMD | &lt;state&gt; |  | ponprotd notifies ponOrch to perform a switchover on active OLT interfaces for TSA events.<br>Owner - ponprotd. |
 |  |  |  | role_switch_cmd | "enable \| disable" |
 
 ### 7.6 STATE_DB
 
 | New/Existing Key | Table | Key | Field | Description |
 | --- | --- | --- | --- | --- |
-| New | HW_PON_OLT_INTF_PROTECTION_TABLE | &lt;portname&gt; |  | After successful route programming in ASIC, Orchagent uses this table to maintain health status |
+| New | HW_PON_OLT_INTF_PROTECTION_TABLE | &lt;portname&gt; |  | After successful route programming in ASIC, Orchagent uses this table to maintain health status.<br>Owner - Orchagent(PonProtSwoOrch). |
 |  |  |  | state | "active \| standby \| unknown \| error" |
 |  |  |  | state_change_time | timestamp; |
-| New | PON_OLT_INTF_PROTECTION_RT_TABLE | &lt;portname&gt; |  | Control plane view of composite state and health |
+| New | PON_OLT_INTF_PROTECTION_RT_TABLE | &lt;portname&gt; |  | Control plane view of composite state and health.<br>Owner - ponprotd.|
 |  |  |  | olt_intf_state | "active \| standby \| unknown" |
 |  |  |  | link_state | "up \| down" |
 |  |  |  | tsa_active | "true \| false" |
 |  |  |  | composite_state | "active \| standby \| unknown"; |
 |  |  |  | health | "healthy \| unhealthy" |
-| New | PON_OLT_INTF_PROTECTION_STATE | &lt;portname&gt; |  | OLT interface state written by ponOrch |
+| New | PON_OLT_INTF_PROTECTION_STATE | &lt;portname&gt; |  | OLT interface state written by ponOrch.<br>Owner - Orchagent(PonOrch). |
 |  |  |  | olt_intf_state | "active \| standby \| unknown" |
-| New | PON_OLT_INTF_PROTECTION_METRICS_TABLE | &lt;portname&gt; |  | Per-switchover metrics updated by ponprotd. |
+| New | PON_OLT_INTF_PROTECTION_METRICS_TABLE | &lt;portname&gt; |  | Per-switchover metrics updated by ponprotd.<br>Owner - ponprotd. |
 |  |  |  | switchover_start | timestamp; |
 |  |  |  | switchover_end | timestamp; |
 |  |  |  | switchover_count | Counter to track the switchover events |
+|  |  |  | switchover_stalled | "raised \| cleared" |
+|  |  |  | switchover_stalled_time | timestamp; |
 | Existing | PORT_TABLE | &lt;portname&gt; |  | Ethernet interface state from portSyncd |
 |  |  |  | netdev_oper_status | "up \| down" |
 
@@ -419,7 +408,7 @@ Note: The REDIS table (`PON_OLT_INTF_STATE_LIST`) and its values referenced in b
 To support Dual Homed PON Gateway solution - a new standalone daemon `ponprotd` is introduced that is the authority for programming routing entries related to OLT interfaces. `ponprotd` is created for PON semantics with a dedicated FSM-driven architecture. The `ponprotd` includes the following:
 
 - ponprotd owns the composite state (derived from OLT Interface State, Link State) per OLT interface protection instance.
-- ponprotd is the single writer of forwarding state to APPL_DB and STATE_DB.
+- ponprotd writes the forwarding state to APPL_DB and runtime, health and metrics state to STATE_DB.
 - ponprotd operates as a new subsystem.
 
 ##### 8.1.1.1 ponprotd FSM Dimensions
@@ -542,6 +531,14 @@ The diagram below provides a configuration example of Gateway (G-B) with an OLT 
 - The neighbor handling mechanism is adapted from the SONiC DualToR solution - Active ToR: Neighbor miss after decap of tunneled packets
 - In DualToR, when the Active ToR decapsulates tunneled packets from the Standby ToR, it must resolve the server neighbor before forwarding. Similarly, in this design, when an active OLT interface decapsulates packets tunneled from a standby OLT interface, it must resolve the neighbors behind the OLT interface.
 
+##### 8.1.3.5 DualToR and DualHomedPonGateway Co-existence
+
+- Although DualHomedPonGateway has its own protection tables in CONFIG/APPL/STATE_DB, the TUNNEL/PEER_SWITCH configuration is shared with DualTor and can collide when a device must support both features on different ports.
+- Existing tunnelmgrd does not support multiple tunnel creation in kernel. So, to support co-existence within existing tunnelmgrd implementation, we propose to have same PEER_SWITCH for both and to differentiate the tunnel config for PON (PonTunnel0) and Mux (MuxTunnel0) by providing different dst_ip i.e unique loopback IP for each feature in TUNNEL table.
+- This will enable the tunnelmgrd to create two unique decap tunnel entries in ASIC. Encap tunnels will be created and managed from the respective modules rather than having dependency on each other.
+- As mentioned, the kernel tunnel will be same (tun0), because tunnelmgrd does not handle multiple tunnels for now. So, the first processed entry will be installed in the kernel. The side-effect of this is that CPU generated packet egressing out of PON based ports can get its outer src_ip of the Mux loopback IP and vice versa.
+- Provided the peer runs a mirrored dual-feature config, this will not affect the CPU generated traffic because, peer will also have decap entry for both the IP's and once decapped, packet will get treated the usual way based in inner header IP.
+
 ### 8.2 Component Interaction Flow
 
 - The design follows SONiC conventions: Redis DB-centric state management.
@@ -620,6 +617,22 @@ The diagrams below illustrate some failover scenarios. Events that produce the s
 ![Active OLT Interface Failure](images/Active%20OLT%20Interface%20Failure.png)
 
 ![OLT Interface Recovery (Standby)](images/OLT%20Interface%20Recovery%20(Standby).png)
+
+#### 8.4.4 Standby Uplink Interface Failure
+
+**Scenarios covered:**
+
+- Uplink interface (between the Gateway and T1) is admin down.
+- Uplink interface (between the Gateway and T1) is oper down.
+- The routing session (e.g., BGP) over the uplink interface is down.
+
+**Operations:**
+
+When a Gateway loses its uplinks, the following happens on the upstream device (T1):
+- The upstream device (T1) detect the link-down and immediately remove it from ECMP.
+- For failures not visible as link-down, liveness detection in the routing layer (e.g., BGP hold-timer expiry or BFD) withdraws the Gateway's routes and removes it from forwarding.
+- Downstream traffic from T1 is forwarded only over the healthy uplinks.
+
 
 ### 8.5 Traffic Shift Away (TSA) Handling
 
