@@ -418,5 +418,4 @@ Run on a supported T2 chassis in packet mode with traffic generation and collect
 
 - [SONiC sFlow HLD](https://github.com/sonic-net/SONiC/blob/master/doc/sflow/sflow_hld.md)
 - [SONiC Multi-ASIC HLD](https://github.com/sonic-net/SONiC/blob/master/doc/multi_asic/SONiC_multi_asic_hld.md)
-- Implementation: [cisco-wb-bsp PR 2752](https://wwwin-github.cisco.com/whitebox/cisco-wb-bsp/pull/2752), [sonic-buildimage PR 4747](https://wwwin-github.cisco.com/whitebox/sonic-buildimage/pull/4747)
 
