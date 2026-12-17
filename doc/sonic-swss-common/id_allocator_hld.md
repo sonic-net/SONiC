@@ -211,7 +211,8 @@ public:
     // Throws if Redis fails, type is empty, or max is exceeded.
     uint64_t get(const std::string &type, uint64_t max = UINT64_MAX);
 
-    // Return ID to this allocator's process-local free-ID cache. Throws if type is empty or ID is 0.
+    // Return ID to this allocator's process-local free-ID cache. A second release of an ID already in the cache is ignored.
+    // Throws if type is empty or ID is 0.
     void release(const std::string &type, uint64_t id);
 };
 
@@ -236,13 +237,17 @@ return id
 
 `get` first checks the in-memory free-ID cache. If an ID is available, `get` removes and returns it without accessing Redis. Otherwise, `get` runs the Lua script, which increments the persistent high-water counter. `release` returns an ID to the process-local cache and does not update Redis. Therefore, release requires no Lua script.
 
+The cache holds each ID at most once. `release` ignores an ID that is already in the cache, so releasing the same ID twice does not make the next two `get` calls return it. A member reference count and the reconciliation sweep can both call `release` for one ID; only the first call takes effect.
+
 #### Cache and restart behavior
 
-The free-ID cache is volatile and is not restored after a process restart. A new `IdAllocator` starts with an empty cache and allocates new IDs from the Redis high-water counter. IDs left in the old process's cache are no longer available for reuse, which can leave gaps and consume the ID space sooner. This behavior cannot issue the same ID twice. Existing STATE_DB mappings continue to preserve the SONiC IDs of live objects.
+The free-ID cache is volatile and is not restored after a process restart. A new `IdAllocator` starts with an empty cache and allocates new IDs from the Redis high-water counter. IDs left in the old process's cache are no longer available for reuse, which can leave gaps and consume the ID space sooner. Existing STATE_DB mappings continue to preserve the SONiC IDs of live objects.
+
+The cache is not persisted, and it does not need to be. After a restart every new ID comes from the Redis high-water counter, and that counter only moves forward. Redis never returns an ID it has already allocated, so an ID still referenced by a STATE_DB mapping cannot be issued again. The IDs lost with the cache are IDs that no object references anymore. Losing them leaves a gap; it does not create a duplicate. Persisting the free list would only recover those gaps, at the cost of keeping the free list and the mappings consistent across a crash.
 
 Rules:
 
-- `release` is not idempotent. The caller releases an ID once, after removing its last reference.
+- `release` is idempotent. An ID already in the cache is ignored, so a repeated release cannot duplicate it.
 - Redis serializes new-ID allocations across processes. A released ID is reusable only by the allocator whose process-local cache holds it. Cache hits do not access Redis.
 
 ### 7.2 IdMap
@@ -583,7 +588,7 @@ STATE_DB stores two hashes for each ECMP group, BPP Member, and BPP Group, plus 
 
 ### 13.1 Unit test cases
 
-1. **IdAllocator**: IDs start at 1; types are independent; a released ID is reused; concurrent `get` calls on one database never return the same ID; `max` is enforced; a restart clears the process-local cache; new IDs resume from the Redis counter without duplication.
+1. **IdAllocator**: IDs start at 1; types are independent; a released ID is reused; releasing the same ID twice leaves it in the cache once, and the following `get` calls do not return it twice; concurrent `get` calls on one database never return the same ID; `max` is enforced; a restart clears the process-local cache; new IDs resume from the Redis counter and never repeat an ID the counter already allocated.
 2. **IdMap**: `store`/`get`/`remove`; `getKeyBySource` follows the latest source ID and returns empty for a superseded ID; `completeReconciliation` returns only unrefreshed rows, ignores an older generation, and is idempotent.
 3. **Translation rule**: the same zebra ID with a new key keeps the SONiC ID; a new zebra ID with a known key recovers the existing SONiC ID; if neither is known, a new SONiC ID is allocated.
 4. **ECMP**: the same gateways on different interfaces get different IDs; route `nh_id` values are translated; delete releases the ID; RIB/FIB dependency lists carry SONiC IDs.
