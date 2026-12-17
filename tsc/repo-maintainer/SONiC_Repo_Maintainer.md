@@ -105,6 +105,7 @@
 |  | sonic-mgmt-maintainer | Myron Sosyak (Intel) | msosyak | enabled |
 |  | sonic-mgmt-maintainer | Vamsi Punati(Google) | vamsipunati | invitation sent |
 |  | sonic-mgmt-maintainer | Sasthri Kristipati (BRCM) | ramakristipati | Approved on 5/3/2023 and enabled |
+|  | sonic-mgmt-maintainer | Storm Liang (Microsoft) | StormLiangMS | Request on 09/29/2026 |
 |  | dash-maintainer | Prince Sunny (Microsoft) | prsunny | GitHub team membership verified 2026-11-04 |
 |  | sonic-mgmt-maintainer | Anders Linn | anders-nexthop | GitHub team membership verified 2026-11-04 |
 |  | sonic-mgmt-maintainer | Austin (Thang Pham) | auspham | GitHub team membership verified 2026-11-04 |
