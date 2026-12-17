@@ -31,7 +31,7 @@
 
 This document describes the `Healthz.Check` RPC of the gNOI Healthz service in the SONiC gNMI server. It covers the chassis component, whose OpenConfig name is `chassis 1`. A Check collects system-wide diagnostic data and makes it available through the existing `Healthz.Artifact` and `Healthz.Acknowledge` RPCs.
 
-The reference implementation collects the data with the tools of the Cisco-8000 platform. The flow (Check, background collection, Artifact, Acknowledge) is platform independent, and the collectors are the platform-specific part. See [Collectors](#collectors).
+The reference implementation collects the host techsupport and two ASIC dumps that a platform provides. The flow (Check, background collection, Artifact, Acknowledge) is platform independent, and the collectors are the platform-specific part. A platform can supply its own collectors. See [Collectors](#collectors).
 
 The Healthz service, its `Get`, `Artifact` and `Acknowledge` RPCs, and the path from the gNMI server to the host service over D-Bus are described in the [gNOI HLD for Healthz API](../mgmt/gnmi/gnoi_healthz_hld.md). That document lists `Check` as not supported. This document adds it.
 
@@ -42,8 +42,7 @@ Out of scope: `Healthz.Get` and `Healthz.List` (unchanged), components other tha
 | Term            | Meaning |
 |-----------------|---------|
 | [gNOI](https://github.com/openconfig/gnoi) | gRPC Network Operations Interface |
-| NPU             | Network Processing Unit, the forwarding ASIC |
-| udump           | Cisco-8000 unified dump of NPU software and hardware state |
+| Collector       | A program that the host service runs to produce one archive of a Check |
 | Artifact        | One file that a Check produces and a controller can fetch |
 | Job             | One run of the collectors started by one Check |
 | Host service    | The SONiC host process that serves container requests over D-Bus |
@@ -55,15 +54,17 @@ Out of scope: `Healthz.Get` and `Healthz.List` (unchanged), components other tha
 
 A Check on `chassis 1` produces up to three archives:
 
-| Archive         | Collected by        |
-|-----------------|---------------------|
-| techsupport     | `generate_dump`     |
-| NPU techsupport | `generate_npu_dump` |
-| udump           | `udump -t full`     |
+| Archive            | Contents                                            | Collected by                  |
+|--------------------|-----------------------------------------------------|-------------------------------|
+| `techsupport`      | The host techsupport                                | `generate_dump`               |
+| `asic_techsupport` | The techsupport of the forwarding ASIC              | A platform tool for the ASIC  |
+| `asic_dump`        | A full dump of the ASIC software and hardware state | A platform tool for the ASIC  |
+
+The last two collectors are provided by the platform. A platform without them gets the techsupport archive only.
 
 This data is system-wide and does not belong to a single ASIC, so Check is addressed to the chassis component. The component name is published by the OpenConfig platform model; a controller can read it with a gNMI Get on `/components/component` and select the component of type `CHASSIS`.
 
-Each collection can take minutes and a techsupport archive is large (about 120 MB on one tested switch). Check therefore returns as soon as the job has started, and the archives are produced in the background:
+Each collection can take minutes and an archive can be large. Check therefore returns as soon as the job has started, and the archives are produced in the background:
 
 1. The controller calls `Check` on `/components/component[name=chassis 1]`. The gNMI server asks the host service to start the job and returns the three archive ids.
 2. The host service runs the three collectors one after another and publishes each result under `/tmp/dump`.
@@ -89,9 +90,18 @@ Check is on demand. Healthz telemetry is not supported on this platform, so the 
 
 Check uses the Healthz path that already exists. The Healthz server runs in the gNMI container and does not run the dump programs itself. It calls the `debug_info` module of the host service over D-Bus, the same path used by `Get`, `Artifact` and `Acknowledge`.
 
-![Healthz Check architecture](images/healthz-check-flow.png)
+```mermaid
+flowchart LR
+  C[Controller] -->|"Check / Artifact / Acknowledge"| G["gNMI container: Healthz server"]
+  G -->|"D-Bus: start_check, check_status, check_ack"| H["Host service: debug_info"]
+  H --> D["diag_collect: one job at a time"]
+  D -->|"runs one after another"| X["Collectors: techsupport, ASIC techsupport, ASIC dump"]
+  X -->|"write"| V["/var/dump: raw collector output"]
+  V -->|"copy"| T["/tmp/dump: archive id is the file path"]
+  T -.->|"read-only mount /mnt/host/tmp/dump"| G
+```
 
-The host service runs the collectors because `generate_dump`, `generate_npu_dump` and `udump` need the host filesystem and, for udump, the debug shell inside syncd. A worker thread in the host module `diag_collect` runs them one after another. They write under `/var/dump`, as they do from the CLI. The host then copies each result to `/tmp/dump/<host>_<timestamp>_<kind>.tar.gz`. The copy is written to a temporary name and renamed when complete, so a reader never opens a partial archive.
+The host service runs the collectors because they need the host filesystem and, for the ASIC collectors, access to the switch software stack. A worker thread in the host module `diag_collect` runs them one after another. They write under `/var/dump`, as they do from the CLI. The host then copies each result to `/tmp/dump/<host>_<timestamp>_<kind>.tar.gz`. The copy is written to a temporary name and renamed when complete, so a reader never opens a partial archive.
 
 The gNMI container already sees `/tmp` through the existing `/tmp:/mnt/host/tmp:rw` mount. This design adds a second, read-only bind mount of `/tmp/dump` at `/mnt/host/tmp/dump`. `Artifact` reads archives through that mount. Because it is read-only, the container cannot delete or modify an archive. Only the host service deletes archives, when `Acknowledge` asks it to over D-Bus.
 
@@ -126,8 +136,8 @@ Example with three archives:
 Status.Id: switch-01_20261207_120214244527
 Artifacts:
   /tmp/dump/switch-01_20261207_120214244527_techsupport.tar.gz
-  /tmp/dump/switch-01_20261207_120214244527_npu_techsupport.tar.gz
-  /tmp/dump/switch-01_20261207_120214244527_udump.tar.gz
+  /tmp/dump/switch-01_20261207_120214244527_asic_techsupport.tar.gz
+  /tmp/dump/switch-01_20261207_120214244527_asic_dump.tar.gz
 ```
 
 A controller calls `Artifact` for each id and retries on `Unavailable` until that archive is ready. `FailedPrecondition` means that archive failed; the other archives of the job are not affected. `NotFound` means the id is not known.
@@ -136,30 +146,28 @@ Check and every Acknowledge are gNOI writes, and Artifact is a gNOI read. With c
 
 ### Collectors
 
-The host service runs the collectors one after another in a fixed order: techsupport, NPU techsupport, udump. A collector whose program is not installed is skipped. The command line of each program is fixed, and nothing from the request is placed on it.
+The host service runs the collectors one after another in a fixed order: techsupport, ASIC techsupport, ASIC dump. A collector whose program is not installed is skipped. The command line of each program is fixed, and nothing from the request is placed on it.
 
-| Archive         | Command                              | Stopped after |
-|-----------------|--------------------------------------|---------------|
-| techsupport     | `/usr/local/bin/generate_dump -t 5`  | 20 min        |
-| NPU techsupport | `/usr/bin/generate_npu_dump -P -t 5` | 20 min        |
-| udump           | `/usr/bin/udump -t full --force`     | 20 min        |
+| Archive            | Command                                      | Stopped after |
+|--------------------|----------------------------------------------|---------------|
+| `techsupport`      | `/usr/local/bin/generate_dump -t 5`          | 20 min        |
+| `asic_techsupport` | The platform tool, with a fixed command line | 20 min        |
+| `asic_dump`        | The platform tool, with a fixed command line | 20 min        |
 
-- `-t 5` limits each step inside `generate_dump` and `generate_npu_dump` to 5 minutes. It is the default of `generate_npu_dump` and matches `generate_dump`. udump has no per-step limit.
-- `--force` skips the interactive warning of udump.
+- `-t 5` limits each step inside `generate_dump` to 5 minutes. A platform tool that has a per-step limit is given the same value. A platform tool is always run non-interactively.
 - The 20 minute limit is the host service's limit on the whole program. It applies to each collector separately.
 
 Each program writes its output under `/var/dump`. When the program finishes, the host service turns that file into `/tmp/dump/<host>_<timestamp>_<kind>.tar.gz`:
 
 - The `generate_dump` output is already a `.tar.gz` and is copied.
-- The NPU techsupport output is a `.tar` and is compressed with `gzip`.
-- The udump output is compressed with `tar -czf`.
+- The output of a platform collector that is not a `.tar.gz` is compressed with `gzip` or `tar -czf`.
 
-The compressors run at the lowest priority (`nice -n 19`) and have their own limit of 5 minutes. A compressor that runs longer is stopped and that archive reports `FAILED`. The three archives of one job share the timestamp. `<kind>` is `techsupport`, `npu_techsupport` or `udump`.
+The compressors run at the lowest priority (`nice -n 19`) and have their own limit of 5 minutes. A compressor that runs longer is stopped and that archive reports `FAILED`. The three archives of one job share the timestamp. `<kind>` is `techsupport`, `asic_techsupport` or `asic_dump`.
 
 The host service must know which file under `/var/dump` belongs to the run:
 
-- `generate_dump` and `generate_npu_dump` print the path as the last line of their output. The host service uses the file only if it appeared during the run, and it deletes only that file.
-- udump prints `Created udump <path>`. The host service uses the file named in that line. udump exits 0 even when it makes no dump, so the exit code is not trusted.
+- Each collector reports the path of its output on a line of its output (`generate_dump` prints it as the last line). The host service uses the file only if it appeared during the run, and it deletes only that file.
+- A collector can exit 0 without producing a file, so the exit code alone is not trusted. An archive is published only when the reported file exists.
 - A path that does not resolve to a file directly under `/var/dump`, or that does not have the expected name, is refused.
 
 After a successful copy, the original file under `/var/dump` is deleted.
@@ -209,15 +217,15 @@ The artifact id pattern is defined on both sides: the host service accepts only 
 
 **Time.** The collectors run one after another, so the worst case for one job is 70 minutes: 3 x 20 minutes to collect and 2 x 5 minutes to compress, plus a few seconds for each program that is stopped.
 
-**Free space.** The collectors write under `/var/dump` (on disk) and the host service then copies the archive to `/tmp/dump` (a tmpfs on the tested switches, so in memory).
+**Free space.** The collectors write under `/var/dump` (on disk) and the host service then copies the archive to `/tmp/dump` (a tmpfs on many platforms, so in memory).
 
 - `start_check` returns `RESOURCE_EXHAUSTED` when `/tmp/dump` has less than 1 GiB free.
-- Before each collector runs, both directories must have enough free space: 1 GiB for techsupport and NPU techsupport, 2 GiB for udump. When either directory has less, that archive is reported as failed with a message that names the directory.
+- Before each collector runs, both directories must have enough free space: 1 GiB for techsupport and ASIC techsupport, 2 GiB for the ASIC dump. When either directory has less, that archive is reported as failed with a message that names the directory.
 - Before an archive is copied to `/tmp/dump`, the destination must have room for the archive plus 64 MiB. Otherwise that archive is reported as failed.
 
 **Retention.** Archives stay until acknowledged, for up to 3 Checks. When a fourth Check starts, the archives of the oldest unacknowledged Check are removed and its ids answer `NotFound`. A reboot clears `/tmp`.
 
-The limit is a count of Checks, not a size. Three Checks of three archives each can be in `/tmp/dump` at the same time. A techsupport archive is about 120 MB and a udump archive about 8 MB on the tested switch. The size of an NPU techsupport archive depends on the platform and has not been measured. The count of 3 has not been checked against the smallest supported platform. On a platform with little memory, controllers should acknowledge each archive after reading it, or the count can be lowered.
+The limit is a count of Checks, not a size. Three Checks of three archives each can be in `/tmp/dump` at the same time. The size of an archive depends on the platform. The count of 3 has not been checked against the smallest supported platform. On a platform with little memory, controllers should acknowledge each archive after reading it, or the count can be lowered.
 
 ### Deviations from the gNOI Healthz specification
 
@@ -260,7 +268,7 @@ Host service (`diag_collect`):
 - `start_check` returns the job and the ids, returns the running job on a second call, and refuses a component name that is not `chassis`.
 - A missing collector program is skipped. A failing collector does not stop the next one.
 - A collector that times out reports `FAILED`. A compressor that times out reports `FAILED`.
-- udump output is accepted only when the `Created udump` line names a regular file directly under `/var/dump`. A `..` path, a symbolic link, a path outside `/var/dump`, and a missing line are refused.
+- Collector output is accepted only when the reported path names a regular file directly under `/var/dump`. A `..` path, a symbolic link, a path outside `/var/dump`, and a missing path are refused.
 - The free-space rules for `/tmp/dump` and `/var/dump`, and the check before an archive is copied.
 - Retention keeps the newest 3 jobs. A refused Check or a failed worker start keeps the archives of the oldest job.
 - `check_ack` deletes the archive and its markers, returns `FAILED_PRECONDITION` while it is being collected, and `NOT_FOUND` when nothing exists.
@@ -279,7 +287,7 @@ A gNOI client on the switch, using the device certificate over TLS, takes the pl
 - `Acknowledge` during a stream lets the stream finish with the original bytes and deletes the file. A later fetch of that id returns `NotFound`.
 - When one collector fails, the other archives still reach `READY` and the failed id returns `FailedPrecondition`.
 - With one collector program not executable, Check returns the other two archives. With no collector installed, Check returns `Internal`.
-- With little free space in `/tmp/dump`, Check returns `ResourceExhausted`, or collects the smaller archives and refuses udump.
+- With little free space in `/tmp/dump`, Check returns `ResourceExhausted`, or collects the smaller archives and refuses the ASIC dump.
 - Restarting the gNMI service shortly after Check gives `Unavailable` for a few seconds. After the service returns, the archives stream and can be acknowledged, and a new Check succeeds.
 
 ## References
