@@ -383,7 +383,7 @@ flowchart TB
     P2 --> P8["P8. gNOI generator gets its own lock"]
     P1a["P1a. sonic-ycabled accepts protobuf 7<br/>(then submodule update)<br/>(merged)"] --> P8
     P8 --> P6["P6. Make reads the lock<br/>base, config-engine"]
-    P10e["P10e. sonic-ycabled codegen lock regenerates,<br/>accepts a newer generator"]
+    P10e["P10e. sonic-ycabled codegen lock regenerates,<br/>accepts a newer generator<br/>(merged)"]
     H2 --> P6
     P6 --> P7["P7. Make reads the lock<br/>database, orchagent, snmp"]
     P9a["P9a. site_packages reads a requirements file<br/>sonic-build-infra<br/>(merged)"] --> P9["P9. One install-requirements.txt per wheel"]
@@ -527,7 +527,7 @@ Every PR, grouped by track, in merge order within each track. **Merge after** li
 | P1 | ~~[#31583](https://github.com/sonic-net/sonic-buildimage/pull/31583)~~ (merged) | `sonic-buildimage` | ~~One `.in` per pin, generated locks, lock check~~ | - | H, R |
 | P1a | ~~[sonic-platform-daemons#1026](https://github.com/sonic-net/sonic-platform-daemons/pull/1026)~~ (merged) | `sonic-platform-daemons` | ~~`sonic-ycabled` accepts `protobuf` 7 (one line)~~ | None | All but P8 |
 | P10c | [#31731](https://github.com/sonic-net/sonic-buildimage/pull/31731) | `sonic-buildimage` | `docker-sonic-mgmt` takes `protobuf` 6 and current snappi, off end-of-life 5.29 | None | Everything |
-| P10e | [sonic-platform-daemons#1037](https://github.com/sonic-net/sonic-platform-daemons/pull/1037) | `sonic-platform-daemons` | sonic-ycabled's Bazel codegen lock regenerates again (grpcio-tools back to 1.71.0, as setup.py); its generator check becomes a floor, and Renovate leaves that pin alone | None | Everything |
+| P10e | ~~[sonic-platform-daemons#1037](https://github.com/sonic-net/sonic-platform-daemons/pull/1037)~~ (merged) | `sonic-platform-daemons` | ~~sonic-ycabled's Bazel codegen lock regenerates again (grpcio-tools back to 1.71.0, as setup.py); its generator check becomes a floor, and Renovate leaves that pin alone~~ | None | Everything |
 | P9a | ~~[sonic-build-infra#42](https://github.com/sonic-net/sonic-build-infra/pull/42)~~ (merged) | `sonic-build-infra` | ~~`site_packages` reads its requirements from a file (`requires_file`), as `py_wheel` does~~ | None | P9 |
 | P9c | ~~[sonic-pipelines#285](https://github.com/sonic-net/sonic-pipelines/pull/285)~~ (merged) | `sonic-pipelines` | ~~The shared Renovate preset widens ranges in `install-requirements.txt`, as it does in `setup.py`, so Renovate keeps each lower bound~~ | None | Everything |
 | P2 | [#31604](https://github.com/sonic-net/sonic-buildimage/pull/31604) | `sonic-buildimage` | Raise config-engine lock to Make's versions | P1 (merged) | P3, P4, H, R |
