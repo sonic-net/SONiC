@@ -1,0 +1,11 @@
+stateDiagram-v2
+    [*] --> Pending: CSIG_PROFILE entry added
+    Pending --> Unsupported: Capability missing
+    Pending --> Error: Validation fails
+    Pending --> Ready: TAM INT create succeeds
+    Pending --> Pending: Dependency/resource retry
+    Ready --> InUse: Selected by CSIG_GLOBAL
+    InUse --> Ready: Global disabled or profile removed from selection
+    Ready --> Pending: Profile replaced
+    Ready --> [*]: CSIG_PROFILE entry deleted and SAI remove succeeds
+    InUse --> InUse: Delete/replace deferred
