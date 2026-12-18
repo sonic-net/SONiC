@@ -58,8 +58,6 @@ This document provides general information about the OpenConfig configuration an
 
 # Scope
 - This document describes the high level design of LACP configuration and LACP operational state of PortChannel interfaces using the `openconfig-lacp` model via REST and gNMI.
-- This does not cover the SONiC KLISH CLI.
-- This does not cover PortChannel creation, `min-links`, `lag-type`, `lag-speed` or member association, which are handled by the `openconfig-interfaces` / `openconfig-if-aggregate` models ([sonic-net/sonic-mgmt-common#241](https://github.com/sonic-net/sonic-mgmt-common/pull/241)).
 - Supported attributes in OpenConfig YANG tree:
 
 ```
@@ -72,13 +70,16 @@ module: openconfig-lacp
            |  +--rw name?               oc-if:base-interface-ref
            |  +--rw interval?           lacp-period-type
            |  +--rw system-id-mac?      oc-yang:mac-address
+           |  +--rw lacp-mode?          lacp-activity-type
            |  +--rw fallback?           boolean
+           |  +--rw fallback-timeout?   uint16
            +--ro state
            |  +--ro name?               oc-if:base-interface-ref
            |  +--ro interval?           lacp-period-type
            |  +--ro lacp-mode?          lacp-activity-type
            |  +--ro system-id-mac?      oc-yang:mac-address
            |  +--ro fallback?           boolean
+           |  +--ro fallback-timeout?   uint16
            |  +--ro system-priority?    uint16
            +--rw members
               +--rw member* [interface]
@@ -121,7 +122,7 @@ module: openconfig-lacp
 ## 1.1 Requirements
 ### 1.1.1 Functional Requirements
 1. Provide support for the OpenConfig LACP YANG model (`openconfig-lacp`).
-2. Configure/Set, GET and Delete per-PortChannel LACP attributes under `/lacp/interfaces/interface[name]/config`: `interval`, `system-id-mac`, `fallback`.
+2. Configure/Set, GET and Delete per-PortChannel LACP attributes under `/lacp/interfaces/interface[name]/config`: `interval`, `system-id-mac`, `lacp-mode`, `fallback`, `fallback-timeout`.
 3. GET per-PortChannel LACP operational state under `/lacp/interfaces/interface[name]/state`.
 4. GET per-member LACP state and counters under `/lacp/interfaces/interface[name]/members/member[interface]/state`.
 5. Support gNMI subscription: SAMPLE for all paths; ON_CHANGE for `interface/state/system-priority` and `member/state/partner-id`. `interface/state/system-priority` is the read-only operational value reported by teamd (`runner.sys_prio`); only the configurable `system-priority` leaves are removed by the deviation (see [Table 2](#table-2-deviations)).
@@ -173,9 +174,6 @@ YANG annotations (`openconfig-lacp-annot.yang`):
 | `/lacp/config/system-priority` | No global LACP system priority in SONiC |
 | `/lacp/state/system-priority` | No global LACP system priority in SONiC |
 | `/lacp/interfaces/interface/config/system-priority` | No CONFIG_DB `PORTCHANNEL` field in `sonic-portchannel.yang` and not consumed by teammgrd |
-| `/lacp/interfaces/interface/config/lacp-mode` | No CONFIG_DB `PORTCHANNEL` field in `sonic-portchannel.yang` and not consumed by teammgrd |
-| `/lacp/interfaces/interface/config/fallback-timeout` | No CONFIG_DB `PORTCHANNEL` field in `sonic-portchannel.yang` and not consumed by teammgrd |
-| `/lacp/interfaces/interface/state/fallback-timeout` | Not published by tlm_teamd |
 
 Transformer functions (`xfmr_lacp.go`):
 
@@ -192,11 +190,11 @@ SET semantics:
 - Container-level UPDATE: only leaves present in the payload are written.
 - The target must be a PortChannel interface name; otherwise an error is returned.
 
-DELETE semantics: for each PortChannel in the request, only the fields owned by this model (`system_mac`, `fast_rate`, `fallback`) are removed. If the entry contains only owned fields, the whole key is deleted; if it contains none, it is left untouched.
+DELETE semantics: for each PortChannel in the request, only the fields owned by this model (`system_mac`, `fast_rate`, `active`, `fallback`, `fallback_timeout`) are removed. If the entry contains only owned fields, the whole key is deleted; if it contains none, it is left untouched.
 
 ## 3.2 DB Changes
 ### 3.2.1 CONFIG DB
-There are no changes to CONFIG DB schema definition. The existing `PORTCHANNEL` fields `fast_rate`, `system_mac` and `fallback` are used.
+There are no changes to CONFIG DB schema definition. The existing `PORTCHANNEL` fields `fast_rate`, `system_mac`, `active`, `fallback` and `fallback_timeout` are used (`active` and `fallback_timeout` are added to `sonic-portchannel.yang` by [SONiC#2676](https://github.com/sonic-net/SONiC/pull/2676) and [SONiC#2558](https://github.com/sonic-net/SONiC/pull/2558)).
 ### 3.2.2 APP DB
 There are no changes to APP DB schema definition.
 ### 3.2.3 STATE DB
@@ -208,7 +206,7 @@ There are no changes to COUNTER DB schema definition.
 
 ## 3.3 User Interface
 ### 3.3.1 Data Models
-- Base model: `openconfig-lacp.yang` version 2.2.0 (already present in *sonic-mgmt-common*; includes `fallback` and `fallback-timeout`).
+- Base model: `openconfig-lacp.yang` version 2.2.0 (already present in *sonic-mgmt-common*; includes `lacp-mode`, `fallback` and `fallback-timeout`).
 - Annotation: `openconfig-lacp-annot.yang`.
 - Deviation: `openconfig-lacp-deviation.yang`.
 
@@ -306,7 +304,9 @@ CONFIG_DB `PORTCHANNEL|<name>`:
 |-------------------------|------------------------------|----------|
 |   interval              |      fast_rate               | `FAST` = `true`, `SLOW` = `false` |
 |   system-id-mac         |      system_mac              | MAC address |
+|   lacp-mode             |      active                  | `ACTIVE` = `true`, `PASSIVE` = `false` |
 |   fallback              |      fallback                | `true` / `false` |
+|   fallback-timeout      |      fallback_timeout        | seconds, 1..300; requires `fallback` |
 `system-id-mac` uses the same `system_mac` field as the CLI (`config interface sys-mac add|remove <PortChannel> <mac>`). teammgrd applies it as the LACP actor system MAC of the PortChannel.
 
 ### Table 4: Interface state mapping
@@ -319,6 +319,7 @@ STATE_DB `LAG_TABLE|<name>`:
 |   system-id-mac         |      team_device.ifinfo.dev_addr |
 |   system-priority       |      runner.sys_prio           |
 |   fallback              |      runner.fallback           |
+|   fallback-timeout      |      runner.fallback_timeout   |
 ### Table 5: Member state mapping
 STATE_DB `LAG_MEMBER_TABLE|<portchannel>|<member>`:
 
@@ -354,28 +355,31 @@ Invalid configurations will report an error.
 |-----------|--------|
 | Interface name is not a PortChannel | Invalid interface error |
 | `PORTCHANNEL|<name>` does not exist | Resource not found |
-| SET of `interface/config/system-priority`, `interface/config/lacp-mode` or `interface/config/fallback-timeout` | Rejected (not supported) |
+| SET of `interface/config/system-priority` | Rejected (not supported) |
+| SET of `interface/config/fallback-timeout` while fallback is not enabled | Rejected: `fallback-timeout requires fallback to be enabled on <PortChannel>` |
+| SET of `interface/config/fallback-timeout` outside 1..300 | Rejected: `fallback-timeout must be between 1 and 300 seconds` |
 | Member not present in `LAG_MEMBER_TABLE` | Resource not found |
 
 # 6 Unit Test Cases
 ## 6.1 Functional Test Cases
 1. Verify GET of `config/interval` FAST / SLOW from `fast_rate`.
 2. Verify PATCH and GET of `config/fallback`; PATCH writes only `fallback`.
+   Verify PATCH and GET of `config/lacp-mode` (`ACTIVE` / `PASSIVE`, written as `active` true / false) and of `config/fallback-timeout` (written as `fallback_timeout`, 1..300, with fallback enabled).
+   Verify that these changes are applied to a running PortChannel without recreating it, and that `state/lacp-mode` and `state/fallback-timeout` follow.
 3. Verify GET of member state `aggregatable`, `collecting`, `distributing`, `oper-key`, `partner-key`, `system-id`, `partner-id`, and `timeout` LONG / SHORT from actor state bit 1.
 4. Verify PATCH, GET and DELETE of LACP attributes via REST and gNMI on a device; verify with `teamdctl <PortChannel> state`.
 5. Verify gNMI ON_CHANGE subscription to `member/state/partner-id` and SAMPLE subscription to `interface/state`.
 
 ## 6.2 Negative Test Cases
 1. Verify SET of `interface/config/system-priority` returns an error.
-2. Verify SET of `interface/config/lacp-mode` returns an error and does not write `active`.
-3. Verify SET of `interface/config/fallback-timeout` returns an error and does not write `fallback_timeout`.
+2. Verify SET of `interface/config/fallback-timeout` on a PortChannel without fallback enabled returns an error and does not write `fallback_timeout`.
+3. Verify SET of `interface/config/fallback-timeout` outside 1..300 returns an error and does not write `fallback_timeout`.
 4. Verify GET on a non-existent PortChannel returns a "Resource Not Found" error.
 5. Verify DELETE of `config` removes only LACP fields and keeps the PortChannel entry when other fields are present.
 
 # 7 Limitations
 - Global `/lacp/config|state/system-priority` and per-interface `interface/config/system-priority` are not supported; `interface/state/system-priority` is read-only from teamd.
-- Per-interface `interface/config/lacp-mode` is not supported; `interface/state/lacp-mode` is read-only from teamd (`runner.active`).
-- Per-interface `interface/config/fallback-timeout` and `interface/state/fallback-timeout` are not supported.
+- `interface/config/lacp-mode` maps to CONFIG_DB `active`, and `interface/state/lacp-mode` is read from teamd (`runner.active`). `interface/config/fallback-timeout` maps to `fallback_timeout` and requires fallback to be enabled; `interface/state/fallback-timeout` is read from teamd (`runner.fallback_timeout`).
 - Setting `system-id-mac` through OpenConfig only writes CONFIG_DB `system_mac`. For PortChannels that are EVPN Type-3 (MAC-based) Ethernet Segments, the FRR `evpn mh es-sys-mac` configuration done by the CLI is not performed; use the CLI for that case.
 - `interface/state` and `members` are only populated when teamd has published `LAG_TABLE` / `LAG_MEMBER_TABLE` entries for the PortChannel.
 
@@ -384,7 +388,7 @@ Invalid configurations will report an error.
 |------------|--------|-----|--------|
 | sonic-mgmt-common | OpenConfig LACP transformers (REST / gNMI) | Implementation | [sonic-mgmt-common#298](https://github.com/sonic-net/sonic-mgmt-common/pull/298) |
 | sonic-buildimage (libteam) | teamd per-member LACP statistics `statistics.lacpdu_rx_stats`, `lacpdu_tx_stats`, `lacpdu_illegal_pkts` | Source of member counters | [sonic-buildimage#23380](https://github.com/sonic-net/sonic-buildimage/pull/23380) |
-| sonic-swss (tlm_teamd) | Publish `runner.statistics.*` to `LAG_MEMBER_TABLE` | Required for member counters | To be raised |
+| sonic-swss (tlm_teamd) | Publish `runner.statistics.*` to `LAG_MEMBER_TABLE` (adds them to `values_store.h`) | Required for member counters | [sonic-swss#3779](https://github.com/sonic-net/sonic-swss/pull/3779) |
 
 `interface/config/lacp-mode` maps to CONFIG_DB `PORTCHANNEL` field `active`. See [SONiC#2676](https://github.com/sonic-net/SONiC/pull/2676) and:
 
@@ -393,3 +397,15 @@ Invalid configurations will report an error.
 | sonic-buildimage | `PORTCHANNEL.active` YANG leaf | CVL / CONFIG_DB | [sonic-buildimage#31114](https://github.com/sonic-net/sonic-buildimage/pull/31114) |
 | sonic-swss | teammgrd passes `runner.active` to teamd | LACP activity at LAG creation | [sonic-swss#5212](https://github.com/sonic-net/sonic-swss/pull/5212) |
 | sonic-utilities | `config portchannel add --lacp-mode` | CLI | [sonic-utilities#5119](https://github.com/sonic-net/sonic-utilities/pull/5119) |
+
+`interface/config/fallback-timeout` maps to CONFIG_DB `PORTCHANNEL` field `fallback_timeout`. See [SONiC#2558](https://github.com/sonic-net/SONiC/pull/2558) and:
+
+| Repository | Change | Why | Status |
+|------------|--------|-----|--------|
+| sonic-buildimage | `PORTCHANNEL.fallback_timeout` YANG leaf and libteam fallback timeout patches | CVL / CONFIG_DB, teamd | [sonic-buildimage#30162](https://github.com/sonic-net/sonic-buildimage/pull/30162), [sonic-buildimage#30168](https://github.com/sonic-net/sonic-buildimage/pull/30168) |
+| sonic-swss | teammgrd passes the fallback timeout to teamd; tlm_teamd publishes `runner.fallback_timeout` | Apply and report the timeout | [sonic-swss#5015](https://github.com/sonic-net/sonic-swss/pull/5015) |
+| sonic-utilities | `config portchannel add --fallback-timeout` | CLI | [sonic-utilities#4971](https://github.com/sonic-net/sonic-utilities/pull/4971) |
+
+The sonic-mgmt-common change has no code dependency on the PRs above and can be merged independently. The `lacp-mode` and `fallback-timeout` leaves take effect end to end only with them: CVL rejects `active` and `fallback_timeout` without the YANG leaves, teammgrd ignores them without the swss changes, and `state/fallback-timeout` is empty until `tlm_teamd` publishes `runner.fallback_timeout`.
+
+Changes to `interface/config/lacp-mode`, `fallback` and `fallback-timeout` of an existing PortChannel are applied to the running teamd without recreating it. That depends on the dynamic update design, [SONiC#2687](https://github.com/sonic-net/SONiC/pull/2687).
