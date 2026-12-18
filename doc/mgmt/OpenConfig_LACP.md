@@ -133,7 +133,7 @@ The LACP configuration can be done via REST and gNMI. The implementation will re
 
 ## 1.2 Design Overview
 ### 1.2.1 Basic Approach
-SONiC configures LACP parameters of PortChannels through the CONFIG_DB `PORTCHANNEL` table (consumed by teammgrd) and reports LACP operational state through STATE_DB `LAG_TABLE` / `LAG_MEMBER_TABLE` (published by tlm_teamd). This feature adds transformer based support for the `openconfig-lacp` model that maps to the existing `PORTCHANNEL` fields `fast_rate`, `fallback` and `system_mac`, and to these STATE_DB tables. The feature is additive; existing transformers are not modified.
+SONiC configures LACP parameters of PortChannels through the CONFIG_DB `PORTCHANNEL` table (consumed by teammgrd) and reports LACP operational state through STATE_DB `LAG_TABLE` / `LAG_MEMBER_TABLE` (published by tlm_teamd). This feature adds transformer based support for the `openconfig-lacp` model that maps to the `PORTCHANNEL` fields `fast_rate`, `active`, `fallback`, `fallback_timeout` and `system_mac`, and to these STATE_DB tables. The feature is additive; existing transformers are not modified.
 
 ### 1.2.2 Container
 The code changes for this feature are part of *Management Framework* container which includes the REST server and *gnmi* container for gNMI support in *sonic-mgmt-common* repository.
@@ -408,4 +408,4 @@ Invalid configurations will report an error.
 
 The sonic-mgmt-common change has no code dependency on the PRs above and can be merged independently. The `lacp-mode` and `fallback-timeout` leaves take effect end to end only with them: CVL rejects `active` and `fallback_timeout` without the YANG leaves, teammgrd ignores them without the swss changes, and `state/fallback-timeout` is empty until `tlm_teamd` publishes `runner.fallback_timeout`.
 
-`lacp-mode` and `fallback-timeout` written to a new PortChannel are applied when teammgrd creates it. Until the dynamic update design ([SONiC#2687](https://github.com/sonic-net/SONiC/pull/2687)) is implemented, a change to `interface/config/lacp-mode`, `fallback` or `fallback-timeout` of an existing PortChannel is written to CONFIG_DB but not applied to the running teamd (the PortChannel has to be deleted and created again). With that design, the change is applied to the running teamd without recreating the PortChannel.
+`lacp-mode` and `fallback-timeout` written to a new PortChannel are applied when teammgrd creates it. Until the dynamic update design ([SONiC#2687](https://github.com/sonic-net/SONiC/pull/2687)) is implemented, a change to `interface/config/interval`, `lacp-mode`, `fallback` or `fallback-timeout` of an existing PortChannel is written to CONFIG_DB but not applied to the running teamd (the PortChannel has to be deleted and created again). With that design, the change is applied to the running teamd without recreating the PortChannel.
