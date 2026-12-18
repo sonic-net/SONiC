@@ -365,7 +365,7 @@ Invalid configurations will report an error.
 1. Verify GET of `config/interval` FAST / SLOW from `fast_rate`.
 2. Verify PATCH and GET of `config/fallback`; PATCH writes only `fallback`.
    Verify PATCH and GET of `config/lacp-mode` (`ACTIVE` / `PASSIVE`, written as `active` true / false) and of `config/fallback-timeout` (written as `fallback_timeout`, 1..300, with fallback enabled).
-   Verify that these changes are applied to a running PortChannel without recreating it, and that `state/lacp-mode` and `state/fallback-timeout` follow.
+   Verify that, when the PortChannel is created with these values, `state/lacp-mode` and `state/fallback-timeout` follow. With the dynamic update design ([SONiC#2687](https://github.com/sonic-net/SONiC/pull/2687)), also verify that a change on an existing PortChannel is applied to the running teamd without recreating it.
 3. Verify GET of member state `aggregatable`, `collecting`, `distributing`, `oper-key`, `partner-key`, `system-id`, `partner-id`, and `timeout` LONG / SHORT from actor state bit 1.
 4. Verify PATCH, GET and DELETE of LACP attributes via REST and gNMI on a device; verify with `teamdctl <PortChannel> state`.
 5. Verify gNMI ON_CHANGE subscription to `member/state/partner-id` and SAMPLE subscription to `interface/state`.
@@ -408,4 +408,4 @@ Invalid configurations will report an error.
 
 The sonic-mgmt-common change has no code dependency on the PRs above and can be merged independently. The `lacp-mode` and `fallback-timeout` leaves take effect end to end only with them: CVL rejects `active` and `fallback_timeout` without the YANG leaves, teammgrd ignores them without the swss changes, and `state/fallback-timeout` is empty until `tlm_teamd` publishes `runner.fallback_timeout`.
 
-Changes to `interface/config/lacp-mode`, `fallback` and `fallback-timeout` of an existing PortChannel are applied to the running teamd without recreating it. That depends on the dynamic update design, [SONiC#2687](https://github.com/sonic-net/SONiC/pull/2687).
+`lacp-mode` and `fallback-timeout` written to a new PortChannel are applied when teammgrd creates it. Until the dynamic update design ([SONiC#2687](https://github.com/sonic-net/SONiC/pull/2687)) is implemented, a change to `interface/config/lacp-mode`, `fallback` or `fallback-timeout` of an existing PortChannel is written to CONFIG_DB but not applied to the running teamd (the PortChannel has to be deleted and created again). With that design, the change is applied to the running teamd without recreating the PortChannel.
