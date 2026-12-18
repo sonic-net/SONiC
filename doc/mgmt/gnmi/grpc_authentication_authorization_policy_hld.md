@@ -31,8 +31,10 @@ This document defines a shared SONiC policy registry for certificate-authenticat
 gRPC clients. The registry contains authenticated principals, role assignments,
 exact gRPC method rules, and gNMI resource rules.
 
-The first phase stores the registry only in `CONFIG_DB`. It uses the following
-authorization layers:
+The first milestone uses only the gNMI path track. It reads the verified
+certificate Common Name (CN) and an opt-in resource policy from `CONFIG_DB`.
+An empty path-rule table preserves existing access checks. The eventual
+registry supports two independent tracks:
 
 1. gRPC proposal [A43](https://github.com/grpc/proposal/blob/master/A43-grpc-authorization-api.md)
    semantics for full-method authorization.
@@ -87,20 +89,20 @@ Authentication proves a client's identity. Authorization decides which gRPC
 methods and gNMI resources that identity can use. These operations remain
 separate.
 
-A gRPC server first authenticates the client certificate and derives one
-canonical principal. The server then resolves the principal's roles from
-`GRPC_AUTHZ_PRINCIPAL`. It applies `GRPC_AUTHZ_RULE` to the exact full gRPC
-method. For an applicable gNMI operation, the gNMI server also applies
-`GNMI_PATHZ_RULE` to every addressed resource.
+This design has two independent tracks. The first milestone adds path
+authorization to the existing gNMI Get, Set, and Subscribe handlers. It uses
+`GNMI_PATHZ_RULE` to decide which resources a verified client can access. It
+does not enable the separate gRPC method authorization track, which uses
+`GRPC_AUTHZ_RULE` to decide which RPCs a client can call.
 
 Method authorization and Pathz authorization have separate tables and separate
 decision algorithms. A method allow does not imply a resource permit. A Pathz
 permit cannot bypass a method deny.
 
-Including the YANG model in the image does not enable authorization or change
-existing runtime behavior. Each gRPC service enables this design only when its
-startup configuration selects `CONFIG_DB` as its authorization policy source.
-Table presence alone must not enable enforcement.
+Each track selects its policy source independently. Shipping the YANG model
+does not change runtime behavior. In the path track, an empty
+`GNMI_PATHZ_RULE` table or no applicable subject enrollment leaves existing
+authorization in place.
 
 ## 5. Requirements
 
@@ -112,7 +114,7 @@ Table presence alone must not enable enforcement.
 - Method decisions must use deny-first, allow-second, default-deny semantics.
 - Pathz rules must distinguish `READ` from `WRITE` access.
 - Pathz rules must support direct-principal and role subjects.
-- A gNMI request must pass method authorization before resource authorization.
+- A gNMI request must pass each independently enabled authorization check.
 - Policy consumers must never activate a partially loaded policy snapshot.
 - Each protected service must expose local readiness for its active snapshot.
 
@@ -120,8 +122,9 @@ Table presence alone must not enable enforcement.
 
 - Authorization must use only an identity produced by authenticated TLS state.
 - Request metadata must not override the certificate-derived principal.
-- Missing principals, missing rules, invalid policies, and unmatched requests
-  must not grant access.
+- Invalid policies must not grant access. The method track and enrolled path
+  clients deny unmatched requests. Path clients not enrolled by any rule
+  retain the existing checks.
 - An authenticated but unauthorized request must return gRPC
   `PERMISSION_DENIED`.
 - A post-handshake identity extraction failure must return `UNAUTHENTICATED`.
@@ -150,7 +153,7 @@ plane, SWSS, Syncd, or the SAI interface.
 ```mermaid
 flowchart LR
     Client[Certificate-authenticated gRPC client]
-    TLS[TLS authentication and principal extraction]
+    TLS[Verified TLS client certificate]
     Method[Method authorization consumer]
     Pathz[gNMI Pathz consumer]
     Handler[gRPC method handler]
@@ -159,9 +162,9 @@ flowchart LR
     Validator[YANG validation]
     Schema[Image-provided sonic-grpc-authz.yang]
 
-    Client --> TLS --> Method
-    Method -->|non-gNMI or no resource check| Handler
-    Method -->|gNMI resource operation| Pathz --> Handler
+    Client --> TLS
+    TLS -->|Existing gNMI authentication and authorization| Pathz --> Handler
+    TLS -->|Independent method track| Method --> Handler
     DB --> Method
     DB --> Pathz
     Config --> Validator --> DB
@@ -176,7 +179,7 @@ flowchart LR
 | SONiC configuration path | Validate and write one complete registry through standard SONiC configuration mechanisms. |
 | TLS-enabled gRPC server | Validate the client certificate and derive the canonical principal. |
 | Method authorization consumer | Load principal and method tables and enforce the full gRPC method. |
-| gNMI authorization coordinator | Load all three tables and atomically activate the method and Pathz snapshot. |
+| gNMI path consumer | Load principal and path-rule tables as one snapshot; do not read method rules. |
 | SONiC configuration persistence | Save and restore the registry through standard `config save` and `config reload` behavior. |
 
 The schema defines valid data. It does not own policy generation or implement
@@ -231,14 +234,13 @@ sequenceDiagram
     end
 ```
 
-The committed `CONFIG_DB` transaction is the registry version 1 configuration
-boundary. The configuration path must write principal, method, and Pathz changes
-in one atomic transaction. A change notification is only a reload trigger.
+The committed `CONFIG_DB` transaction is the configuration boundary. A change
+notification is only a reload trigger. A write that changes related entries
+must commit them together.
 
-Each method-only consumer must load the principal and method tables as one
-snapshot. The gNMI authorization coordinator must load all three tables and
-replace its method and Pathz rules with one atomic pointer change. A gNMI
-request must not use rule sets from different configuration transactions.
+Each method consumer loads a principal and method-rule snapshot. The path
+consumer loads a principal and path-rule snapshot. Neither track requires the
+other track's rule table or activation.
 
 If a configuration path cannot provide an atomic commit and an observable commit
 boundary, it must not publish this registry. Registry version 1 has no
@@ -258,18 +260,17 @@ operator uses `config save` to update `/etc/sonic/config_db.json`. Device boot o
 
 For each request, the server performs these steps:
 
-1. Complete mutual TLS authentication and derive the canonical principal.
-2. Find the exact principal entry and its roles. Deny an unknown principal.
-3. Evaluate the exact full gRPC method with the method algorithm in section 7.4.
-4. Deny the request if method authorization does not allow it.
-5. For an applicable gNMI operation, evaluate each addressed resource with the
-   Pathz algorithm in section 7.5.
-6. Pass only authorized work to the method handler.
+1. Establish the authenticated TLS identity.
+2. If the method track is enabled, find its principal and roles and apply the
+   method algorithm in section 7.4. Deny if it does not permit the method.
+3. If the path track is enabled and its table is not empty, derive the path
+   identity. For an enrolled client, apply the algorithm in section 7.5 to
+   every resource addressed by Get, Set, or Subscribe.
+4. Proceed only if all applicable checks permit the request.
 
-Every requested Get or Subscribe path requires an explicit permit. Otherwise,
-the server rejects the RPC before data lookup. A permit on a subtree can contain
-more-specific denied descendants. The server must remove those descendants
-before lookup and must not emit their values.
+For an enrolled client, Get or Subscribe requires a permit for every requested
+path. A subtree request must not emit denied descendants. The prototype
+rejects the whole request when it cannot guarantee this.
 
 Every explicit and implicit resource changed by Set must be permitted. This
 includes descendants changed by replace and implicit delete behavior. One
@@ -280,12 +281,18 @@ denied resource denies the complete transaction before mutation.
 `GRPC_AUTHZ_PRINCIPAL` is an authorization registry. It does not configure TLS
 trust, certificate revocation, or server certificates.
 
-The TLS layer must provide one canonical principal string. Before enforcement
-is enabled, the SONiC configuration must select one certificate identity
-profile. That profile must define the selected field, such as URI SAN, DNS SAN,
-or Subject, and its byte-level normalization. All configuration paths and
-consumers must use that same profile. They must not use fallback fields to turn
-one certificate into multiple principals.
+For the first path milestone, `subject-cn` uses the Common Name (CN) of the
+verified leaf client certificate. It compares the CN exactly, without case
+folding or wildcard expansion. It does not derive identity from the request,
+an unverified certificate, or another certificate field. With a non-empty
+path-rule table, a request without a usable verified CN cannot use the path
+track.
+
+After client certificates are reissued, the path track can explicitly
+switch to `dns-san`: match a DNS Subject Alternative Name (SAN) exactly,
+without wildcard matching or fallback to CN. Define how to handle
+certificates with multiple DNS SANs before enabling that profile. This
+change does not select or change a principal profile for the method track.
 
 The runtime must use an exact match against the `name` key. Case folding, alias
 expansion, and substring matching are not allowed unless the selected identity
@@ -323,11 +330,20 @@ authorization consumer on unary and streaming RPC paths.
 
 ### 7.5 gNMI Pathz Authorization
 
-Pathz is evaluated only after the full gRPC method passes. The design uses the
-Pathz protobuf semantics at OpenConfig gNSI commit `4aaf7b37de5f`. `READ`
+Pathz adds a check to Get, Set, and Subscribe. It does not require the separate
+method authorization track. The design uses the Pathz protobuf semantics at
+OpenConfig gNSI commit `4aaf7b37de5f`. `READ`
 applies to data retrieval and subscription. `WRITE` applies to delete, replace,
 update, and the gNMI `union_replace` extension. Union replacement requires a
-permit for every affected origin and resource.
+permit for every affected origin and resource; the prototype does not support
+union replacement with path enforcement.
+
+An empty rule table is a no-op. A principal opts in when at least one path rule
+references it directly or references one of its roles. For that principal, any
+resource without a permit is denied, even if a rule exists only for a different
+mode. A mixed request is denied as a whole if any resource is not permitted.
+Existing authentication and authorization still apply, including the separate
+`GNMI_CLIENT_CERT` role check where configured.
 
 The consumer combines the gNMI prefix elements before the request path
 elements. A target is valid only in the request prefix. If a prefix is present,
@@ -451,9 +467,9 @@ can validate the stored configuration.
 | Failure | Required behavior |
 |---------|-------------------|
 | TLS certificate validation fails | Close the TLS transport; no gRPC status is available. |
-| Post-handshake identity extraction fails | Reject as `UNAUTHENTICATED`; do not evaluate policy. |
-| Principal is absent | Reject as `PERMISSION_DENIED`. |
-| Method or Pathz rule does not match | Deny by default. |
+| Post-handshake identity extraction fails | Deny if the active track requires the identity. |
+| Principal is absent | Deny in the method track. A verified path CN not enrolled by any rule retains existing checks. |
+| No matching rule | Deny in the method track or for an enrolled path CN. An empty path table has no effect. |
 | Candidate policy fails YANG validation | Do not publish or activate it. |
 | Image schema cannot load | Do not publish policy or serve protected requests. |
 | Consumer cannot load an initial policy | Do not serve protected requests. |
@@ -538,6 +554,13 @@ The table has no priority field.
 
 #### 9.3.3 `GNMI_PATHZ_RULE`
 
+These are the fields from
+[sonic-buildimage #29087](https://github.com/sonic-net/sonic-buildimage/pull/29087).
+The `principal` and `role` references use `GRPC_AUTHZ_PRINCIPAL` as a data
+table; they do not depend on loading `GRPC_AUTHZ_RULE` or enabling method
+authorization. For `subject-cn`, use the exact CN in the principal table's
+`name` key.
+
 | Field | Required | Description |
 |-------|----------|-------------|
 | `name` | Yes, table key | Stable Pathz rule identifier. |
@@ -591,8 +614,9 @@ until a consumer contract requires a shared schema.
 ### 9.4 Backward Compatibility
 
 Systems without these tables remain schema-valid when the model is present in
-the image. Adding the model does not enable enforcement. When enforcement is
-enabled, an absent or empty usable policy denies access.
+the image. Adding the model does not enable enforcement. In the path track, a
+valid empty table is a no-op; an invalid or unreadable policy must not be
+treated as empty. In the method track, an empty table denies by default.
 
 `GNMI_CLIENT_CERT` is an existing gNMI-specific certificate allowlist. This
 design does not redefine or automatically migrate that table. SONiC must select
@@ -697,8 +721,8 @@ design.
 
 ## 14. Open and Action Items
 
-1. Select the certificate identity profile and define migration from the
-   gNMI-specific `GNMI_CLIENT_CERT` table.
+1. Define certificate reissuance and the transition from `subject-cn` to
+   exact `dns-san`. Keep the existing `GNMI_CLIENT_CERT` checks independent.
 2. Define service startup options that select `CONFIG_DB` authorization and the
    certificate identity profile.
 3. Decide whether a future revision needs independent role declarations or
