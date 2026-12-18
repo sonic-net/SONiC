@@ -1,1128 +1,1050 @@
 # TACACS+ TLS with Central Agent
 
-## Table of Content
+## Table of contents
 
-- [TACACS+ TLS with Central Agent](#tacacs-tls-with-central-agent)
-  - [Table of Content](#table-of-content)
-  - [1. Revision](#1-revision)
-  - [2. Scope](#2-scope)
-  - [3. Definitions/Abbreviations](#3-definitionsabbreviations)
-  - [4. Overview](#4-overview)
-  - [5. Requirements](#5-requirements)
-    - [5.1 Functional Requirements](#51-functional-requirements)
-    - [5.2 Security Requirements](#52-security-requirements)
-    - [5.3 Configuration and Management Requirements](#53-configuration-and-management-requirements)
-    - [5.4 Scalability and Performance Requirements](#54-scalability-and-performance-requirements)
-    - [5.5 Backward Compatibility Requirements](#55-backward-compatibility-requirements)
-    - [5.6 Serviceability Requirements](#56-serviceability-requirements)
-    - [5.7 Exemptions and Not Supported Items](#57-exemptions-and-not-supported-items)
-  - [6. Architecture Design](#6-architecture-design)
-    - [6.1 Existing SONiC TACACS+ Architecture](#61-existing-sonic-tacacs-architecture)
-    - [6.2 Proposed Central Agent Architecture](#62-proposed-central-agent-architecture)
-    - [6.3 Component Responsibilities](#63-component-responsibilities)
-    - [6.4 Repositories and Modules](#64-repositories-and-modules)
-  - [7. High-Level Design](#7-high-level-design)
-    - [7.1 Feature Type and Deployment Model](#71-feature-type-and-deployment-model)
-    - [7.2 Existing Consumer Proxy Path](#72-existing-consumer-proxy-path)
-    - [7.3 TACACS+ TLS Transport](#73-tacacs-tls-transport)
-    - [7.4 TLS Credential Choices](#74-tls-credential-choices)
-    - [7.5 Single Connection Model](#75-single-connection-model)
-    - [7.6 Ordered Failover and Recovery](#76-ordered-failover-and-recovery)
-    - [7.7 Native UDS Interface](#77-native-uds-interface)
-    - [7.8 SONiC ConfigDB Integration](#78-sonic-configdb-integration)
-    - [7.9 Secret and Certificate Material](#79-secret-and-certificate-material)
-    - [7.10 Error Handling](#710-error-handling)
-    - [7.11 Serviceability and Debug](#711-serviceability-and-debug)
-    - [7.12 Container Packaging and Runtime Dependencies](#712-container-packaging-and-runtime-dependencies)
-  - [8. SAI API](#8-sai-api)
-  - [9. Configuration and Management](#9-configuration-and-management)
-    - [9.1 Manifest](#91-manifest)
-    - [9.2 CLI and Configuration Model Enhancements](#92-cli-and-configuration-model-enhancements)
-    - [9.3 Config DB Enhancements](#93-config-db-enhancements)
-    - [9.4 Logs, Counters, and Show Commands](#94-logs-counters-and-show-commands)
-  - [10. Warmboot and Fastboot Design Impact](#10-warmboot-and-fastboot-design-impact)
-    - [10.1 Warmboot and Fastboot Performance Impact](#101-warmboot-and-fastboot-performance-impact)
-  - [11. Memory Consumption](#11-memory-consumption)
-  - [12. Restrictions/Limitations](#12-restrictionslimitations)
-  - [13. Testing Requirements/Design](#13-testing-requirementsdesign)
-    - [13.1 Unit Test Cases](#131-unit-test-cases)
-    - [13.2 System Test Cases](#132-system-test-cases)
-    - [13.3 Security Test Cases](#133-security-test-cases)
-    - [13.4 sonic-mgmt Test Plan](#134-sonic-mgmt-test-plan)
-    - [13.5 Backward Compatibility and Regression Tests](#135-backward-compatibility-and-regression-tests)
-  - [14. Open/Action Items](#14-openaction-items)
-  - [15. References](#15-references)
+- [1. Revision](#1-revision)
+- [2. Scope](#2-scope)
+- [3. Definitions/Abbreviations](#3-definitionsabbreviations)
+- [4. Overview](#4-overview)
+- [5. Requirements](#5-requirements)
+  - [5.1 Functional requirements](#51-functional-requirements)
+  - [5.2 Security requirements](#52-security-requirements)
+  - [5.3 Configuration and management requirements](#53-configuration-and-management-requirements)
+  - [5.4 Scalability and performance requirements](#54-scalability-and-performance-requirements)
+  - [5.5 Backward compatibility requirements](#55-backward-compatibility-requirements)
+  - [5.6 Serviceability requirements](#56-serviceability-requirements)
+  - [5.7 Exemptions and unsupported items](#57-exemptions-and-unsupported-items)
+- [6. Architecture design](#6-architecture-design)
+  - [6.1 Existing SONiC TACACS+ architecture](#61-existing-sonic-tacacs-architecture)
+  - [6.2 Proposed central agent architecture](#62-proposed-central-agent-architecture)
+  - [6.3 Component responsibilities](#63-component-responsibilities)
+  - [6.4 Repositories and modules](#64-repositories-and-modules)
+- [7. High-level design](#7-high-level-design)
+  - [7.1 Feature type and deployment model](#71-feature-type-and-deployment-model)
+  - [7.2 Existing consumer proxy path](#72-existing-consumer-proxy-path)
+  - [7.3 TACACS+ TLS transport](#73-tacacs-tls-transport)
+  - [7.4 TLS credential choices](#74-tls-credential-choices)
+  - [7.5 Single connection model](#75-single-connection-model)
+  - [7.6 Ordered failover and recovery](#76-ordered-failover-and-recovery)
+  - [7.7 Native UDS interface](#77-native-uds-interface)
+  - [7.8 SONiC ConfigDB integration](#78-sonic-configdb-integration)
+  - [7.9 Secret and certificate material](#79-secret-and-certificate-material)
+  - [7.10 Error handling](#710-error-handling)
+  - [7.11 Serviceability and debug](#711-serviceability-and-debug)
+  - [7.12 Host service dependencies](#712-host-service-dependencies)
+- [8. SAI API](#8-sai-api)
+- [9. Configuration and management](#9-configuration-and-management)
+  - [9.1 systemd service](#91-systemd-service)
+  - [9.2 CLI and configuration model enhancements](#92-cli-and-configuration-model-enhancements)
+  - [9.3 Config DB enhancements](#93-config-db-enhancements)
+    - [Global defaults and TCP servers](#global-defaults-and-tcp-servers)
+    - [Common server fields](#common-server-fields)
+    - [TLS servers](#tls-servers)
+    - [Agent listeners and transport](#agent-listeners-and-transport)
+    - [Runtime policy](#runtime-policy)
+    - [Operation limits](#operation-limits)
+    - [Candidate preparation](#candidate-preparation)
+    - [Certificate revocation](#certificate-revocation)
+    - [Process settings](#process-settings)
+    - [Configuration examples](#configuration-examples)
+  - [9.4 Logs, counters, and show commands](#94-logs-counters-and-show-commands)
+- [10. Warmboot and fastboot design impact](#10-warmboot-and-fastboot-design-impact)
+  - [10.1 Warmboot and fastboot performance impact](#101-warmboot-and-fastboot-performance-impact)
+- [11. Memory consumption](#11-memory-consumption)
+- [12. Restrictions/Limitations](#12-restrictionslimitations)
+- [13. Testing requirements/design](#13-testing-requirementsdesign)
+  - [13.1 Unit test cases](#131-unit-test-cases)
+  - [13.2 System test cases](#132-system-test-cases)
+  - [13.3 Security test cases](#133-security-test-cases)
+  - [13.4 sonic-mgmt test plan](#134-sonic-mgmt-test-plan)
+  - [13.5 Backward compatibility and regression tests](#135-backward-compatibility-and-regression-tests)
+- [14. Open/action items](#14-openaction-items)
+- [15. References](#15-references)
 
 ## 1. Revision
 
-| Rev | Date | Author | Change Description |
+| Rev | Date | Author | Change description |
 | --- | --- | --- | --- |
-| 0.1 | 2026-05-14 | Rodney Persky | Initial split HLD for TACACS+ TLS, single connection mode, and central client agent architecture. |
-| 0.2 | 2026-06-25 | Rodney Persky | Refocus on KubeSONiC-managed local forwarding, separate TLS ConfigDB tables, loopback compatibility, and native UDS integration surface. |
-| 0.3 | 2026-07-31 | Rodney Persky | Finalize the first schema contract: EPSK-only TLS rows, opaque credential IDs, higher-first priority, deterministic collision rules, and restart-required forwarder changes. |
+| 0.1 | 2026-05-14 | Rodney Persky | Proposed a central agent to manage TACACS+ over TLS and share upstream connections across client sessions. |
+| 0.2 | 2026-06-25 | Rodney Persky | Defined loopback forwarding for existing TACACS+ clients, a Unix domain socket for native clients, and separate CONFIG_DB tables for TCP and TLS servers. |
+| 0.3 | 2026-07-31 | Rodney Persky | Specified how the agent selects servers by priority and how operators configure listeners and reference EPSK credentials. |
+| 0.4 | 2026-12-18 | Rodney Persky | Defined `tacacsrs-agentd` as a systemd service that operators can start and test before `hostcfgd` redirects TACACS+ traffic. Established mTLS as the preferred authentication method, with EPSK as an alternative. |
 
 ## 2. Scope
 
-This document describes the high-level design for adding TACACS+ over TLS to SONiC through a local TACACS+ central agent. The central agent is packaged as a KubeSONiC-managed feature container that operates a TACACS+ proxy service for existing SONiC TACACS+ consumers and a gRPC forwarding service for new components. The goal is to improve management-plane TACACS+ transport security while minimizing changes to the SONiC root OS and existing AAA plugins.
+This high-level design (HLD) specifies how SONiC can use a local agent, `tacacsrs-agentd`, to protect TACACS+ traffic between a switch and its authentication, authorization and accounting (AAA) servers with TLS 1.3. The proposed change covers the path from the existing host applications to the remote servers, including the configuration that selects the path and the credentials that authenticate each peer.
 
-The scope includes the following areas:
+The boundary between the applications and the agent is the existing TACACS+ client interface. Login, name service, command authorization and accounting components retain their libraries and their roles in enforcing the switch's AAA policy. On a switch configured to use the agent, `hostcfgd` directs those libraries to a local endpoint, and the agent assumes responsibility for the connection to each remote server. The design includes the systemd service that runs `tacacsrs-agentd --sonic` in the base OS, the means to test it before redirecting traffic, and the procedure for returning to direct operation. Both service startup and traffic redirection require explicit configuration.
 
-| Area | Included scope |
-| --- | --- |
-| Upstream transport | Support TACACS+ over TCP and TACACS+ over TLS 1.3, with TLS mode following [RFC 9887](https://datatracker.ietf.org/doc/rfc9887/). |
-| TLS credentials | The first schema supports TLS 1.3 external pre-shared keys (EPSKs). Certificate-authenticated TLS and mTLS remain roadmap transport capabilities and require a later schema revision after ACMS object semantics are reviewed. |
-| Existing consumers | Support a local loopback TACACS+ TCP listener for existing SONiC code that already uses native TACACS+ libraries, so upstream transport can move to TLS without replacing PAM, shell, audit, accounting, or CLI integrations. |
-| Native IPC | Support a local UDS IPC surface for new SONiC code, or for components written in languages that have gRPC/protobuf support but do not have native TACACS+ libraries. |
-| Connection model | Support a single connection model where the central agent reuses an upstream TACACS+ connection for multiple TACACS+ sessions when supported by the server, while preserving dedicated per-request connections for existing TACACS+ deployments that require them. |
-| Deployment model | Introduce a KubeSONiC-managed central-agent container per SONiC compute device or SONiC OS instance that owns upstream transport, TLS state, connection reuse, and failover. |
-| Configuration isolation | Read TLS-capable upstream TACACS+ server configuration from new SONiC CONFIG_DB tables that are not consumed by existing SONiC TACACS+ components. |
-| Compatibility view | Use the existing `TACPLUS|global` and `TACPLUS_SERVER|*` rows only for the compatibility path seen by existing SONiC TACACS+ consumers, including a loopback server entry followed by optional existing non-TLS fallback servers during migration. |
-| Feature boundaries | Make Unix domain socket IPC available through the forwarding service, while adding SONiC component integrations only when a component requires the direct IPC contract. |
-| Review scope | Define configuration, management, serviceability, testing, and approval requirements for this feature. |
-
-This document does not propose changes to authentication, command authorization, accounting coverage, or current root OS AAA plugins.
+The [configuration reference](#93-config-db-enhancements) specifies how SONiC represents upstream servers, credentials and agent policy. The feature targets **Alpha** maturity under the [SONiC feature quality definition](../guidelines/SONiC%20feature%20quality%20definition.md). Selection of a release depends on qualifying the host integration, schema and daemon together.
 
 ## 3. Definitions/Abbreviations
 
 | Term | Meaning |
 | --- | --- |
-| AAA | Authentication, Authorization, and Accounting. |
-| Central agent | KubeSONiC-managed local service that operates a TACACS+ proxy service and a gRPC forwarding service for SONiC TACACS+ consumers, while owning upstream TCP/TLS transport, connection reuse, server selection, and failover. |
-| CONFIG_DB | SONiC Redis-backed configuration database, database index 4. |
-| gRPC | Google Remote Procedure Call framework used here only for host-local IPC over UDS. |
+| AAA | Authentication, authorization and accounting. Each operation has its own eligible servers and request limits. |
+| Central agent | The `tacacsrs-agentd` process that owns local listeners, upstream connections, credentials, routing and failover. |
+| Client API | The agent's local gRPC interface using Protocol Buffers over a Unix domain socket (UDS). |
+| CONFIG_DB | The Redis-backed SONiC configuration database, also called ConfigDB. |
+| CRL | Certificate revocation list issued by a certificate authority (CA). |
+| EPSK | External pre-shared key for TLS 1.3. It is provisioned independently of TLS session resumption and classic TACACS+ shared secrets. |
 | IPC | Inter-process communication. |
-| KubeSONiC | SONiC deployment model where Kubernetes manages selected SONiC feature containers through manifests while SONiC keeps control of when a feature starts or stops. |
-| Existing TACACS+ consumer | Existing SONiC host component that reads `TACPLUS` and `TACPLUS_SERVER` configuration and sends TACACS+ over TCP without understanding TACACS+ TLS fields. |
-| Forwarding service | Central-agent downstream interface that exposes the gRPC/protobuf IPC contract over a host-local Unix domain socket for new SONiC components, then relays requests to the selected upstream TACACS+ server over TCP or TLS. |
-| Proxy service | Central-agent downstream interface that accepts TACACS+ over a host-local loopback TCP listener for existing SONiC TACACS+ consumers, then relays requests to the selected upstream TACACS+ server over TCP or TLS. |
-| Loopback TACACS+ server | Compatibility `TACPLUS_SERVER` entry, such as `127.0.0.1` or `::1`, used by existing SONiC TACACS+ consumers to reach the central agent's proxy service first. |
-| mTLS | Mutual TLS, where both client and server present TLS certificates. |
-| protobuf | Protocol Buffers schema language and encoding used for the local IPC contract. |
-| PSK | Pre-shared key. In this document it means TLS 1.3 PSK unless otherwise specified. |
+| mTLS | Mutual TLS using certificates. The client and server each present a certificate and verify the other peer. |
+| PAM and NSS | Pluggable Authentication Modules and Name Service Switch, respectively. |
+| Proxy | The agent's loopback TCP listener for existing TACACS+ consumers. |
 | SAI | Switch Abstraction Interface. |
-| Single connection | TACACS+ operating model where one upstream transport connection carries multiple sessions identified by TACACS+ session ID. |
-| TACACS+ | Terminal Access Controller Access-Control System Plus, as specified by RFC 8907. |
-| TLS | Transport Layer Security. |
-| Transport-security mode | The selected TACACS+ server connection mode over TCP: plain TCP/shared-secret, TLS server authentication, mTLS, or TLS PSK. |
-| UDS | Unix domain socket. UDS is the native host-local IPC surface for integrations that use gRPC/protobuf instead of a native TACACS+ client library. |
-| YANG | Data modeling language used for network configuration models. |
+| Single connection | TACACS+ negotiation that allows multiple sessions to share a transport connection, distinguished by session ID. |
+| SNI | Server Name Indication, a TLS extension carrying the requested DNS name. |
+| SSL profile | A named directory under `/etc/sonic/ssl-certs/`. An mTLS profile contains a CA bundle, a client certificate chain and its private key. This design adds a key-only profile for EPSK. |
+| TACACS+ | Terminal Access Controller Access-Control System Plus, as specified by [RFC 8907](https://www.rfc-editor.org/rfc/rfc8907.html). |
+| TLS | Transport Layer Security. This design uses TLS 1.3. |
+| VRF | Virtual routing and forwarding instance used for upstream traffic. |
+| YANG | Data modeling language used to define the SONiC and TACACS-RS configuration models. |
 
 ## 4. Overview
 
-TACACS+ ([RFC 8907](https://datatracker.ietf.org/doc/rfc8907/)) protects its payload with an MD5-derived keystream XORed over the packet body and keyed by the shared secret. RFC 8907 calls this "obfuscation" rather than encryption and states plainly that it provides no confidentiality, integrity, or replay protection: the shared secret is reused across every session, the 12-byte packet header travels in clear text, and the construction is cryptographically weak. The standards-based remedy is to carry TACACS+ inside a modern transport, and [RFC 9887](https://datatracker.ietf.org/doc/rfc9887/), *TACACS+ over TLS 1.3*, was approved in December 2025 to define exactly that profile. This HLD brings RFC 9887 to SONiC.
+Protecting a management session on a SONiC switch requires protecting several independent TACACS+ exchanges. A login can involve an authentication request from PAM and an account lookup from NSS. Once the user has logged in, the shell can submit commands and their arguments for authorization, and the audit plugin can send accounting records. These exchanges belong to the same user's session, but the processes that initiate them establish their own connections. Enabling TLS in the component that authenticates the user would still leave the switch dependent on the transport capabilities of every other component that handles the session.
 
-The practical constraint is that SONiC's existing TACACS+ consumers — PAM, shell, audit, accounting, and CLI — speak shared-secret TACACS+ over TCP and have no notion of TLS. Adding TLS to each of them would be a large, high-risk change spread across the root OS. This design avoids that: an optional local central agent terminates the existing consumers' TACACS+ over loopback, exactly as any TACACS+ server does today, and owns upstream TLS, credential handling, connection reuse, server selection, and failover in one place. Upstream transport modernizes while the consumer model, configuration paths, and fallback behavior stay intact.
+On a classic TACACS+ connection, the peers use a shared secret to derive an MD5-based stream that obscures the packet body. The header travels in clear text, and the obfuscation provides neither reliable confidentiality nor integrity. [RFC 9887](https://www.rfc-editor.org/rfc/rfc9887.html) assigns protection of the entire packet to TLS 1.3. The peers authenticate one another during the handshake and then exchange TACACS+ packets without applying the classic obfuscation algorithm.
 
-The HLD delivers the following outcomes:
+The central agent gives SONiC a single place to authenticate remote peers and enforce the transport policy for all of these exchanges. Existing consumers send classic TACACS+ requests to a loopback destination supplied by `hostcfgd`. The agent terminates the local connection and establishes a separate connection to the remote server. Because the agent owns the remote connection, it can reuse an authenticated connection across several consumers and retire it when its credentials change. Native clients can submit the same operations through the Client API without implementing TACACS+ framing.
 
-- **Centralized TACACS+ proxying.** Existing consumers send to the central agent, which owns upstream server selection, transport security, connection management, and failover, as described in the [feature deployment model (Section 7.1)](#71-feature-type-and-deployment-model) and [existing-consumer proxy path (Section 7.2)](#72-existing-consumer-proxy-path).
-- **Transport modernization without component rewrites.** PAM, shell, audit, accounting, and CLI keep their current path while the agent forwards to existing TCP servers or new TLS servers, as described in the [TACACS+ TLS transport (Section 7.3)](#73-tacacs-tls-transport).
-- **Reversible migration.** Deployments place the agent first, keep non-TLS servers as fallback, and return to existing behavior if the feature is disabled, absent, or deprioritized, following the [backward compatibility requirements (Section 5.5)](#55-backward-compatibility-requirements) and [error handling (Section 7.10)](#710-error-handling).
-- **TLS credential roadmap.** The first schema enables TLS 1.3 EPSK with protected opaque references. Certificate validation and mTLS remain transport capabilities planned for a later ACMS-backed schema revision, as described in [TLS credential choices (Section 7.4)](#74-tls-credential-choices) and [secret and certificate material (Section 7.9)](#79-secret-and-certificate-material).
-- **Optional native IPC.** New components can use protected local UDS IPC when a gRPC/protobuf API fits better than a TACACS+ library; existing components need not adopt it, as described in the [native UDS interface (Section 7.7)](#77-native-uds-interface).
-- **Resilience and scale.** Persistent upstream connections, dedicated-connection mode, ordered failover, preferred-server recovery, and runtime configuration reload, as described in the [single connection model (Section 7.5)](#75-single-connection-model), [ordered failover and recovery (Section 7.6)](#76-ordered-failover-and-recovery), and [SONiC ConfigDB integration (Section 7.8)](#78-sonic-configdb-integration).
-- **Operational visibility and test coverage.** Logs, counters, show-command state, TLS validation and failover status, and coverage across unit, system, security, compatibility, and boot scenarios, as described in [serviceability and debug (Section 7.11)](#711-serviceability-and-debug), [logs, counters, and show commands (Section 9.4)](#94-logs-counters-and-show-commands), and [testing requirements (Section 13)](#13-testing-requirementsdesign).
+Migration to the agent and migration to TLS can proceed independently. Moving consumers to the loopback destination transfers responsibility for server selection, request limits and failover to the agent. An operator can verify that change against the existing TCP servers before introducing a new set of TLS endpoints and credentials. Once the agent has validated the TLS configuration, the operator can require TLS by changing the upstream transport policy alone. The original TCP rows remain available for an explicit rollback.
 
-This feature targets **Alpha** maturity under the [SONiC feature quality definition](../guidelines/SONiC%20feature%20quality%20definition.md): it is disabled by default in CONFIG_DB, ships with unit tests aligned to code coverage, and carries a sonic-mgmt test plan prepared for review, as described in the [sonic-mgmt test plan (Section 13.4)](#134-sonic-mgmt-test-plan). It adds no SAI or platform-vendor dependency and must not degrade existing AAA behavior when disabled.
+Deployments that require TLS must use `tls`. The optional [`both` policy for onboarding](#76-ordered-failover-and-recovery) allows fallback to classic TCP after a TLS failure, a deviation from RFC 9887.
 
 ## 5. Requirements
 
-### 5.1 Functional Requirements
+The agent must allow a switch to enforce a common upstream transport policy while preserving the AAA decisions that SONiC delegates to its host applications. This distinction determines which behavior must remain compatible with direct operation and which behavior changes when the agent takes responsibility for a request.
+
+### 5.1 Functional requirements
+
+The agent must serve both existing TACACS+ clients and native applications. Although the two interfaces accept different request formats, a request for the same AAA operation must be subject to the same upstream transport policy and server eligibility rules on either interface.
 
 | Area | Requirement |
 | --- | --- |
-| Compatibility baseline | The implementation shall support existing TACACS+ shared-secret operation for compatibility with current TACACS+ deployments. |
-| Upstream TLS transport | The implementation shall support TACACS+ over TLS 1.3 for upstream server communication. |
-| TLS credential choices | The first implementation shall support TLS 1.3 EPSK using a distinct PSK identity, opaque protected-secret object ID, handshake hash, and key-exchange policy. Certificate-authenticated TLS and mTLS shall not be accepted by the first ConfigDB schema. |
-| TLS library capability | The implementation shall include TLS library support for every TLS credential choice, PSK key exchange policy, and configured PSK-DHE group that the configuration accepts. |
-| TLS validation | The implementation shall validate the populated TLS credential choice and reject incomplete TLS identity or trust material. |
-| Deployment | The central agent shall run as a KubeSONiC-managed container when KubeSONiC is available for the target deployment. |
-| Proxy listener | The proxy use case shall expose a host-local TACACS+ TCP listener on loopback for existing SONiC TACACS+ consumers. |
-| Native IPC | The native IPC use case shall expose a UDS endpoint for SONiC components that require a direct gRPC/protobuf API. |
-| Existing consumers | Existing SONiC TACACS+ consumers shall not need to implement TLS, read TLS fields, or call UDS IPC when they use the proxy path. |
-| Compatibility server list | The compatibility `TACPLUS_SERVER` list shall allow a loopback entry as the first server and existing non-TLS servers as later fallback entries. |
-| Upstream configuration source | The central agent shall read upstream TLS-capable TACACS+ server configuration from new ConfigDB keys that are not consumed by existing SONiC TACACS+ components. |
-| Upstream server ordering | The implementation shall support multiple upstream TACACS+ servers using the priority order configured across filtered TCP candidates and TLS candidates. |
-| Failover | The implementation shall prefer the first healthy server and fail over to later servers when the preferred server is not reachable. |
-| Recovery | The implementation shall periodically probe the preferred server while failed over and return traffic to it when it recovers. |
-| Persistent connection reuse | The implementation shall support a single connection model where one service-owned upstream connection can carry multiple TACACS+ sessions. |
-| Dedicated connection mode | The implementation shall support a dedicated connection mode for deployments that require one upstream connection per request. |
-| Proxy preservation | The proxy path shall preserve current SONiC PAM, shell, audit, accounting, and CLI modules without requiring their replacement; this is a core requirement of the proxy service design. |
+| Existing consumers | When selected, route all TACACS+ authentication, authorization and accounting from PAM, NSS, bash and audisp through one loopback proxy. Preserve AAA method order, local fallback, authentication protocol and command coverage. |
+| Service lifecycle | Start and check the host service independently of consumer cutover. A disabled agent must never be selected. Only explicit administrative action can restore direct routing after cutover. |
+| Native clients | Provide a host-local Client API with structured results, service errors, health and statistics. |
+| Transport | Require an explicit `tcp`, `tls` or `both` policy before cutover. Keep legacy server rows usable without enabling the agent. |
+| TLS | Support certificate-based mutual authentication (mTLS) and external pre-shared keys (EPSK). Accept only combinations that the packaged TLS implementation can enforce. |
+| Routing | Determine eligibility separately for authentication, authorization and accounting. Apply transport order before numeric priority. Recover preferred servers without replaying an operation whose outcome is unknown. |
+| Connections | Support dedicated connections and negotiated single connection mode independently for each server. |
 
-### 5.2 Security Requirements
+### 5.2 Security requirements
 
-| Area | Requirement |
-| --- | --- |
-| TLS server authentication | TLS connections shall authenticate the upstream TACACS+ server according to the configured TLS credential choice. |
-| Certificate verification | Certificate verification shall be disabled only when an explicitly unsafe diagnostic option is selected. |
-| Secret storage | The design shall not store raw TLS private keys or raw PSK material in plaintext CONFIG_DB fields. |
-| Credential protection | The feature shall define how certificates, trust anchors, private keys, and PSK material are referenced and protected on the device. |
-| Loopback exposure | The loopback TACACS+ listener shall bind only to a host-local address and shall not expose a network-reachable TACACS+ listener. |
-| Loopback packet forms | The loopback TACACS+ listener shall support both unobfuscated local TACACS+ packets and obfuscated local TACACS+ packets from existing SONiC consumers. |
-| Loopback request handling | For obfuscated local packets, the central agent shall deobfuscate using the loopback server configuration passkey and preserve the TACACS+ message data. |
-| Upstream request handling | The central agent shall apply the selected upstream server obfuscation policy before sending the request upstream. |
-| Loopback response handling | Responses shall be decoded using the selected upstream policy and re-encoded for the local hop when the local client session uses obfuscation. |
-| Obfuscation consistency | The central agent shall keep one obfuscation mode per hop for the whole session. It shall reject a local request whose mode does not match the loopback configuration, and it shall treat an upstream response whose mode does not match the selected upstream policy as a transport failure and disconnect that upstream connection rather than accept a downgraded packet. |
-| Native IPC protection | Any native IPC endpoint shall be protected by Unix socket permissions on Linux. |
-| Unsafe TLS diagnostics | Unsafe TLS options, such as disabling certificate verification, shall be explicit in configuration and visible in logs and show output. |
-| Secret redaction | Sensitive values such as shared secrets, private keys, PSK values, and user passwords shall not be logged or displayed. |
+The agent has two interfaces for applications on the SONiC host: a TCP proxy for existing TACACS+ libraries and a Client API for native applications. Neither interface may accept connections from outside the host. The proxy must bind exclusively to loopback, which limits where a connection can originate but does not identify the local process that opened it. The Client API uses a Unix domain socket, so the host can also restrict which local users and groups may connect. The socket's filesystem permissions must grant access only to approved local principals.
 
-### 5.3 Configuration and Management Requirements
+Every TLS connection requires mutual authentication. Each server row must specify exactly one complete credential choice, either mTLS or EPSK, without storing raw keys in the row. For mTLS the agent must verify the server's configured identity regardless of whether it sends SNI, check certificate revocation and present its own client identity. Server-only authentication, disabling certificate verification and applying shared-secret obfuscation inside TLS are prohibited.
 
-| Area | Requirement |
-| --- | --- |
-| Feature control | The feature shall be controlled by CONFIG_DB and disabled by default unless explicitly enabled. |
-| Existing configuration | Existing `TACPLUS|global` and `TACPLUS_SERVER|*` configuration shall remain valid. |
-| Existing rows | Existing `TACPLUS|global` and `TACPLUS_SERVER|*` rows shall not be extended with TLS upstream server fields for the proxy path. |
-| New upstream fields | New TLS-related upstream server fields shall be stored under new ConfigDB keys that existing SONiC TACACS+ components do not read. |
-| Runtime validation | The central agent shall validate stored upstream TACACS+ configuration against the TACACS+ model used by the implementation before runtime use. |
-| YANG mapping priority | New stored CONFIG_DB fields should map cleanly into the TACACS+ YANG model where practical, but isolation from existing SONiC TACACS+ rows has priority for the compatibility path. |
-| Save and restore | CLI changes shall preserve save and restore compatibility with configurations from previous releases. |
-| CLI row ownership | CLI commands shall manage existing `TACPLUS` and `TACPLUS_SERVER` compatibility rows separately from new `TACPLUS_SERVER_TLS` rows; they shall not transform an existing TCP server row into a TLS server row or a TLS server row into a TCP server row. |
-| CLI validation | CLI commands that add or modify a `TACPLUS_SERVER_TLS` row shall validate the resulting TLS server configuration before committing the change. |
-| Priority control | Priority changes shall control whether the central agent selects a TCP or TLS upstream candidate first. |
-| Credential shape | Each active stored TLS server configuration shall map to one valid YANG security and credential choice. Redundant fields from another credential choice shall be rejected rather than ignored. |
-| YANG model contents | YANG model changes shall describe TLS transport, single connection mode, and secret/certificate references, aligned with the TACACS+ YANG model in [RFC 9950](https://datatracker.ietf.org/doc/rfc9950/). |
-| Priority-order model | YANG model changes shall preserve upstream TACACS+ server priority ordering, using a SONiC extension to RFC 9950 when needed. |
-| Upstream candidate management | The management model shall allow operators to configure TCP and TLS upstream candidates independently. |
-| TLS credential management | The first management model shall configure TLS EPSK only. A later reviewed schema revision may add certificate validation and mTLS. |
-| TLS PSK management | For PSK, the CLI workflow shall default to PSK-DHE with approved TLS groups, allow optional group constraints, and allow explicit PSK-only interop mode. |
-| Connection mode selection | The management model shall allow operators to select persistent connection reuse or dedicated per-request connections. |
-| Compatibility workflow | The management workflow shall configure the existing `TACPLUS_SERVER` compatibility list separately from the new upstream server list so existing consumers can use loopback first and non-TLS fallback servers later. |
+The configured transport policy must remain in force when a connection fails. In `tls` mode, a configuration error, failed handshake, expired credential, restart or loss of every TLS server must never make classic TCP eligible. An operator who selects `both` explicitly accepts that a failed TLS connection can result in unencrypted upstream traffic. The CLI must disclose that risk before accepting the change, and diagnostics must identify the active mode and every transition to TCP.
 
-### 5.4 Scalability and Performance Requirements
+The confidentiality requirement extends to diagnostic data. Logs, configuration validation errors, crash reports and other diagnostic output must exclude credentials and user data.
 
-| Area | Requirement |
-| --- | --- |
-| Handshake reduction | The central agent shall avoid a new TCP or TLS handshake for every TACACS+ request when persistent single connection mode is enabled. |
-| Reconnect control | The central agent shall serialize reconnect attempts per upstream server so concurrent local clients do not create a connection storm. |
-| Configuration hot reload | The central agent shall debounce CONFIG_DB updates, re-read upstream TACACS+ configuration, validate the complete effective configuration, and hot-reload affected upstream server state without requiring a service restart. |
-| Data plane isolation | TLS and failover behavior shall not be in the switching data plane path. |
-| SAI isolation | The feature shall not add SAI dependencies or data plane dependencies. |
+### 5.3 Configuration and management requirements
 
-### 5.5 Backward Compatibility Requirements
+The SONiC CLI and YANG model must represent TCP servers, TLS servers and service settings in the separate tables defined in [section 9.3](#93-config-db-enhancements). A change to one table can invalidate another. For example, a new listener address can make a previously valid upstream point back to the proxy. Validation must therefore cover the effective configuration on CLI changes, startup, restore and reload. Only a complete server list with valid credentials and consistent host and listener settings may take effect.
 
-| Area | Requirement |
-| --- | --- |
-| Existing AAA workflows | Existing TACACS+ authentication, authorization, accounting, and local fallback configuration shall continue to operate when the central agent is disabled, absent, or not selected by TACACS+ server priority. |
-| Existing rows | Existing `TACPLUS|global` and `TACPLUS_SERVER|*` rows shall continue to map only to existing shared-secret TACACS+ behavior. |
-| Downgrade and disable | Downgrading or disabling the feature shall not require existing SONiC TACACS+ consumers to parse or ignore TLS fields because upstream TLS configuration is stored in separate tables. |
-| Existing CLI | Existing SONiC CLI commands shall continue to work unless explicitly changed and documented. |
-| Operator rollback | Device administrators shall be able to disable the KubeSONiC-managed central agent and return to the existing SONiC TACACS+ path. |
-| Save and restore | Configuration save and restore across upgrade and downgrade paths shall be documented and tested. |
+### 5.4 Scalability and performance requirements
 
-### 5.6 Serviceability Requirements
+The agent must bound the resources that concurrent AAA requests can consume on the host. These bounds apply to listener connections, concurrent sessions, queued work, packet sizes and upstream request rates. They must also account for the work that precedes the first exchange with a server. For example, when several consumers need a shared connection to the same server, the agent must serialize connection establishment to avoid initiating a TLS handshake for each waiting consumer. Neither configuration processing nor TLS establishment may run on the switching data plane or delay its initialization at boot.
 
-| Area | Requirement |
-| --- | --- |
-| Logs | The central agent shall log upstream connection state changes, failover decisions, TLS validation failures, configuration parse errors, and local listener errors. |
-| Operator diagnostics | The feature shall provide show commands or equivalent diagnostics for container health, local listener health, configured upstream server state, active failover target, and counters. |
-| Test visibility | The feature shall expose enough information for sonic-mgmt tests to determine whether TCP, TLS credential choices, PSK key exchange and group selection, failover, and single connection paths are active. |
+### 5.5 Backward compatibility requirements
 
-### 5.7 Exemptions and Not Supported Items
+Installation and upgrade must leave the behavior of an unmodified SONiC configuration unchanged. A compatible package upgrade must also preserve an operator's decision to use the agent. Although SONiC retains the original TCP configuration for rollback, loss of the agent after cutover must never cause consumers to resume direct connections. An operator must verify that the direct configuration works before removing the feature or downgrading to an image without the new schema.
 
-| Area | Exemption or unsupported item |
-| --- | --- |
-| SAI | This HLD does not propose any SAI API change. |
-| Platform APIs | This HLD does not require switch ASIC or platform vendor API changes. |
-| Existing TACACS+ implementation | This HLD does not remove the existing SONiC TACACS+ implementation. |
-| Command authorization coverage | This HLD does not change command authorization coverage. |
-| Shell enforcement | This HLD does not introduce shell command interception or host session enforcement. |
-| Existing component IPC | This HLD does not require native UDS integration with PAM, shell, audit, accounting, or CLI components. |
-| TLS raw public key | Raw public key TLS server authentication is not supported by this design. |
+### 5.6 Serviceability requirements
 
-## 6. Architecture Design
+An operator must be able to determine where a consumer sent a request and how the agent handled it. Diagnostics must show the administrative state, effective consumer destination, listener readiness, applied configuration and any changes awaiting restart. For each operation, the operator must be able to identify eligible servers, the negotiated transport and any failover, and use request counters to distinguish upstream denials from service unavailability, overload and rejected configuration. Security policy changes must be visible even when made directly in CONFIG_DB.
 
-### 6.1 Existing SONiC TACACS+ Architecture
+### 5.7 Exemptions and unsupported items
 
-Existing SONiC TACACS+ workflows integrate with Linux login services and SONiC AAA configuration. In simplified form, host-side TACACS+ consumers use TACACS+ settings derived from CONFIG_DB to communicate with configured TACACS+ servers.
+This design does not change which commands require authorization or accounting, introduce shell interception, replace AAA method selection, or require existing components to adopt gRPC. Raw public key TLS, network-facing IPC, changes to SAI and platform vendor APIs are outside the scope.
+
+## 6. Architecture design
+
+The proposed architecture moves the point at which SONiC selects a remote TACACS+ server from each host consumer to a shared agent. The two paths below show how this changes the role of `hostcfgd`, which supplies connection settings to the consumers in both designs.
+
+### 6.1 Existing SONiC TACACS+ architecture
+
+In the existing architecture, each consumer chooses a remote server from an ordered list prepared by `hostcfgd`. The `AAA` table determines whether the consumer uses TACACS+ and where it appears in the method order. For the TACACS+ method, `hostcfgd` combines the defaults in `TACPLUS|global` with the overrides in each `TACPLUS_SERVER|<host>` row, sorts the result by descending numeric priority and renders the PAM and NSS configuration. It then notifies the audit plugin to reload.
 
 ```text
-+----------+        +--------------------+        +--------------+
-| PAM/AAA  | -----> | SONiC TACACS+      | -----> | TACACS+      |
-| consumer |        | configuration      |        | server       |
-+----------+        +--------------------+        +--------------+
+CONFIG_DB -> hostcfgd -> PAM and NSS configuration -> host consumers -> TCP servers
 ```
 
-This architecture continues to work for existing shared-secret deployments and remains the compatibility baseline.
+Once a consumer has read the list, it can open a connection to any server on it without consulting `hostcfgd` again.
 
-### 6.2 Proposed Central Agent Architecture
+### 6.2 Proposed central agent architecture
 
-The proposed architecture adds a KubeSONiC-managed central agent between local SONiC consumers and upstream TACACS+ servers. Existing consumers continue to read `TACPLUS|global` and `TACPLUS_SERVER|*` so they reach the central agent's loopback listener first. The central agent reads those same existing tables for non-TLS upstream candidates, plus the new `TACPLUS_FORWARDER` and `TACPLUS_SERVER_TLS` tables for its local listener settings and TLS upstream servers.
+In the proposed architecture, the local proxy is the only TACACS+ destination that `hostcfgd` supplies to consumers after cutover. Merely placing it first in the existing list would allow a consumer to try the next remote server if the proxy stopped responding. That retry would bypass the agent and any requirement to use TLS. Removing the remote destinations from the generated list closes this path while leaving the original rows in CONFIG_DB available to the agent.
+
+The two paths from CONFIG_DB in the diagram reflect this division of responsibility. `hostcfgd` supplies the local endpoint to the applications, while the agent reads the remote server rows and applies the upstream transport policy.
 
 ```text
-+----------------+        TCP to loopback        +----------------------+       TCP/TLS      +--------------+
-| Existing PAM / | ----------------------------> | KubeSONiC-managed    | =================> | TACACS+      |
-| AAA consumer   |        (proxy service)        | central agent        | <================= | server       |
-+-------+--------+                               |                      |                    +--------------+
-        |                                        |                      |
-        |              +----------------+        |                      |
-        |              | New            | gRPC   |                      |
-        |              | integration    | -----> |                      |
-        |              +----------------+ (UDS)  +----------+-----------+
-        |                                                   |
-        | reads existing compatibility rows                 | reads upstream and forwarder rows
-        v                                                   v
-      +-------------------------+                    +-------------------------------+
-      | TACPLUS and             |                    | TACPLUS, TACPLUS_SERVER,      |
-      | TACPLUS_SERVER          |                    | TACPLUS_FORWARDER and         |
-      | compatibility tables    |                    | TACPLUS_SERVER_TLS            |
-      +-------------------------+                    | tables in CONFIG_DB           |
-                                                     +-------------------------------+
+CONFIG_DB -----> hostcfgd -----> PAM, NSS, shell and audit consumers
+    |                                        |
+    |                                        | TACACS+ over loopback TCP
+    |                                        v
+    |                              +----------------------+
+    +----------------------------->| tacacsrs-agentd      |----> TLS servers
+                                   | proxy and Client API |      (mTLS or EPSK)
+Native clients ---- gRPC/UDS ----->| shared AAA routing   |----> TCP servers
+                                   +----------------------+      (if permitted)
+                                             ^
+                                             |
+                                   Credential providers
 ```
 
-The compatibility `TACPLUS_SERVER` list places the loopback listener first. Existing non-TLS servers may remain later in the list so the current SONiC TACACS+ path can fall back during migration if the local listener is unavailable or if confirmed existing client behavior treats a local service error as a server failure.
+The two request paths converge at the agent's routing decision. For authentication, for example, a request from PAM and one from a native client draw on the same set of eligible servers and the same pool of authentication slots. The interfaces can still have different retry strategies. If the first server is unreachable, the agent can apply the retry policy of the interface that accepted the request without changing which servers are eligible.
 
-The central agent exposes two downstream interfaces toward local clients: a TACACS+ proxy service on a loopback TCP listener for existing SONiC consumers, and a gRPC forwarding service on a Unix domain socket for new components. Both interfaces hand requests to the central agent's single upstream engine for server selection, TLS, connection reuse, and failover.
+### 6.3 Component responsibilities
 
-The central agent can serve multiple local consumers without each local consumer opening its own upstream TACACS+ connection. It also isolates the TLS upstream server configuration from existing SONiC components that cannot distinguish TLS and non-TLS server entries.
+Responsibility for a request passes from the host consumer to the agent at the local interface. The components that prepare the configuration on either side must agree on the endpoint and its credentials before that handoff can succeed.
 
-### 6.3 Component Responsibilities
+| Component | Responsibility |
+| --- | --- |
+| systemd | Supervise one `tacacsrs-agentd.service` instance per SONiC OS instance and restart the process on failure. |
+| `hostcfgd` | Reconcile service enablement separately from consumer selection. Render the selected view, coordinate local endpoint and secret changes, and notify consumers. |
+| Host consumers | Retain existing AAA decisions and send TACACS+ to the rendered destination. Consumers that read CONFIG_DB independently must honor the same destination selection. |
+| SONiC loader | Observe CONFIG_DB, normalize rows, resolve references through providers, validate and publish the server list, local services and policy. |
+| Agent | Own the proxy and Client API, admission limits, upstream connections, transport choice, response delivery and diagnostics. |
+| Provisioning services | Install and rotate protected objects. Expose only the material needed by the agent and the authorized host configuration service. |
 
-| Component | Responsibility | Lifetime |
+### 6.4 Repositories and modules
+
+TACACS-RS supplies the agent and its client interfaces. SONiC packages these components in the base image and manages them through CONFIG_DB and the host services.
+
+| Repository or area | Role in the integration |
+| --- | --- |
+| `authscaffold/tacacs-rs` | Provides `tacacsrs-agentd`, the SONiC configuration loader, credential providers, upstream routing and failover, the Client API, `tacacsrs-agent-health` and integration tests. |
+| `sonic-buildimage` and `sonic-yang-models` | Build the host package from a pinned source revision. Install the daemon, health client, unit and service permissions in the base OS and define the CONFIG_DB schema. |
+| `sonic-host-services` | Update `hostcfgd`, PAM and NSS templates and plugin reload handling. Where available, use the `ssl_profile` consumer hook to advance the next credential refresh. |
+| `sonic-utilities` | Provide separate service and routing controls, configuration validation and redacted show commands for readiness and operational state. |
+| `sonic-mgmt` | Test direct, staged and proxied operation, TLS, recovery, service lifecycle and rollback on supported images. |
+
+## 7. High-level design
+
+The design separates the lifetime of the agent process, the path a host application uses to reach it and the lifetime of an upstream TACACS+ session. An operator can start the process without changing the application path. Once the agent carries production traffic, it can replace an upstream connection without changing that path again. The distinction matters during failure recovery: a service restart, a failed server connection and an interrupted authentication exchange each leave different state available for recovery.
+
+### 7.1 Feature type and deployment model
+
+SONiC runs `tacacsrs-agentd.service` as a native systemd service in the host network namespace. PAM, NSS, bash and audisp share that namespace, so one instance of the agent serves the host regardless of how many ASICs the switch contains. The agent can continue to use its last valid configuration during a CONFIG_DB interruption, subject to the [source freshness limit](#runtime-policy).
+
+Service startup and traffic selection have separate administrative controls in `TACPLUS_AGENT|global`. `hostcfgd` uses `enabled` to manage the systemd unit and `use_agent` to determine which destination to supply to consumers.
+
+| `enabled` | `use_agent` | Desired service state | Destination rendered by `hostcfgd` |
+| --- | --- | --- | --- |
+| `false` | `false` | Stopped (default). | Existing direct servers. |
+| `true` | `false` | Running for validation. | Existing direct servers, unchanged. |
+| `true` | `true` | Running and selected. | Only the configured loopback endpoint, regardless of readiness. |
+| `false` | `true` | Invalid configuration. | Reject the change. Never select a disabled agent. |
+
+The intermediate state, `enabled=true` and `use_agent=false`, gives the operator a way to test both the local listeners and upstream connectivity on the running switch. A successful test establishes that the agent can handle the test request. Only an explicit change to `use_agent` authorizes `hostcfgd` to redirect production traffic.
+
+### 7.2 Existing consumer proxy path
+
+The proxy path divides a consumer's direct connection into two independently configured connections. The first runs from the consumer to the agent over loopback; the second runs from the agent to the remote server. A switch that reaches its TACACS+ server through the management VRF illustrates why the distinction matters. Before cutover the consumer needs the VRF to reach the server. After cutover the consumer connects to `127.0.0.1:49` in the host namespace, and only the agent needs the management VRF. Copying the server row into the consumer's configuration would apply the remote routing constraint to the local connection.
+
+`hostcfgd` generates the loopback destination directly in the PAM and NSS configuration, including the settings consumed by the bash and audisp plugins. It takes the address and port from the proxy settings, uses the global authentication type and sets a timeout that covers the agent's operation budget. The generated entry omits remote source addresses and management VRFs. Since the entry exists only in the consumer files, switching between direct and proxied operation leaves both server tables in CONFIG_DB unchanged and consumes none of the eight TCP server slots.
+
+The existing `libtac` clients continue to exchange TACACS+ packets over TCP after `hostcfgd` publishes the files and reloads the audit plugin. The change of destination preserves PAM login order, failthrough and the flags governing local authorization and accounting.
+
+The local hop carries unobfuscated TACACS+ packets by default, even on a switch with a global passkey. A sufficiently privileged host process can therefore observe authentication data. To enable local obfuscation, the operator sets `proxy_credential_source` to `global`. The agent and `hostcfgd` then use the same passkey from `TACPLUS|global`. If that key is unavailable, validation rejects the change.
+
+SONiC already allows an operator to select a TACACS+ method before provisioning any servers. For example, `config aaa authentication login tacacs+` sets the login method independently of the server list. With an empty list, the [PAM login template](https://github.com/sonic-net/sonic-host-services/blob/master/data/templates/common-auth-sonic.j2) emits no `pam_tacplus.so` entries and retains `pam_unix.so` for local authentication.
+
+The agent follows the same principle of independent configuration. Once the operator sets `enabled=true` and `use_agent=true` with a valid proxy configuration, `hostcfgd` renders the loopback destination without waiting for a health check or an upstream server. In this case PAM has a TACACS+ destination even if the agent has no eligible upstream. A reachable proxy returns `ERROR` for an operation it cannot route; an unavailable proxy causes a local connection failure. The existing AAA policy determines how the consumer handles either outcome. Adding a server later requires no further change to `use_agent`.
+
+| Transition | Required behavior |
+| --- | --- |
+| Enable without cutover | Set `enabled=true` with `use_agent=false`. Start the unit and expose listener, configuration and upstream health. Leave existing traffic on direct servers even if startup or validation fails. |
+| Select the agent | With the service and proxy enabled in configuration, set `use_agent=true`. Prepare both consumer files, replace each atomically and notify dependent services. If publication fails, restore the prior view and selection and report the error. |
+| Active listener or local key change | Validate both sides before switching. Coordinate listener activation, consumer reload and draining of old sessions. If activation fails, retain or restore the previous pair and report degradation. A same-port rebind can interrupt service. |
+| Outage, restart or boot with the feature already selected | Keep the loopback-only view, even while the agent is pending or unhealthy. Report service failure and follow existing local AAA policy. Never infer administrative disablement from a failed health check. |
+| Return to direct routing | Clear `use_agent`. Render the current direct server list, which can be empty, and reload consumers. Keep the agent running for diagnostics. |
+| Disable the service | Once `use_agent=false` and `hostcfgd` has restored direct routing, set `enabled=false` and stop the unit. A combined disable must restore direct routing first. |
+
+### 7.3 TACACS+ TLS transport
+
+TACACS+ over TLS begins with a TLS 1.3 handshake on a dedicated endpoint. The server table tells the agent which protocol the peer expects: `TACPLUS_SERVER` designates a classic endpoint, normally on TCP port 49, and `TACPLUS_SERVER_TLS` designates a TLS endpoint, normally on TCP port 300. As required by [RFC 9887 section 3.1](https://www.rfc-editor.org/rfc/rfc9887.html#section-3.1), the agent starts the TLS handshake as soon as the TCP connection opens and never upgrades a classic connection in place. To prevent replay of early data, [section 5.1.2](https://www.rfc-editor.org/rfc/rfc9887.html#section-5.1.2) requires the agent to wait for the full handshake, including mutual authentication, to complete before sending any TACACS+ data.
+
+The agent never retries a TLS endpoint in clear text. Any [fallback to classic TCP](#76-ordered-failover-and-recovery) uses a separate server from `TACPLUS_SERVER`.
+
+The TACACS+ clients used by PAM, NSS, bash and audisp assign session IDs independently, without coordinating their choices. Two clients can therefore use the same ID at the same time. The proxy can distinguish those sessions by the local connections on which they arrived, but the upstream server loses that distinction when the agent forwards both sessions over a [shared connection](#75-single-connection-model). The agent therefore maps each local connection and session ID pair to an upstream ID that is unique among active sessions on the upstream connection. It uses the mapping to route each reply to the originating client and restore the client's original ID.
+
+Remapping a session ID also affects how the proxy handles an obfuscated packet body. The session ID and the secret for that hop both contribute to the obfuscation stream, so changing the header alone would prevent the recipient from recovering the message. The proxy decodes the body with the incoming ID and secret before rewriting the header, then applies the protection required on the outgoing hop. It preserves the message data and sequence number in both directions.
+
+On the TLS hop, [RFC 9887 section 4](https://www.rfc-editor.org/rfc/rfc9887.html#section-4) requires the agent to set `TAC_PLUS_UNENCRYPTED_FLAG` on every TACACS+ packet. The flag indicates that the TACACS+ body is unobfuscated inside the encrypted TLS record.
+
+Each hop retains its own obfuscation mode for the duration of the session. A mismatch on the local hop causes the proxy to reject the request, whereas a mismatch on the upstream hop requires the agent to terminate the affected session, retire the faulty connection and report a protocol error.
+
+### 7.4 TLS credential choices
+
+Certificate-based mutual authentication (mTLS) is the preferred mechanism for TACACS+ over TLS. The switch and server each present a certificate and prove possession of the corresponding private key. Deployments that provision a shared external key can select EPSK instead. The [TLS server fields](#tls-servers) must specify exactly one mechanism per server. Both mechanisms authenticate the switch and the server.
+
+| Choice | Peer authentication |
+| --- | --- |
+| mTLS | Load the CA bundle, client certificate chain and matching private key from a [SONiC SSL profile or explicit files](#79-secret-and-certificate-material). Present the client chain and prove possession of the key. Require the upstream server to authenticate the client. Validate the server chain against the CA bundle, check validity and revocation, and match its identity against the configured DNS name or server address. |
+| EPSK | Resolve the external identity and secret reference, restrict the handshake to the configured hash and key exchange, and verify the negotiated choice before sending TACACS+ data. Reject certificate fallback and incompatible exchanges. |
+
+For mTLS, the server's network address and the identity the agent expects in its certificate can differ. In the [configuration examples](#configuration-examples), the agent connects to `192.0.2.30` but expects a certificate for `aaa.example.net`. Sending that name in the SNI extension helps the server select a certificate. Disabling SNI omits the name from the handshake without changing the expected identity. Only when the row omits `domain_name` does the agent use the row's hostname or IP address for verification. The expected identity must match a subject alternative name of the corresponding type, with no fallback to the certificate common name.
+
+With EPSK there is no certificate to match, so `domain_name` serves only as an optional SNI input.
+
+### 7.5 Single connection model
+
+Single connection mode allows several independent TACACS+ sessions to share one transport connection. A session comprises an initial request and any continuation packets needed to complete the exchange. In the default, dedicated mode, each such exchange occupies its own connection. On a TLS server this means that two simultaneous sessions ordinarily require two handshakes, even when both use the same client identity.
+
+Setting `single_connection` allows the agent to negotiate reuse with the server. The agent opens one connection and sends the first session's request, holding any other sessions for that server until the first reply indicates whether the server accepts multiplexing. A refusal leaves the first session on its own connection and requires dedicated connections for the others. Acceptance permits the agent to send packets for both sessions on the connection shown below.
+
+```text
+Local session A ----+
+                    +-- agent -- negotiated connection -- upstream server
+Local session B ----+             (distinct session IDs)
+```
+
+The distinct upstream session IDs let the agent associate replies with A or B even if both clients chose the same local ID. The sessions share the cost of a TLS handshake but still count separately against the admission limits for their respective operations.
+
+Connection reuse also determines when a credential change takes effect. A new session on the shared connection would use the identity established in the original handshake, regardless of which credentials the agent has since loaded. When the server or its credentials change, the agent must therefore stop assigning new sessions to the old connection.
+
+### 7.6 Ordered failover and recovery
+
+Failover follows an ordered list of eligible servers for each AAA operation. The lists can differ because a server that accepts accounting records need not accept authentication requests. To construct each list, the agent filters the upstream rows by `server_type` and orders the permitted transports according to `transport_mode`. Numeric priority then ranks the servers within each transport.
+
+| `transport_mode` | Selection order | When no eligible peer remains |
 | --- | --- | --- |
-| Central agent | Operates the TACACS+ proxy service for existing SONiC consumers on loopback and the gRPC forwarding service for native UDS clients, reads upstream TACACS+ configuration, opens upstream TCP/TLS connections, and performs ordered failover. | Feature container managed through KubeSONiC and SONiC feature control. |
-| Existing SONiC TACACS+ consumer | Sends TACACS+ requests to the first reachable server in `TACPLUS_SERVER`, normally the loopback listener when using the proxy path. Examples include PAM, AAA, CLI, shell, audit, or accounting integrations as applicable. | Existing service or one-shot process. |
-| Configuration model mapper | Parses and validates TACACS+ YANG or CONFIG_DB input and maps it into runtime upstream server configuration. | Library or service module. |
-| SONiC CONFIG_DB adapter | Maps new SONiC ConfigDB upstream tables into the runtime configuration model and optionally reads existing compatibility rows for diagnostics. | Library or service module. |
-| Diagnostic TACACS+ client | Sends test TACACS+ requests to the loopback listener, directly to an upstream server, or through a native IPC interface. | One-shot command. |
-| Native client integration | Optional integration where selected SONiC consumers call a local UDS IPC contract instead of using the loopback TACACS+ compatibility path. | Service or module change. |
+| `tcp` | TCP only, highest numeric priority first. | Return service failure. |
+| `tls` | TLS only, highest numeric priority first. | Return service failure, even if TCP rows exist. |
+| `both` | All TLS candidates in descending priority, then TCP candidates in descending priority. | Return service failure after permitted attempts. |
 
-### 6.4 Repositories and Modules
+Transport precedence in `both` mode is absolute: a TLS server at the lowest priority of 1 precedes a TCP server at the highest priority of 64. Within a transport, the loader breaks priority ties by normalized host and then port so that Redis enumeration order cannot change the result. It preserves the resulting order in the RFC 9950 server list and retains the numeric priority in the SONiC row for configuration round trips.
 
-The expected SONiC implementation requires changes in the following areas:
+The `both` policy supports onboarding switches while a deployment moves from classic TACACS+ to TLS. It permits the agent to try a classic TCP server after all eligible TLS servers fail. This is an intentional deviation from [RFC 9887 section 5.1.1](https://www.rfc-editor.org/rfc/rfc9887.html#section-5.1.1), which prohibits fallback to a non-TLS connection even during migration. The operator must select `both` explicitly, and the agent must report each transition to TCP and its cause.
 
-| Repository or area | Expected change |
+An invalid server row or an unresolved credential causes the agent to reject the entire proposed configuration. Dropping just the invalid TLS rows could turn a configuration error into an unintended TCP-only policy.
+
+The result of each attempt determines whether the agent can safely try another server. A connection failure before transmission leaves the request unsent. A valid TACACS+ `ERROR` reply provides a different assurance: the server received the request but did not complete it, as defined in [RFC 8907 section 4.4](https://www.rfc-editor.org/rfc/rfc8907.html#section-4.4). Under the default `ordered-safe-retry` strategy, either outcome allows the agent to try the next eligible server for an initial request. It continues in order within the original deadline, trying each eligible server at most once. If all return `ERROR`, the agent returns the last valid `ERROR` to the caller and retains the previous server preference. With `deferred-failover`, the caller receives the first `ERROR` immediately.
+
+A lost or invalid reply leaves the outcome uncertain. The server might already have recorded an accounting event, for example, so repeating the request could create a duplicate. The agent stops retrying in this case even if an earlier server returned `ERROR`. A definitive denial also ends the request. Once an interactive authentication challenge has begun, the conversation stays on its original server and the agent forwards any subsequent `ERROR` to the caller.
+
+Recovery restores a preferred route for subsequent work without disturbing exchanges already in progress. A failed route becomes eligible for a recovery trial after the configured interval, or earlier as a last resort within the permitted transports. A successful trial restores the route's preference for the operation it exercised. For this reason, an optional accounting probe cannot establish that authentication or authorization has recovered.
+
+### 7.7 Native UDS interface
+
+The native Client API lets a host application submit an AAA operation and receive a structured result without encoding TACACS+ packets. It uses gRPC over a protected Unix domain socket, by default `/run/tacacs/tacacs.sock`. The [TACACS-RS protobuf definitions](https://github.com/authscaffold/tacacs-rs/blob/cee3d5640861abbc6cea56c729e4f388f6da6bce/libraries/tacacsrs_ipc/proto/tacacsrs_agent.proto) define the messages for the methods below. Applications that use the loopback proxy need no gRPC dependency.
+
+| Method | Contract |
 | --- | --- |
-| SONiC doc repository | This HLD and any related test plan documentation. |
-| sonic-buildimage or KubeSONiC integration path | Provide the minimal feature metadata, service control, and container deployment integration required for a KubeSONiC-managed feature. Exact root OS changes should be kept small and reviewed for backport feasibility. |
-| sonic-utilities | CLI changes for configuring the loopback compatibility entry, upstream TACACS+ TLS tables, and show commands, if accepted by review. |
-| sonic-yang-models | YANG changes for upstream TLS transport fields, single connection mode, secret/certificate references, and priority-order preservation for the new upstream tables. |
-| sonic-mgmt | Test plan and automated tests for KubeSONiC deployment, loopback compatibility, configuration, TLS, failover, and rollback. |
-| Implementation repository or container image source | Source for the central agent, ConfigDB mapping, tests, diagnostic tools, and container integration assets. The source can remain in a separate repository if SONiC consumes it through a reviewed container image, source import, submodule, or approved package source. |
+| `TacacsAgent.AuthenticatePap` | Unary PAP authentication with user and session context. The PAM `auth_type` setting does not change this method or add interactive exchanges. |
+| `TacacsAgent.Authorization` | Submit the requested service or command, privilege and arguments. Return the authorization result and response arguments. |
+| `TacacsAgent.Accounting` | Submit an accounting record with session and command context. Return the upstream result or a service error with delivery state. |
+| `Diagnostics.Statistics` and `AgentHealth.Details` | Read operational statistics and component health. The standard gRPC health service provides readiness and liveness checks. |
 
-## 7. High-Level Design
+A native client receives a TACACS+ result, including a valid upstream `ERROR` after permitted attempts are exhausted, or a `ServiceError` describing why the agent could not return a result. The latter includes the category, phase, delivery state, retry advice, configuration generation and attempt. If the socket itself is unavailable, the client experiences a local service failure. In the absence of a reply the caller cannot assume that the upstream server never received the request.
 
-### 7.1 Feature Type and Deployment Model
+### 7.8 SONiC ConfigDB integration
 
-The feature is an optional KubeSONiC-managed SONiC feature controlled by the SONiC `FEATURE` table, KubeSONiC deployment labels, and TACACS+ CONFIG_DB state. The runtime service is delivered as a container image managed through KubeSONiC. It is not a SAI feature and does not require changes to switch ASIC programming.
+`hostcfgd` and the agent derive different views of the switch's TACACS+ configuration from the same CONFIG_DB tables. `hostcfgd` uses the administrative settings to manage the unit and select the destination it supplies to applications. The agent uses the complete server list, credential references and policies to route each operation. The distinction is visible after cutover: editing a remote server can change the agent's next connection while leaving every application's loopback destination unchanged. [Section 9.3](#93-config-db-enhancements) specifies the fields in each table.
 
-The service scope is one central agent per SONiC compute device or SONiC OS instance. It is not a chassis-wide singleton across multiple compute devices and is not a per-ASIC service. The design assumes the container can access the local Redis-backed CONFIG_DB and credential provisioning mechanisms, such as ACMS or equivalent protected credential storage, through SONiC-approved mounts or APIs.
-
-KubeSONiC is selected because it provides the feature-container boundary for the central agent that owns upstream transport, TLS state, connection reuse, and failover. The root OS work should stay limited to the minimum feature metadata, CLI/schema integration, and host-loopback exposure required for the container to participate in existing SONiC TACACS+ workflows.
-
-If a target deployment cannot run KubeSONiC-managed feature containers, that deployment requires a separate approval path. A built-in host service or Debian package fallback changes the deployment model and ownership boundary and is not the design target for this HLD.
-
-### 7.2 Existing Consumer Proxy Path
-
-The proxy service uses a host-local TACACS+ TCP listener as the compatibility surface for existing SONiC TACACS+ consumers. Existing consumers continue to use the current `TACPLUS|global` and `TACPLUS_SERVER|*` configuration. Operators configure the loopback listener as the first TACACS+ server, with existing non-TLS servers retained later in the list when migration fallback is desired.
-
-```text
-Existing SONiC consumer
-  -> TACACS+ over TCP to 127.0.0.1 or ::1
-  -> KubeSONiC-managed central agent
-  -> TACACS+ over TCP or TACACS+ over TLS to configured upstream servers
-```
-
-The local listener accepts TACACS+ packets from existing consumers on loopback. Obfuscation handling follows the ConfigDB integration rules in this HLD. The proxy preserves the TACACS+ message data but may rewrite TACACS+ session IDs to avoid collisions between local client components, so it treats TACACS+ shared-secret obfuscation as hop-local: local-hop obfuscation uses the loopback server configuration passkey, and upstream-hop obfuscation uses the selected upstream server configuration.
-
-The KubeSONiC deployment must make the listener reachable from the host network namespace at the configured loopback address and TCP port. A pod-local `127.0.0.1` listener is not sufficient because existing PAM, shell, audit, accounting, and CLI components run in the SONiC host context. The exact mechanism, such as host networking or an approved host-local port exposure pattern, requires KubeSONiC review.
-
-When the local listener is unavailable, existing SONiC TACACS+ clients should be able to try later non-TLS servers in the current `TACPLUS_SERVER` priority list according to existing client failover behavior. The central agent must avoid converting upstream transport outages into authentication denials when fallback is configured; it should surface local service failure in a form that the existing clients treat as a server failure. The exact failover trigger must be confirmed against existing SONiC TACACS+ client behavior and covered by sonic-mgmt tests.
-
-### 7.3 TACACS+ TLS Transport
-
-The central agent uses TCP for all upstream TACACS+ server communication. This HLD uses transport-security mode to distinguish plain TACACS+ over TCP from TACACS+ over TLS 1.3 on TCP:
-
-1. Plain TACACS+ over TCP using the [RFC 8907](https://datatracker.ietf.org/doc/rfc8907/) shared-secret obfuscation model.
-2. TACACS+ over TLS 1.3 on TCP using the [RFC 9887](https://datatracker.ietf.org/doc/rfc9887/) profile. The first ConfigDB schema uses TLS 1.3 EPSK; certificate-backed modes require a later schema revision.
-
-When certificate-backed TLS is enabled, the central agent validates the server certificate using configured trust anchors and the configured server name. SNI is independent of the selected TLS credential choice and shall be sent when enabled and when a server domain name is configured, including TLS PSK deployments where the server uses SNI for virtual hosting or PSK selection. A server entry from `TACPLUS_SERVER` uses plain TACACS+ over TCP. A server entry from `TACPLUS_SERVER_TLS` uses TACACS+ over TLS.
-
-The first-version TLS transport contract includes only inputs consumed end to end. Fields not listed here are rejected instead of accepted and ignored:
-
-| Input | Purpose |
+| CONFIG_DB table | Owner and effect |
 | --- | --- |
-| Server table | Select plain TCP from `TACPLUS_SERVER` or TLS over TCP from `TACPLUS_SERVER_TLS`. |
-| `tcp_port` | Select the TCP port for the target transport-security mode. TLS examples in this HLD use port 449. |
-| `domain_name` | Optional SNI server name. When absent, SNI is not sent. |
-| `sni_enabled` | Enable SNI using `domain_name`; it requires a non-empty `domain_name`. |
-| `single_connection` | Request persistent connection reuse when the server supports it. |
-| `psk_identity` | Required external PSK identity. It is distinct from the secret-object reference. |
-| `psk_secret_ref` | Required opaque EPSK object ID matching `[A-Za-z0-9][A-Za-z0-9_-]{0,63}`. It is never a path. |
-| `psk_hash` | EPSK handshake hash, `sha-256` by default or `sha-384`. The implementation derives matching TLS 1.3 cipher suites from this value. |
-| `psk_key_exchange` | `psk-dhe` by default or explicit `psk-only` for interoperability. |
-| `psk_key_exchange_groups` | Optional colon-separated approved group preference list for `psk-dhe`. Absence uses the implementation's preferred group list. It is forbidden with `psk-only`. |
+| `AAA` | Existing host AAA method selection and local fallback. |
+| `TACPLUS` | Existing global client defaults and shared network defaults. |
+| `TACPLUS_SERVER` | Classic upstream servers used for direct operation and agent TCP routing. |
+| `TACPLUS_SERVER_TLS` | TLS peers and protected credential references. Only the agent and management tools interpret these rows. |
+| `TACPLUS_AGENT` | Host service enablement, consumer selection, local services, transport selection, runtime policy, certificate revocation, preparation limits and daemon settings. |
 
-The existing shared-secret `passkey` remains valid for the local compatibility hop, for plain TCP upstream servers, and for deployments where the TACACS+ server still requires a TACACS+ shared secret inside the TLS-protected channel.
+The decision to start the agent must be available while the daemon is stopped. `hostcfgd` therefore reads the administrative settings at startup and subscribes to changes alongside the existing AAA and TACACS+ tables. On an unmodified image, the absence of agent configuration leaves the unit stopped and consumers on the direct path. After cutover, however, a database outage, a missing required setting or an invalid update provides no evidence that the operator intended to restore direct routing. The loopback destination remains in effect.
 
-### 7.4 TLS Credential Choices
+The agent applies configuration in *generations*. Each generation contains the server lists, resolved credentials, local services and policies that passed validation together. A change to a TLS server and its revocation policy, for example, can involve several Redis keys. Acting on the first keyspace notification alone could pair the new server with the old revocation policy. Instead, the agent coalesces related notifications and reads a consistent snapshot of the relevant tables. It repeats the full read after any interruption to the subscription.
 
-The first schema has one TLS credential choice: EPSK. ConfigDB stores a distinct external identity and opaque EPSK object ID. It never stores an EPSK path or value. The SONiC credential provider validates the ID and resolves it beneath `/etc/sonic/tacacs/credentials/epsk`.
+The agent evaluates each snapshot as a candidate to replace the active generation:
 
-The configuration model shall make these modes explicit:
+1. Parse the rows, apply defaults and resolve the global passkey if selected for the proxy. Normalize names and endpoints, check duplicates and reject upstream self-targets.
+2. Build the per-operation candidate lists and policy. Resolve protected objects, validate every configured server and prepare the local services. Validate staged rows even when their transport is inactive.
+3. Publish a complete validated generation. Coordinate host-visible changes with `hostcfgd` as described in [section 7.2](#72-existing-consumer-proxy-path). New work takes the applied policy. Existing work keeps its captured deadlines and session binding. Drain replaced connections and prevent reuse of retired credentials.
+4. On rejection, retain the previous valid generation within the applicable stale limits and report the cause. With no valid generation, remain unready and continue observing the source. A valid later snapshot can restore service without a process restart.
 
-| Mode | Required material |
+A listener change also affects processes outside the agent. Where the two addresses and ports can coexist, the agent binds the replacement before draining the old listener. If the bindings conflict and the replacement fails, the agent must restore the prior listener and retry with bounded backoff. Until `hostcfgd` and the agent agree on the endpoint, diagnostics must not report the replacement as active.
+
+### 7.9 Secret and certificate material
+
+The preferred way to provision mTLS credentials is to reference a SONiC SSL profile by `tls_profile_id`. Each profile ID names a directory under `/etc/sonic/ssl-certs/`. Deployments that manage certificates outside this directory can specify explicit files in the [TLS server row](#tls-servers). For servers that use EPSK, `psk_secret_ref` selects a key-only profile. The loader determines the authentication mechanism from the configured fields and rejects incomplete or mixed choices before opening any file.
+
+mTLS and EPSK profiles share the ownership and permissions defined by the [syslog over TLS profile layout](https://github.com/govi-nokia/SONiC/blob/0408898d49791540b2ae20455228bc167fd91a3f/doc/syslog/syslog-over-tls-hld.md#22-trust-material-and-ssl-profiles). The directory and its files belong to `root:ssl-certs`, with mode `0750` on the directory and `0640` on each credential file. Membership in `ssl-certs` gives the agent read access to the credentials while the provisioning authority retains write access.
+
+**mTLS profile (preferred for certificate authentication).** The agent verifies the server against the profile's CA bundle and authenticates itself by presenting its client certificate chain and proving possession of the corresponding private key. For `tls_profile_id` set to `aaa-east`, the loader resolves the following three files in `/etc/sonic/ssl-certs/aaa-east/`.
+
+| Profile file | Use by the agent |
 | --- | --- |
-| TLS server authentication | Deferred from the first ConfigDB schema pending ACMS object-ID and stable-link review. |
-| mTLS | Deferred from the first ConfigDB schema pending ACMS certificate/key object review. |
-| TLS PSK | Required PSK identity, opaque `psk_secret_ref`, handshake hash, and key-exchange policy. |
+| `ca-bundle.pem` | CA certificates for validating the upstream server chain (`server-authentication/ca-certs`). |
+| `cert.pem` | Client leaf certificate containing the public key, followed by the intermediate certificates needed to present the client chain (`client-identity/certificate`). |
+| `key.pem` | Private key matching the client leaf certificate. |
 
-When a later schema revision enables certificate-backed modes, certificate and key encodings and ACMS link semantics must be reviewed and documented before those fields are accepted.
+The proposed [SONiC `ssl_profile` host service](https://github.com/sonic-net/sonic-host-services/pull/565) provides installation and rollback of the three mTLS files for gNSI Certz. Its installation interface takes a certificate, private key and CA bundle.
 
-The first `TACPLUS_SERVER_TLS` schema does not accept a TACACS+ `passkey`. Existing `TACPLUS` and `TACPLUS_SERVER` compatibility rows retain their current shared-secret behavior.
+**Explicit mTLS files.** A provisioning service that uses another directory layout can supply the client certificate chain and private key in separate files or in one PEM file. The combined PEM contains the leaf certificate, any intermediates in issuer order and exactly one matching private key. The loader reads the file once and parses both the chain and the key from that snapshot. In either layout the CA bundle remains separate, since presenting a certificate as part of the client chain gives the agent no basis for trusting it as an issuer of server certificates.
 
-The PSK key exchange policy is a PSK sub-mode, not a separate TLS credential choice. Stored configuration defaults `psk_key_exchange` to `psk-dhe`. When `psk-dhe` is active, an absent group list uses the implementation's preferred groups and a present list constrains their order. PSK-only mode requires explicit `psk_key_exchange` value `psk-only` and must not include `psk_key_exchange_groups`.
+The host provisioning policy determines which directories the loader may read, independently of the paths supplied in CONFIG_DB. A path that resolved to an approved file during configuration validation can resolve elsewhere after a file replacement, so the loader must enforce containment every time it opens a file. It accepts only absolute paths to regular files and rejects traversal, links that escape an approved directory, unsafe ownership and write access by anyone other than the provisioning authority. Since `tls_client_pem` contains a private key, the same access restrictions apply to it as to `tls_client_private_key`. Only paths may appear in CONFIG_DB, never the PEM contents.
 
-The implementation shall reject incomplete or unsupported TLS configurations. A PSK identity without an opaque secret reference fails validation. Certificate, mTLS, cipher-suite override, certificate-verification override, and TLS-row `passkey` fields are unknown to the first schema and are rejected rather than ignored.
+**EPSK profile.** The local profile ID and the identity presented to the server serve different purposes. In the [configuration example](#configuration-examples), `psk_secret_ref` is `east-01`, so the agent reads `/etc/sonic/ssl-certs/east-01/psk.bin`. During the TLS handshake the agent presents `psk_identity`, `switch-01`, so the server can select its copy of the shared key. The server does not need to know the switch's profile ID.
 
-### 7.5 Single Connection Model
+An EPSK profile contains one file, `psk.bin`, with 16 through 4096 raw key bytes. The provisioning tool installs the key as a regular file with the profile permissions described above. The provider rejects unsafe ownership or permissions, symbolic links and files with multiple hard links. Support for provisioning a key-only EPSK profile remains a separate integration task.
 
-In single connection mode, the central agent reuses an upstream connection for multiple TACACS+ sessions. TACACS+ packets are routed by session ID so simultaneous local clients can share a connection without opening a new upstream TCP or TLS connection for every request.
+**Validation and rotation.** The CLI or service that provisions a profile coordinates its replacement and rollback. Replacing credentials under an existing ID requires no CONFIG_DB update or change to the consumer destination. For EPSK, the provisioning tool replaces `psk.bin` atomically. When the ID changes, the tool prepares the new profile before updating `psk_secret_ref` and retains the previous profile while an active configuration or rollback depends on it.
 
-```text
-+----------+   loopback TACACS+   +------------------+      one TLS connection
-| client A | -------------------> |                  | =======================>
-+----------+                      |  central agent   |      TACACS+ server
-+----------+   loopback TACACS+   |                  | <=======================
-| client B | -------------------> |                  |      multiplexed by
-+----------+                      +------------------+      session ID
-```
+The agent checks all referenced credentials at startup and periodically thereafter, using [`credential_refresh_interval_seconds`](#runtime-policy) to bound the interval between checks. A filesystem event for a referenced file or its directory advances the next check so that a replacement takes effect promptly. On hosts with the `ssl_profile` service, a profile notification can advance the same check after installation, deletion or checkpoint restoration. The [syslog over TLS validation example](https://github.com/govi-nokia/SONiC/blob/0408898d49791540b2ae20455228bc167fd91a3f/doc/syslog/syslog-over-tls-hld.md#32-manual--lab-validation) illustrates how a provisioning tool can invoke `notify_profile_update` over D-Bus. Periodic refresh also covers manual updates, so operators need no separate notification step.
 
-Dedicated connection mode remains available. In dedicated mode, a request uses its own upstream connection. This mode is required for compatibility with servers or deployments that do not support persistent single connection operation.
+The agent validates a replacement for every server that references the changed profile or explicit files. For mTLS this includes validating the CA bundle, the client certificate chain and the correspondence between the private key and the leaf certificate. A successful rotation makes the replacement available to new sessions and retires connections authenticated with the old credentials.
 
-### 7.6 Ordered Failover and Recovery
+Invalid credentials prevent initial activation of the affected configuration. If a refresh fails, the agent reports degraded health and may continue using the previous valid generation only until the [credential stale deadline](#runtime-policy) or certificate expiry, whichever comes first. Successful revalidation restores service.
 
-The central agent maintains upstream server state. The preferred upstream server is the first healthy server in the priority order configured by the new upstream ConfigDB tables. When the service maps SONiC upstream rows into the RFC 9950-based model used internally, the implementation must preserve that SONiC priority order, using a SONiC YANG extension when the base RFC 9950 model does not carry the needed ordering field. If the preferred upstream server fails, the service tries the next upstream server. While using a backup server, the service periodically probes the preferred server and moves traffic back when it recovers.
+**Classic TCP credentials.** Under the [SONiC TACACS+ passkey encryption design](../tacacs-passkey/TACACSPLUS_PASSKEY_ENCRYPTION.md), the `key_encrypt` flag describes the passkey stored in the same row. An authorized host service resolves the two together so that the agent can use the correct wire key without receiving the host's master key or treating ciphertext as a passkey. The CLI may request a validation result without receiving key material.
 
-The service shall serialize reconnect attempts for each upstream server. If multiple local requests arrive while a reconnect is in progress, one reconnect attempt is performed and the other requests wait for the result.
+### 7.10 Error handling
 
-### 7.7 Native UDS Interface
-
-Native UDS IPC is the direct host-local API for SONiC components that need a gRPC/protobuf interface instead of the loopback TACACS+ proxy. Existing SONiC TACACS+ consumers remain on the loopback TACACS+ compatibility path unless a component owner chooses to integrate with UDS, so TLS can be introduced without replacing PAM, shell, audit, accounting, or CLI TACACS+ integrations.
-
-Selected local clients may communicate with the forwarding service through gRPC over a Unix domain socket. The default Linux endpoint would be a protected path such as `/run/tacacs.sock` or a SONiC-approved equivalent. Network IPC between compute devices remains out of scope.
-
-The IPC schema shall be defined with protobuf so clients can be written in the language most natural for each SONiC component. gRPC is used only as a host-local IPC mechanism in this design; the upstream TACACS+ server protocol remains TACACS+ over TCP or TACACS+ over TLS on TCP.
-
-The candidate IPC service exposes unary request/response methods for TACACS+ authentication, accounting, and authorization operations. Each request carries the local user/session context and operation-specific fields, such as password material for login authentication, command accounting arguments, or authorization arg-value pairs. The service selects an upstream server, opens or reuses the upstream TACACS+ connection, applies failover, and returns either the TACACS+ server response or a structured service error with retry guidance.
-
-The candidate IPC scope is limited as follows:
-
-| Operation | IPC scope |
-| --- | --- |
-| Authentication | Password-based unary request. The service uses the configured SONiC TACACS+ authentication type, such as PAP or ASCII, and does not expose an arbitrary interactive challenge loop to local clients in the native IPC contract. CHAP, MS-CHAP, password-change flows, and TACACS+ FOLLOW handling remain out of scope unless a later HLD expands them. |
-| Accounting | Unary request for command accounting. The local client supplies the user/session context, command, and command arguments, and the service returns the upstream accounting result or a structured service error. |
-| Authorization | Unary request for command or service authorization. The local client supplies the user/session context, privilege level, and arg-value pairs, and the service returns the upstream authorization result, including any returned arg-value pairs, or a structured service error. |
-
-The candidate IPC contract has the following shape:
-
-```text
-service TacacsLocalService
-  Authenticate(AuthenticationRequest) -> AuthenticationReply
-  Accounting(AccountingRequest)       -> AccountingReply
-  Authorization(AuthorizationRequest) -> AuthorizationReply
-
-AuthenticationRequest
-  user, port, remote_address, password, authen_service, privilege_level
-
-AuthenticationReply
-  result = AuthenticationResponse { server, status, server_message, data }
-         | ServiceError { message, server, retriable }
-
-AccountingRequest
-  user, port, remote_address, command, command_arguments[]
-
-AccountingReply
-  result = AccountingResponse { server, status, server_message, data }
-         | ServiceError { message, server, retriable }
-
-AuthorizationRequest
-  user, port, remote_address, privilege_level, args[]
-
-AuthorizationReply
-  result = AuthorizationResponse { server, status, server_message, args[], data }
-         | ServiceError { message, server, retriable }
-
-AuthorizationArg
-  name, mandatory, value
-```
-
-The socket permissions shall restrict access to trusted local users or groups. Host-side consumers, such as SONiC AAA integration modules, CLI diagnostic tools, or test clients, could use this IPC surface so they do not need to implement upstream TACACS+ packet framing, TLS handling, single connection negotiation, or failover. When the central agent feature is disabled, existing SONiC TACACS+ paths continue to use the current implementation and do not depend on native IPC.
-
-### 7.8 SONiC ConfigDB Integration
-
-Existing SONiC TACACS+ consumers and the central agent share four CONFIG_DB tables: two existing shared-secret tables and two new tables added by this design. The split follows one rule — non-TLS upstream servers stay in the existing tables, while TLS upstream servers and the central agent's own settings live in the new tables — so existing consumers never have to understand TLS fields or filter TLS rows.
-
-| Table | Contents | Read by |
-| --- | --- | --- |
-| `TACPLUS` | Existing global TACACS+ defaults in the `global` row: authentication type, default timeout, shared-secret `passkey`, and source interface. These defaults apply both to the existing-consumer view and to the non-TLS `TACPLUS_SERVER` upstream candidates. | Existing consumers and the central agent. |
-| `TACPLUS_SERVER` | Existing per-server TACACS+ over TCP rows with shared-secret obfuscation only: priority, TCP port, timeout, and `passkey`. During migration this list normally holds the loopback row first and optional non-TLS fallback servers later. | Existing consumers, as their server list, and the central agent, as non-TLS upstream candidates after it filters its own loopback row. |
-| `TACPLUS_SERVER_TLS` | New self-contained per-server TACACS+ over TLS rows: TLS port, timeout, optional SNI, single-connection policy, EPSK identity, opaque EPSK object ID, hash, and key-exchange policy. | The central agent only. |
-| `TACPLUS_FORWARDER` | New global settings for the central agent itself in the `global` row: the loopback listener address and port and the agent's own operational defaults. | The central agent only. |
-
-The following rules keep these tables consistent:
-
-- Existing `TACPLUS` and `TACPLUS_SERVER` rows shall not contain TLS upstream server fields, so existing consumers never parse or filter TLS rows.
-- The central agent draws upstream candidates from both server tables: `TACPLUS_SERVER` rows as TCP candidates after it filters its own loopback row, and `TACPLUS_SERVER_TLS` rows as TLS candidates.
-- `TACPLUS|global` and `TACPLUS_FORWARDER|global` are independent. Non-TLS `TACPLUS_SERVER` upstream candidates inherit their global defaults — authentication type, default timeout, and source interface — from `TACPLUS|global`, exactly as existing consumers interpret those rows. `TACPLUS_FORWARDER|global` governs only the central agent itself and does not override those upstream defaults. TLS upstream servers depend on neither global row because each `TACPLUS_SERVER_TLS` row carries its own complete settings.
-- Operators add a loopback `TACPLUS_SERVER` row as the first server when they want existing consumers to reach the central agent first.
-
-The central agent combines the filtered TCP server candidates and TLS server candidates using configured priority order. Operators can add a TLS server and promote it above an existing TCP server, or demote the TCP server, so the TLS server is selected first while the TCP server remains available as fallback.
-
-Existing rows such as the following remain valid:
-
-```text
-TACPLUS|global
-    auth_type   "pap"
-    timeout     "5"
-    passkey     "shared-secret"
-    src_intf    "Management0"
-
-TACPLUS_SERVER|192.0.2.10
-    priority    "1"
-    tcp_port    "49"
-    timeout     "10"
-    passkey     "server-secret"
-```
-
-The proxy migration view uses those same existing rows with a loopback entry for the central agent, plus a TLS server row for the upstream TLS candidate:
-
-```text
-TACPLUS_SERVER|127.0.0.1
-  priority    "64"
-  tcp_port    "49"
-  timeout     "3"
-  passkey     "loopback-secret"
-
-TACPLUS_SERVER|192.0.2.10
-  priority    "16"
-  tcp_port    "49"
-  timeout     "10"
-  passkey     "upstream-secret"
-
-TACPLUS_SERVER_TLS|192.0.2.20
-  priority    "48"
-  tcp_port    "449"
-  timeout     "10"
-  domain_name "tacacs.example.com"
-  sni_enabled "true"
-  single_connection "true"
-  psk_identity "sonic-switch-01"
-  psk_secret_ref "tacacs-psk-01"
-  psk_hash "sha-256"
-  psk_key_exchange "psk-dhe"
-  psk_key_exchange_groups "x25519:secp256r1"
-```
-
-The proxy does not exchange or synchronize TACACS+ shared-secret obfuscation keys between hops. It terminates TACACS+ obfuscation at the proxy boundary and applies the local-hop and upstream-hop obfuscation policies independently. TACACS+ obfuscation depends on packet header fields, including the session ID, and the proxy may rewrite TACACS+ session IDs to avoid collisions among local client components. Therefore, preserving TACACS+ message data across a proxied session may require deobfuscating and reobfuscating packet bodies rather than forwarding an obfuscated body unchanged.
-
-Obfuscation is a per-hop, per-session invariant, not a per-packet choice. Each hop — the local loopback hop and the upstream hop — has a single obfuscation mode for the whole session, fixed by whether that hop has a shared secret: a configured `passkey` means obfuscated, no `passkey` means cleartext. Within a hop the request and the response must use that one mode. The central agent enforces this in both roles. As the loopback server it expects every local request, and emits every local response, in the local-hop mode, and it rejects a local packet whose mode does not match. As the upstream client it sends the request in the upstream-hop mode and requires the response in the same mode; a response whose obfuscation does not match is a protocol error, so the agent disconnects that upstream connection and treats it as a server failure, which drives failover. The agent never downgrades between obfuscated and cleartext within a hop. The two hops stay independent, so the local-hop mode and the upstream-hop mode can differ.
-
-The flow below follows one request across both hops and shows the error exits taken when a packet does not match the hop mode:
-
-```text
-Local TACACS+ request
-    |
-    v
-Local-hop mode is fixed by the loopback passkey
-(obfuscated when a passkey is set, otherwise cleartext)
-    |
-    +--> request mode does not match the local-hop mode
-    |       --> reject the local request as a mode mismatch
-    |
-    v  request mode matches the local-hop mode
-Decode the request in the local-hop mode
-    |
-    v
-Select the upstream server; the upstream-hop mode is fixed
-by the selected server passkey
-    |
-    v
-Encode the request in the upstream-hop mode and send it
-to the upstream TACACS+ server
-    |
-    v
-Receive the upstream response
-    |
-    +--> response mode does not match the upstream-hop mode
-    |       --> protocol error: disconnect the upstream and
-    |           treat it as a server failure (drives failover)
-    |
-    v  response mode matches the upstream-hop mode
-Decode the response in the upstream-hop mode
-    |
-    v
-Encode the local response in the local-hop mode
-(the same mode as the local request)
-    |
-    v
-Local TACACS+ client
-```
-
-When the loopback compatibility row configures a `passkey`, that value is the local-hop TACACS+ obfuscation key for existing local clients that send obfuscated packets to the loopback listener. The loopback `passkey` does not need to match any upstream server `passkey`; each upstream candidate uses its own `passkey` only for the upstream hop when that hop requires TACACS+ shared-secret obfuscation.
-
-The loopback TCP hop is locally sniffable with tools such as tcpdump. Operators choose between obfuscating the loopback hop with the loopback compatibility row `passkey`, which hides local packet contents on that hop, and leaving the loopback hop unobfuscated, which avoids maintaining a local-hop TACACS+ shared secret. This choice is independent of upstream obfuscation and TLS policy because the proxy applies obfuscation per hop. The unobfuscated loopback option keeps a similar practical security posture to current on-box TACACS+ behavior because the protection boundary remains the local device and the upstream connection policy.
-
-The SONiC CLI is not required to expose the full TACACS+ YANG tree directly. CLI and management changes update the existing TCP compatibility rows, new TLS server rows, and forwarder-local row through stable SONiC commands. The central agent validates and maps the combined upstream candidate set before use. This HLD does not propose replacing Redis-backed ConfigDB storage with RFC 7951 JSON or another YANG-backed datastore; RFC 7951 is used here only for the lexical style of values that map to YANG-modeled data.
-
-The upstream model should follow `ietf-system-tacacs-plus` concepts used by the implementation configuration library, including server entries, `server-authentication`, `client-identity`, `client-credentials`, `server-credentials`, and credential references. SONiC-specific extensions are expected where the base RFC 9950 model does not describe SONiC behavior, such as upstream server priority ordering. The service preserves references for reporting and resolves them only when building runtime connection settings.
-
-The central agent reads CONFIG_DB at startup and observes relevant upstream key changes through Redis keyspace notifications. It debounces related changes, re-reads the complete effective upstream TACACS+ configuration, validates it, and hot-reloads affected upstream server state. If the new configuration is invalid, the service keeps the previous valid runtime state when one exists, logs the validation error, and reports the configuration failure in diagnostics.
-
-### 7.9 Secret and Certificate Material
-
-The first implementation keeps certificate ownership and EPSK ownership separate. ACMS continues to own certificate material under `/etc/sonic/credentials`; certificate-authenticated TLS and mTLS remain deferred until their object-ID and stable-link contract is reviewed. The SONiC TACACS+ configuration service owns EPSKs under `/etc/sonic/tacacs/credentials/epsk`.
-
-CONFIG_DB shall not contain raw private key or raw PSK contents. The upstream TACACS+ TLS server row shall contain only references for private key and PSK material that the central agent resolves at runtime:
-
-| Reference | Runtime material |
-| --- | --- |
-| `trust_anchor_ref` | Deferred; reserved for a later ACMS-backed schema revision. |
-| `client_certificate_ref` | Deferred; reserved for a later ACMS-backed schema revision. |
-| `client_private_key_ref` | Deferred; reserved for a later ACMS-backed schema revision. |
-| `psk_secret_ref` | Opaque object ID resolved only beneath `/etc/sonic/tacacs/credentials/epsk`; never a ConfigDB path. |
-
-Referenced files shall be root-owned, writable only by the provisioning authority, and readable only by the central agent or the least-privileged group required for operation. The service shall validate that referenced material exists and has acceptable permissions before using it. Missing files, unreadable files, unsafe permissions, or mismatched certificate/key pairs shall cause configuration validation or connection setup to fail.
-
-Normal EPSK rotation provisions a new immutable object ID, validates it, atomically switches `psk_secret_ref`, retains the old object for rollback, and deletes it only after it is unreferenced. Explicit same-ID replacement writes and fsyncs a same-directory temporary regular file, atomically renames it over the safe existing object, fsyncs the directory, and triggers complete re-resolution. Failed replacement keeps the previous known-good runtime configuration.
-
-The implementation shall prevent sensitive values from appearing in show command output, syslog, debug logs, crash dumps where practical, and generated configuration reports. The first implementation reports typed state and counts without object IDs, paths, PSK identities, raw private keys, PSK values, shared secrets, or user passwords.
-
-### 7.10 Error Handling
-
-The loopback compatibility path speaks TACACS+ to existing SONiC consumers, so it cannot depend on structured native service errors. The central agent shall distinguish authentication results from local service or upstream transport failures. Authentication failures returned by an upstream TACACS+ server shall be returned as TACACS+ authentication results. Local service failures, missing upstream availability, and upstream transport failures shall be surfaced in a way that existing clients treat as server failure when migration fallback is configured.
-
-Native UDS clients may receive structured service errors. Errors that may succeed after reconnect or failover should be marked retriable. Errors caused by invalid configuration, missing TLS credential material, or failed TLS validation should be non-retriable until configuration changes.
-
-Expected error behavior:
+The agent must preserve the distinction between a decision made by a TACACS+ server and a failure to obtain that decision. A denial completes an exchange. A service failure can leave the outcome unknown, in which case the agent must report what it knows about delivery without treating the request as denied or assuming it can safely repeat it.
 
 | Condition | Behavior |
 | --- | --- |
-| Preferred upstream TACACS+ server unreachable | Try next upstream server in priority order. |
-| Upstream response obfuscation mismatch | Treat as a transport failure: disconnect the upstream connection, do not deliver the packet, and fail over to the next server in priority order. |
-| All upstream TACACS+ servers unreachable | Surface local service failure in a form that enables existing fallback when configured; return retriable service error to native IPC clients. |
-| TLS certificate validation failure | Reject connection and log validation failure without exposing secrets. |
-| Incomplete TLS credential configuration | Reject the new configuration and keep the previous valid state when available. |
-| CONFIG_DB parse failure | Keep previous valid state when available, otherwise keep feature inactive. |
-| Loopback listener unavailable | Existing SONiC TACACS+ consumers may try later existing `TACPLUS_SERVER` entries according to existing failover behavior. |
-| Native IPC endpoint unavailable | Native clients receive a retriable local service error. |
+| Authentication failure or authorization denial | Return the result to the caller. Do not try a different server to obtain a different decision. |
+| Valid upstream TACACS+ `ERROR` | For an initial request under `ordered-safe-retry`, try each remaining eligible backup in order within the original deadline. If all attempts return `ERROR`, return the last valid `ERROR` to the caller. With `deferred-failover` or an active conversation, return the `ERROR` immediately. |
+| Eligible upstream unavailable | Apply the transport and replay rules in [section 7.6](#76-ordered-failover-and-recovery). Report the selected route and failure category. |
+| Invalid TLS identity, revocation failure or key exchange mismatch | Reject the connection before sending TACACS+ data. Apply the configured route policy without relaxing verification on that peer. |
+| No usable route, overload or deadline expiry | Return an appropriate TACACS+ `ERROR` when framing and delivery permit, otherwise close the affected connection. Return a structured error to native clients. Do not turn service failure into a denial. |
+| Lost source or credential freshness | Report degradation, enforce the independent stale deadlines and withdraw upstreams on expiry. Keep observation and health reporting active. |
+| Proxy unavailable | Render the destination selected by `use_agent` and report the outage. Consumers configured for loopback follow the existing AAA failure policy until service recovers or the operator changes the selection. |
+| Invalid startup-only change | Reject invalid values. Show a valid but unapplied change as restart required; keep the effective value until restart. |
 
-### 7.11 Serviceability and Debug
+### 7.11 Serviceability and debug
 
-The implementation shall provide logs and counters for operational troubleshooting. Counter names and semantics shall align at minimum with the RFC 9950 TACACS+ YANG statistics leaves for each configured server. Expected diagnostics include:
+The TACACS-RS health API exposes the state of the running agent to both operators and monitoring software. The [health client](https://github.com/authscaffold/tacacs-rs/blob/cee3d5640861abbc6cea56c729e4f388f6da6bce/executables/tacacsrs_agent_health/README.md) queries the standard gRPC startup, liveness and readiness probes over the Client API socket. A readiness result summarizes the service as a whole. It requires an applied configuration, bound listeners, at least one eligible upstream and, when enabled, a successful watchdog probe for the current server set. An accounting server alone can satisfy the upstream requirement even when no server accepts authentication.
 
-| Area | Expected diagnostics |
-| --- | --- |
-| Startup | Container startup, listener startup, and active configuration source. |
-| Failover state | Current preferred TACACS+ server and failover state. |
-| TLS session identity | Active TLS credential mode and negotiated TLS cipher suite. |
-| Server certificate identity | Certificate-backed TLS sessions shall report the validated server certificate SHA-256 thumbprint and certificate expiry timestamp in ISO 8601/RFC 3339 UTC format. |
-| Client certificate identity | mTLS sessions shall report the configured client certificate SHA-256 thumbprint and expiry timestamp in ISO 8601/RFC 3339 UTC format. |
-| TLS PSK identity | TLS 1.3 PSK sessions shall report the configured PSK identity, effective PSK key exchange policy, and selected DHE group when DHE is active, not the PSK value. |
-| Per-server statistics | RFC 9950 statistics: `connection-opens`, `connection-closes`, `connection-aborts`, `connection-failures`, `connection-timeouts`, `messages-sent`, `messages-received`, `errors-received`, `sessions`, and `cert-errors`. |
-| TLS failures | TLS handshake failures and certificate validation errors, mapped to the appropriate RFC-aligned counters and logs. |
-| Request and reconnect failures | Loopback request failures, native IPC request failures, and reconnect attempts. |
-| Configuration failures | CONFIG_DB parse and validation failures. |
+`AgentHealth.Details` explains a probe result through individual component checks, including the datastore, listeners, upstream availability, watchdog, degradation reasons and runtime revisions. `Diagnostics.Statistics` adds per-operation routing, connection state, retry delays, negotiated TLS parameters and request counters. Both calls return snapshots without initiating upstream traffic or changing the routing state. The [examples in section 9.4](#94-logs-counters-and-show-commands) show how to retrieve these snapshots as JSON and correlate them with the state transitions recorded in the systemd journal.
 
-Show commands shall present status without exposing sensitive values.
+When the Client API is disabled, the gRPC probes and snapshot calls are unavailable. The daemon continues to report service state through systemd notifications and the journal.
 
-### 7.12 Container Packaging and Runtime Dependencies
+### 7.12 Host service dependencies
 
-The proposed SONiC deployment should follow the KubeSONiC feature container flow. The central agent and related tools are delivered in a container image whose manifest declares the required runtime mounts, networking, environment, and feature labels. The SONiC image should contain only the minimal service metadata and management glue required for KubeSONiC to start, stop, and observe the feature.
+The base OS package supplies the daemon, `tacacsrs-agent-health` client, systemd unit, SONiC loader, TLS library and credential providers. The service needs access to the Redis socket and read-only access to credentials. It uses its runtime directory for the local socket and optional statistics, and the configured CRL cache for persistent revocation data. Network privileges must be limited to those necessary for the selected port and local bindings, with the TCP proxy restricted to host loopback.
 
-The container image may be built from an approved source import, submodule, or external build pipeline and published to an approved registry. The KubeSONiC manifest controls which image version runs on eligible SONiC nodes. This allows service fixes to move through container qualification and manifest rollout without requiring every central agent change to rebuild and validate the root SONiC OS image.
-
-The container and management split should allow SONiC images or operators to enable only the desired components, such as the central agent, diagnostic tools, operator CLI support, and native IPC client integrations.
-
-The following packaging and runtime dependencies are expected:
-
-| Dependency or deployment item | Purpose |
-| --- | --- |
-| Container image | Provides the central agent binary, TLS library support, Redis client support, and supporting runtime dependencies. |
-| KubeSONiC manifest | Declares image version, node selectors, feature labels, network exposure, resource limits, restart policy, and required mounts. |
-| Host-loopback exposure | Makes the local TACACS+ listener reachable from existing SONiC host consumers at the configured loopback address and TCP port. |
-| CONFIG_DB access | Allows the service to read and subscribe to the new upstream TACACS+ tables through a SONiC-approved Redis access pattern. |
-| Credential mounts or APIs | Provide read access to trust anchors, client certificates, private keys, and PSK material without storing raw secrets in ConfigDB. |
-| Diagnostic and operator tooling | Provides show commands, test commands, and logs either in the feature container or through SONiC utilities. |
+A compatible host upgrade preserves both administrative settings while the old process drains within its shutdown budget. Restarting the agent can interrupt AAA, but the interruption must not cause consumers to switch to direct TCP. After restart the operator can verify recovery by checking the listeners, applied generation and routes. Downgrading to an image without the agent requires an explicit return to direct routing and disablement of the unit before the downgrade.
 
 ## 8. SAI API
 
-No SAI API changes are required for this feature.
+No SAI API changes are required for this feature. The agent does not program ASIC_DB or require changes to SWSS, `orchagent`, `syncd`, APPL_DB or forwarding hardware.
 
-This feature is a control-plane AAA and host-service feature. It does not add or modify ASIC_DB objects, does not require new SAI attributes, and does not require switch ASIC vendor implementation.
+## 9. Configuration and management
 
-## 9. Configuration and Management
+SONiC maintains the administrative state of the agent separately from its server configuration. An operator can provision a server without making it eligible for traffic, run the service without selecting it for host applications, and change the permitted upstream transports without reconfiguring those applications. The management interfaces expose these decisions through the same CONFIG_DB rows that `hostcfgd` and the agent read at startup and on subsequent changes.
 
-### 9.1 Manifest
+### 9.1 systemd service
 
-This design proposes a KubeSONiC-managed feature container. A KubeSONiC manifest is required for this feature.
+Systemd supervises the agent process, while `hostcfgd` determines whether the service should run. The base OS installs `tacacsrs-agentd.service` in the disabled state so that installing the package leaves existing switches on the direct path. At boot and whenever the configuration changes, `hostcfgd` uses `TACPLUS_AGENT|global.enabled` to decide whether to start or stop the unit. The unit fragment below defines the fixed service settings. The SONiC integration supplies the remaining validated [process settings](#process-settings) at startup.
 
-The manifest shall describe the central agent image, node selector labels, feature enablement labels, restart policy, resource limits, ConfigDB access, credential mounts or APIs, logs, and the host-local listener exposure. The manifest shall make the listener reachable from the SONiC host network namespace only on the configured loopback address and TCP port.
+```ini
+[Unit]
+Description=SONiC TACACS+ agent
+After=database.service
 
-The manifest shall not expose the local compatibility listener on the management interface or any data plane interface. If host networking is used, the service itself must still bind only to loopback. If KubeSONiC uses another approved host-local port exposure pattern, sonic-mgmt tests must verify that the listener is not network reachable.
-
-### 9.2 CLI and Configuration Model Enhancements
-
-CLI changes shall be reviewed with sonic-utilities maintainers. The exact command syntax is subject to review, but the following capabilities are required:
-
-The CLI is the operator workflow. It should provide stable SONiC commands that update the existing TCP compatibility configuration, the new TLS server configuration, and the forwarder-local configuration without requiring operators to understand the full TACACS+ YANG tree. The central agent validates the combined upstream candidate set before using it.
-
-The existing `config tacacs` commands continue to manage `TACPLUS|global` and `TACPLUS_SERVER|*`. During migration, operators use those commands to put the loopback listener first and to keep existing non-TLS fallback servers later if desired. These rows remain plain TACACS+ TCP rows and shall not receive upstream TLS fields.
-
-New TLS-specific commands manage `TACPLUS_SERVER_TLS|*` rows. These commands add, modify, and delete TLS server entries; they do not change existing `TACPLUS_SERVER|*` TCP entries into TLS entries. To move traffic to TLS, an operator adds a TLS server entry and assigns it a higher priority than the existing TCP server, or demotes the TCP server, so the central agent selects the TLS server first while the TCP server remains available as fallback.
-
-The stored TLS server row shall remain valid after every committed change. The first schema accepts only the EPSK fields listed below. Certificate, mTLS, cipher-suite override, certificate-verification override, and TLS-row `passkey` fields are rejected as unknown instead of being stored for future use.
-
-The central agent shall repeat validation when reading stored TCP and TLS server configuration so direct ConfigDB updates, config reload, or restored configuration cannot bypass the same checks.
-
-| Area | CLI capability |
-| --- | --- |
-| Feature state | Enable or disable the central agent feature. |
-| Compatibility list | Configure the existing `TACPLUS_SERVER` compatibility list with the loopback listener first and optional non-TLS fallback servers later. |
-| Forwarder-local settings | Configure the forwarder-local listener and agent settings in `TACPLUS_FORWARDER`. |
-| TLS server rows | Add, modify, and delete TACACS+ over TLS server entries in `TACPLUS_SERVER_TLS`. |
-| TLS credential mode | Configure the first-version EPSK fields. Certificate and mTLS commands are deferred. |
-| TLS port | Set the TLS TCP port for a TLS server. |
-| Priority | Promote or demote TLS and TCP servers by priority so the central agent selects the desired server first. |
-| Server name and SNI | Configure server domain name and SNI behavior. |
-| Credential references | Configure a distinct PSK identity and opaque EPSK object ID. |
-| Connection mode | Configure single connection mode or dedicated connection mode. |
-| Diagnostics | Display container health, loopback listener health, upstream connection state, failover state, and counters. |
-
-Command names and argument spellings remain owned by `sonic-utilities` review. The first command implementation must produce only the schema-valid rows in Section 9.3. The following is an illustrative workflow, not accepted command syntax:
-
-```bash
-config feature state tacacs-tls-forwarder enabled
-
-# Existing SONiC TACACS+ consumers use loopback first (higher priority first).
-config tacacs add 127.0.0.1 --port 49 --timeout 3 --key loopback-secret --type pap --pri 64
-
-# Optional migration fallback through the existing non-TLS path.
-config tacacs add 192.0.2.10 --port 49 --timeout 10 --key upstream-secret --type pap --pri 16
-
-# Add a TACACS+ over TLS 1.3 PSK server. The domain name enables SNI when SNI is active. PSK-DHE uses approved default groups unless groups are supplied.
-config tacacs tls add 192.0.2.30 psk \
-  --port 449 \
-  --priority 48 \
-  --domain-name tacacs.example.com \
-  --psk-identity sonic-switch-01 \
-  --psk-secret-ref tacacs-psk-01 \
-  --psk-hash sha-256 \
-  --psk-key-exchange psk-dhe
-
-# Promote TLS by priority and keep the existing TCP server as fallback.
-config tacacs tls modify 192.0.2.30 --priority 48
-config tacacs modify 192.0.2.10 --pri 16
-
-config tacacs tls modify 192.0.2.30 --single-connection enabled
-show tacacs tls-forwarder status
-show tacacs tls-forwarder counters
+[Service]
+Type=notify
+NotifyAccess=all
+ExecStart=/usr/sbin/tacacsrs-agentd --sonic --host-integration systemd
+StandardError=journal
+Restart=on-failure
+RuntimeDirectory=tacacs
+CacheDirectory=tacacs
+SupplementaryGroups=ssl-certs
+NoNewPrivileges=true
 ```
 
-The TLS command family writes only `TACPLUS_SERVER_TLS` rows; existing `config tacacs` commands write only `TACPLUS` and `TACPLUS_SERVER` rows. Priority changes control which server the central agent selects first; they never convert a TCP row into a TLS row or the reverse. PSK defaults to PSK-DHE with the implementation's preferred groups unless the operator explicitly requests PSK-only.
+The unit orders startup after `database.service` without coupling the agent's lifetime to database restarts. At shutdown the unit's stop timeout must allow the daemon its configured time to drain outstanding work.
 
-Any TLS server row must be valid and complete when it is committed. The referenced EPSK object must be safely provisioned before the row becomes active and remain until unreferenced. A CLI operator must not receive the secret material itself. The central agent always re-validates the full configuration and credential object before atomically applying a candidate.
+The daemon uses the `systemd-notify` helper to send `READY=1` once its enabled listeners have bound. `NotifyAccess=all` allows systemd to accept the helper's notifications on behalf of the unit. Startup can complete while the agent is still waiting for configuration or its first upstream server. The [health API](#711-serviceability-and-debug) reports that distinction to operators; `hostcfgd` uses the administrative settings alone to select the consumer destination.
 
-Candidate CLI, ConfigDB, and model mapping:
+### 9.2 CLI and configuration model enhancements
 
-| CLI option or model concept | ConfigDB table or field | Purpose |
+The proposed Click extensions to `config tacacs` and `show tacacs` distinguish settings that belong to an individual TLS server from policies that govern the entire service. A TLS command identifies a server by host, with `--port` and `--priority` mapping to `tcp_port` and `priority`. An agent command identifies a policy row by name and uses hyphens in field names. Existing TCP commands retain their syntax, including `--pri`, `--port`, `--timeout`, `--auth_type` and `--use-mgmt-vrf`. [Section 9.3](#93-config-db-enhancements) defines the defaults for omitted fields. The proposed command spelling is subject to `sonic-utilities` review.
+
+**Configure an mTLS server.** In this example the agent connects to `192.0.2.30` and verifies the server certificate against the DNS name `aaa.example.net`. Provision the [SONiC SSL profile](#79-secret-and-certificate-material) `aaa-east` with the trusted CA bundle, client certificate chain and private key. Configure the permitted CRL distribution point before adding the server. The `--tls-profile-id` option takes the same bare profile ID as syslog.
+
+```text
+config tacacs agent set certificate_revocation --allowed-distribution-point 'http://pki.example.net/crl/*'
+config tacacs tls add 192.0.2.30 --priority 60 --domain-name aaa.example.net --sni-enabled true --tls-profile-id aaa-east
+```
+
+For explicit mTLS files, replace `--tls-profile-id aaa-east` in the preceding command with **one** of the following option sets. Both assume that the host approves `/etc/credentials/` for TACACS+ credentials and differ only in whether the client certificate chain and private key occupy separate files or a single PEM file.
+
+```text
+--tls-ca-certificate /etc/credentials/ca.pem --tls-client-certificate /etc/credentials/client.crt --tls-client-private-key /etc/credentials/client.key
+
+--tls-ca-certificate /etc/credentials/ca.pem --tls-client-pem /etc/credentials/client.pem
+```
+
+**Start the agent with mTLS.** The first command requests connection reuse for `192.0.2.30`. The remaining commands require TLS for upstream traffic, limit the authentication queue to 32 requests across the service and start the agent.
+
+```text
+config tacacs tls modify 192.0.2.30 --single-connection true
+config tacacs agent set global --transport-mode tls --local-listen-address 127.0.0.1
+config tacacs agent set authentication --max-queued-requests 32
+config tacacs agent set global --enabled true
+show tacacs agent status
+```
+
+Existing consumers still use their direct servers. The operator can inspect agent health and exercise the proxy at this stage. The following command selects the agent for all host TACACS+ traffic regardless of its current readiness:
+
+```text
+config tacacs agent set global --use-agent true
+show tacacs agent status
+show tacacs agent counters
+```
+
+**Optional EPSK server.** To add a second TLS server that authenticates with an external pre-shared key, provision `/etc/sonic/ssl-certs/east-01/psk.bin` and configure `192.0.2.20` with the same key for identity `switch-01`. The lower priority places this server after the mTLS server in the initial selection order.
+
+```text
+config tacacs tls add 192.0.2.20 --priority 48 --psk-identity switch-01 --psk-secret-ref east-01
+```
+
+Only an explicit transport policy change can permit fallback from TLS to TCP. Changing a server's priority cannot move it between transports. Before accepting `config tacacs agent set global --transport-mode both`, the CLI must warn that a TLS failure can send AAA traffic over classic TCP in violation of RFC 9887. Configuration management must display the same warning when restoring this mode.
+
+To [return to direct routing](#72-existing-consumer-proxy-path), run `config tacacs agent set global --use-agent false` and confirm that the effective consumer destination has returned to the direct servers. Only then, if the agent is no longer needed, stop it with `config tacacs agent set global --enabled false`.
+
+The extensions to `sonic-system-tacacs.yang` express the credential alternatives as nested, mandatory YANG choices alongside the new tables, typed row keys and field constraints. The outer `choice` selects mTLS or EPSK. Within mTLS, a second choice selects a profile ID or explicit files. Both file layouts require the CA bundle, so only the client identity belongs in the innermost choice between separate files and a combined PEM. This structure rules out both an empty choice and a mixture of fields from different choices.
+
+A change of credential source must replace the entire choice atomically. Deleting the old reference first would leave an incomplete row, while adding the new fields first would mix two choices. The CLI validates the resulting row and its dependencies before committing the change. The loader must enforce the same constraints when it receives direct CONFIG_DB edits or restored rows.
+
+All management interfaces share the same Redis datastore and the same validation and redaction requirements. REST and gNMI interfaces that expose the SONiC model operate on those rows without introducing an independent REST datastore. The agent preserves the SONiC priority convention when translating the rows into the ordered [RFC 9950](https://www.rfc-editor.org/rfc/rfc9950.html) server model and TACACS-RS YANG policy resources.
+
+### 9.3 Config DB enhancements
+
+The proposed CONFIG_DB schema adds `TACPLUS_SERVER_TLS` for individual TLS peers and `TACPLUS_AGENT` for service policy. It extends the existing TCP configuration with the network, connection and operation settings that the agent can apply to either transport. Existing switches retain their `AAA`, `TACPLUS` and `TACPLUS_SERVER` rows, including legacy fields that the agent does not interpret. Validation rejects unknown agent rows, misplaced settings and unknown TLS fields.
+
+`TACPLUS_AGENT` accepts seven keys: `global`, `authentication`, `authorization`, `accounting`, `candidate_preparation`, `certificate_revocation` and `process`. Every enabled agent requires `global`. The other rows take their defaults where applicable, subject to the requirements of the configured servers. For instance, the default revocation policy has no permitted distribution points, so an mTLS server requires additional revocation configuration.
+
+CONFIG_DB stores one hash per `TABLE|key`. In the corresponding `config_db.json` representation used in the examples, scalar values are strings and lists of distribution points are SONiC leaf-lists. The new Boolean fields use `true` and `false`, integers use decimal notation unless otherwise specified, and enumerations require the exact spellings shown in the tables.
+
+Changes normally apply to new work after a successful [configuration reload](#78-sonic-configdb-integration). Deleting a server removes it from selection for new sessions. Removing an optional field restores its inherited value or default, and removing an optional policy row restores its defaults if the resulting configuration is valid. A required field cannot be satisfied by an empty string, nor can a required row be deleted while the feature depends on it. Process settings take effect only on restart.
+
+#### Global defaults and TCP servers
+
+The loader resolves a TCP setting first from the server row, then from `TACPLUS|global`, and finally from the schema default. Suppose the global timeout is 10 seconds and a server row explicitly specifies 5 seconds. Although 5 seconds is also the schema default, removing that field would change the server's timeout to 10 seconds. The loader must therefore preserve the distinction between an omitted field and an explicit default value.
+
+| Field | Scope and default | Effect |
 | --- | --- | --- |
-| `--local-listen-address` | `TACPLUS_FORWARDER|global` / `local_listen_address` | Host-local loopback address used by existing SONiC TACACS+ consumers. |
-| `--local-listen-port` | `TACPLUS_FORWARDER|global` / `local_listen_port` | TCP port used by the local loopback TACACS+ listener. |
-| Server command family | `TACPLUS_SERVER` or `TACPLUS_SERVER_TLS` | Existing `config tacacs` commands manage TACACS+ over TCP/shared-secret rows; `config tacacs tls` commands manage TACACS+ over TLS rows. |
-| `--port` | `tcp_port` | TCP port for the selected transport-security mode. |
-| `--priority` or `--pri` | `priority` | Upstream server ordering used by the central agent. |
-| `--timeout` | `timeout` | Runtime server timeout policy. |
-| `--domain-name` | `domain_name` | Optional name used for SNI. |
-| `--sni-enabled` | `sni_enabled` | Enable SNI. |
-| `--single-connection` | `single_connection` | Enable persistent connection reuse. |
-| `--key` | Existing compatibility `passkey` | TACACS+ shared-secret value for existing `TACPLUS` or `TACPLUS_SERVER` rows only. It is not valid in `TACPLUS_SERVER_TLS`. |
-| `--psk-identity` | `psk_identity` | TLS PSK identity. |
-| `--psk-secret-ref` | `psk_secret_ref` | Opaque EPSK object ID, never a path. |
-| `--psk-hash` | `psk_hash` | `sha-256` or `sha-384`; defaults to `sha-256`. |
-| `--psk-key-exchange-groups` | `psk_key_exchange_groups` | Optional colon-separated approved group preference list for PSK-DHE. Absence uses implementation defaults. |
-| `--psk-key-exchange` | `psk_key_exchange` | `psk-dhe` by default or explicit `psk-only`; `psk-only` forbids groups. |
+| `auth_type` | Global and TCP; `pap`, `chap`, `mschap` or `login`. Default `pap`. | Selects the consumer's authentication exchange. The agent forwards the exchange without changing the method. |
+| `timeout` | Global and TCP; 1-60 seconds, default 5. | Supplies the direct consumer timeout and fallback for a TCP server with no override. See [common server fields](#common-server-fields) for the agent's use. |
+| `passkey` | Global and TCP; optional, subject to existing SONiC length and character constraints. | The server key overrides the global key. Neither key automatically applies to the synthetic loopback destination or TLS. |
+| `key_encrypt` | Global and TCP; Boolean, default `false`. | Describes the stored passkey in the same row. An inherited key uses the flag from the row that supplied it. |
+| `src_intf` | Global; optional SONiC source interface. | Supplies the upstream source interface unless the server specifies its own interface or source IP. |
+| `traceid_authorization` | Global; Boolean, default `false` on supporting images. | Preserves the consumer's existing command authorization trace ID behavior. |
 
-### 9.3 Config DB Enhancements
+In direct operation PAM can select the authentication type configured for each server. With a single loopback destination, PAM begins the exchange before the agent chooses an upstream server. `hostcfgd` therefore uses the `auth_type` from `TACPLUS|global` for the local entry. Every server used for authentication must support the selected method.
 
-Existing TACACS+ CONFIG_DB entries remain valid. This HLD does not propose changing Redis to store TACACS+ configuration as a JSON document. The JSON below is the normal SONiC `config_db.json` representation of Redis-backed CONFIG_DB tables and hash fields. New TLS values use RFC 7951 JSON encoding lexical style where those values map to YANG-modeled data, while ConfigDB table names and field names keep the existing SONiC TACACS+ naming style.
+The proposed `egress_intf` and `binding_policy` defaults on `TACPLUS|global` apply to both TCP and TLS connections opened by the agent without changing direct client behavior. Settings owned by `AAA` and `TACPLUS` remain in those tables and must not be duplicated in `TACPLUS_AGENT`.
 
-The version-1 contract keeps `TACPLUS` and `TACPLUS_SERVER` as the existing TCP shared-secret tables, adds `TACPLUS_SERVER_TLS` for EPSK-authenticated TLS upstream servers, and adds `TACPLUS_FORWARDER` for bind-time central-agent listener settings.
+#### Common server fields
 
-`TACPLUS_SERVER_TLS|<ipaddress>` version-1 fields:
+Each row in `TACPLUS_SERVER|<host>` or `TACPLUS_SERVER_TLS|<host>` represents one logical server. The two tables each admit up to eight rows, so staging TLS servers does not reduce the number of TCP servers the switch can retain. The following fields describe the agent's input for both transports. Per-server source selection, forced egress, binding policy, connection reuse and operation filtering extend the existing SONiC TCP schema without changing the capabilities of direct clients.
 
-| Field | Type and encoding | Required/default | Validation and delete semantics |
-| --- | --- | --- | --- |
-| Row key `ipaddress` | `inet:host` | Required | Logical server name/address. At most eight TLS rows. A row delete removes that complete candidate at the next atomic reload. |
-| `priority` | Unsigned integer `1..64` | Default `1` | Higher values are selected first. |
-| `tcp_port` | Port `1..65535` | Default `449` | Forms normalized endpoint identity with the row key. |
-| `timeout` | Unsigned integer `1..60` seconds | Default `5` | Per-server operation timeout. |
-| `domain_name` | Non-empty DNS name | Optional | Used only as SNI when `sni_enabled` is true. |
-| `sni_enabled` | Boolean | Default `false` | `true` requires `domain_name`. |
-| `single_connection` | Boolean | Default `false` | Requests service-owned persistent connection reuse. |
-| `psk_identity` | String length `1..255` | Required | External PSK identity; distinct from the object ID. |
-| `psk_secret_ref` | Pattern `[A-Za-z0-9][A-Za-z0-9_-]{0,63}` | Required | Opaque object ID under the fixed EPSK provider root. Paths and separators are invalid. |
-| `psk_hash` | Enumeration `sha-256` or `sha-384` | Default `sha-256` | Selects the EPSK hash and matching implementation cipher suites. |
-| `psk_key_exchange` | Enumeration `psk-dhe` or `psk-only` | Default `psk-dhe` | `psk-only` forbids groups. |
-| `psk_key_exchange_groups` | Colon-separated unique ordered values | Optional | Valid only for `psk-dhe`. Values: `x25519`, `secp256r1`, `secp384r1`, `secp521r1`, and `ffdhe2048` through `ffdhe8192`. Absence uses implementation defaults. |
+| Field | Accepted values and default | Mapping and behavior |
+| --- | --- | --- |
+| Row key `ipaddress` | Required `inet:host`: IPv4, IPv6 or DNS hostname. | Maps to `address`. Generate the stable server name `sonic-server-<host>` independently of priority. |
+| `priority` | Integer 1-64, default 1. | Larger numbers precede smaller numbers within a transport. The loader orders the list before publication. |
+| `tcp_port` | Integer 1-65535. TCP default 49; TLS default 300. | Maps to `port`. Explicit alternate ports are preserved. |
+| `timeout` | Integer 1-60 seconds. TCP inherits the global value; TLS defaults independently to 5. | Bounds a server attempt, including connection establishment and handshake. It can shorten admission or exchange time but cannot extend the request deadline. |
+| `single_connection` | Boolean, default `false`. | Maps to `single-connection`. `true` requests negotiation; it does not guarantee peer support. |
+| `server_type` | `all` (default) or a comma-separated, nonempty set of `authentication`, `authorization`, `accounting`. | Maps to `server-type`. A server participates only in the listed operations. Do not combine `all` with individual operations. |
+| `vrf` | `mgmt` or `default`; omitted means no explicit VRF. | Maps to `vrf-instance`. An interface can imply a VRF. An explicit management VRF must agree with the interfaces. |
+| `src_ip` | Optional local IPv4 or IPv6 address. | Maps to `source-ip`. Suppresses inherited `src_intf`. Reject an explicit source IP and source interface in the same row. |
+| `src_intf` | Optional SONiC interface, otherwise inherit global `src_intf` if applicable. | Maps to `source-interface`. Derive a source address without forcing the egress device. With no source constraint, the kernel selects the address. |
+| `egress_intf` | Linux device name, 1-15 characters. Inherit the global value, otherwise unset. | Maps to `tacacsrs:egress-interface`. Restrict egress to this device. |
+| `binding_policy` | `best-effort` or `strict`. Inherit the global value, otherwise `best-effort`. | Maps to `tacacsrs:binding-policy`. Strict binding fails if a constraint is unavailable. Best effort permits a logged retry without an unavailable local constraint, never relaxed TLS verification. |
 
-`TACPLUS_FORWARDER|global` version-1 fields:
+The management model exposes a single VRF selection under the existing SONiC name `vrf`. Input adapters that also recognize `vrf_name` must normalize `default` and an empty selection to no explicit VRF and reject conflicting selections.
 
-| Field | Type and encoding | Required/default | Validation and delete semantics |
-| --- | --- | --- | --- |
-| `local_listen_address` | Loopback IP address | Required | IPv4 or IPv6 loopback only. Loaded before listener construction. |
-| `local_listen_port` | Port `1..65535` | Default `49` | Loaded before listener construction. |
+Server identity must be unique across both tables after normalization. The loader ignores case and a trailing dot in DNS names, canonicalizes IP literals and treats IPv4-mapped IPv6 addresses as IPv4 while preserving distinct loopback addresses. It rejects duplicate normalized endpoints as well as duplicate logical names, even when the rows for a logical name specify different ports.
 
-The fixed first-pilot service mode is both proxy and Client API, and the Client API UDS path remains `/run/tacacs/tacacs.sock`; neither is duplicated in ConfigDB. Any forwarder row change or deletion after bind is validated, reported as restart-required degradation, and left unapplied until restart. TLS server row changes and deletion remain live-reloadable through complete candidate replacement.
+An upstream server in either table must not resolve to the proxy's own address and port. Because a hostname can resolve to a different address after validation, the agent checks for this conflict both during validation and when opening a connection. This prevents aliases such as `localhost` from routing a request back to the proxy.
 
-The `FEATURE` scope fields in the example follow existing SONiC multi-ASIC service metadata. `has_global_scope` set to `True` and `has_per_asic_scope` set to `False` mean the central agent is a single host-global feature instance for the SONiC OS instance, not a per-ASIC service instance. These fields do not imply one central agent for an entire modular chassis across multiple compute devices. A per-ASIC, chassis-wide, or DPU-specific service topology would require separate SONiC ownership and service-scope review, including confirmation that the target scope has the required local CONFIG_DB/Redis access, loopback exposure, and protected credential provisioning.
+#### TLS servers
+
+Each `TACPLUS_SERVER_TLS|<host>` row adds the peer's TLS identity and authentication settings to the common server fields. The loader determines whether the row specifies mTLS or EPSK from the fields the operator supplied, before applying any EPSK defaults. Otherwise, inserting a default such as `psk_hash` could make a valid mTLS row appear to contain both credential families. An explicitly supplied EPSK field is incompatible with mTLS even when its value equals the default.
+
+| Field | Accepted values and default | Requirement and mapping |
+| --- | --- | --- |
+| `domain_name` | Optional nonempty DNS name. | Maps to `domain-name`. Selects the expected mTLS identity and, when enabled, the SNI name. |
+| `sni_enabled` | Boolean, default `false`. | Maps to `sni-enabled`. `true` requires `domain_name` for either credential family. |
+| `tls_profile_id` | Bare SONiC SSL profile ID, no default. | Preferred mTLS source. Selects all three profile files. Excludes all explicit file fields. |
+| `tls_ca_certificate` | Absolute path to a PEM CA bundle, no default. | Required for either explicit file layout. Supplies the trust anchors for upstream server verification. |
+| `tls_client_certificate` | Absolute path to a PEM certificate chain, no default. | Required with `tls_client_private_key`. List the client leaf first, followed by any intermediates in issuer order. |
+| `tls_client_private_key` | Absolute path to a PEM private key, no default. | Required with `tls_client_certificate`. The key must match the client leaf. |
+| `tls_client_pem` | Absolute path to a combined client PEM, no default. | Supplies the client chain and key together. Excludes `tls_client_certificate` and `tls_client_private_key`. |
+| `psk_identity` | Nonempty external identity, 1-255 octets. | Required for EPSK. Maps to `tls13-epsk/external-identity`, the identity presented to the server during the TLS handshake. |
+| `psk_secret_ref` | Bare EPSK profile ID, no default. | Required for EPSK. The SONiC provider resolves the symmetric key reference to `/etc/sonic/ssl-certs/<psk_secret_ref>/psk.bin`. |
+| `psk_hash` | `sha-256` (default) or `sha-384`. | EPSK only. Selects the hash and compatible TLS 1.3 cipher suites. |
+| `psk_key_exchange` | `psk-dhe` (default) or `psk-only`. | EPSK only. Require the selected exchange. Explicit PSK-only mode omits DHE and its forward secrecy. |
+| `psk_key_exchange_groups` | Optional colon-separated ordered list of unique supported groups. | Only for `psk-dhe`. Omission uses the implementation's preferred groups. Reject an empty list, unknown group or use with `psk-only`. |
+
+`tls_profile_id` must match `[A-Za-z0-9._-]+`. Reject `.` and `..`, the reserved gNMI identity `gnxi`, prefixes, directory separators and empty IDs. Explicit paths must meet the [host credential access rules](#79-secret-and-certificate-material). No mTLS field may coexist with a `psk_*` field.
+
+`psk_secret_ref` retains the EPSK identifier syntax `[A-Za-z0-9][A-Za-z0-9_-]{0,63}` and excludes the reserved profile `gnxi`. It accepts neither a path nor a filename in place of the profile ID. TLS rows must reject encoded keys, inline private material, `passkey`, `cipher_suites` and `certificate_verify` overrides.
+
+The accepted group names for `psk_key_exchange_groups` are `x25519`, `secp256r1`, `secp384r1`, `secp521r1`, `ffdhe2048`, `ffdhe3072`, `ffdhe4096`, `ffdhe6144` and `ffdhe8192`. The reference implementation prefers `secp384r1:secp256r1` when the list is omitted. The packaged provider must support every selected group and hash or validation fails.
+
+#### Agent listeners and transport
+
+Within `TACPLUS_AGENT|global`, `hostcfgd` interprets `enabled` and `use_agent` to control service startup and consumer cutover. The daemon uses the transport policy and `tacacsrs:local-services` settings to determine how to handle requests once running. Both local interfaces default to enabled, but neither starts the service. A running agent requires at least one interface, and management must retain a way to report health if the Client API is disabled.
+
+| Field | Accepted values and default | Effect |
+| --- | --- | --- |
+| `enabled` | Boolean, default `false`. | Start or stop `tacacsrs-agentd.service`. Starting it alone leaves the direct client view unchanged. |
+| `use_agent` | Boolean, default `false`. | Select the [loopback destination](#72-existing-consumer-proxy-path) for all host TACACS+ transactions. Requires `enabled=true` and `tacacs_proxy_enabled=true`. No runtime readiness check or minimum server count applies. Reject disabling the proxy while selected. |
+| `transport_mode` | Required: `tcp`, `tls` or `both`. No default. | Selects upstream classes as specified in [section 7.6](#76-ordered-failover-and-recovery). Independent of listener enablement. |
+| `tacacs_proxy_enabled` | Boolean, default `true`. | Serve legacy consumers. If false, omit listener address, port and local credential selection. |
+| `local_listen_address` | Required when the proxy is enabled. IPv4 or IPv6 loopback literal. | Together with the port, forms `tacacs-proxy-endpoint`. Reject wildcard and non-loopback binds. |
+| `local_listen_port` | Integer 1-65535, default 49 when enabled. | Local TCP port. Format IPv6 endpoints as `[address]:port`. Port zero is invalid. |
+| `proxy_credential_source` | `none` (default) or `global`. | `none` maps to unobfuscated local TACACS+. `global` requires the passkey from `TACPLUS\|global` for both the proxy and consumers. |
+| `client_api_enabled` | Boolean, default `true`. | Serve the local gRPC API. This setting does not enable network IPC. |
+| `client_api_endpoint` | Absolute UDS path under `/run/tacacs`, at most 107 path bytes. Default `/run/tacacs/tacacs.sock`. | Select the shared local socket. Validate path ownership, collisions and consumer compatibility before rebinding. |
+| `unix_socket_mode` | Octal permission string, default `0660`. | Map to the numeric YANG permission bits (default 432). Restrict access to the approved owner and group. Reject access for others. |
+| `max_connections` | Positive `uint16`, default 512. | Maximum simultaneous connections per enabled listener. |
+| `max_client_api_streams` | Positive `uint16`, default 64. | Maximum concurrent HTTP/2 streams per Client API connection. |
+| `connection_lifetime_seconds` | Positive `uint32`, default 300 seconds. | Maximum local connection lifetime including setup and reply delivery. Expiry can interrupt outstanding requests. |
+
+The loader supplies the proxy with the selected local credential independently of the upstream server list. `hostcfgd` makes the same selection for the consumer, using the client's supported no-secret representation for `none`.
+
+The loopback timeout must accommodate the entire operation, including delivery of the reply. An upstream timeout bounds only one attempt. If a consumer and the first upstream server both have five-second timeouts, the consumer can give up just as the agent becomes free to try the next server. For this reason `hostcfgd` cannot simply copy a server timeout into the local entry. Validation must compare each consumer's supported timeout with the configured operation budgets.
+
+SONiC adapts the generic listener model to the existing TACACS+ libraries by enabling the proxy alongside the Client API and requiring a loopback endpoint before cutover. The SONiC value `none` maps to the model's `unobfuscated` credential source, while `global` reuses the existing passkey without introducing a `proxy_shared_secret` field in CONFIG_DB.
+
+#### Runtime policy
+
+Runtime policy governs how the agent admits and retries requests, reuses connections and responds to a loss of configuration or credential freshness. These settings apply across the service unless a field names a specific interface. The additional fields in `TACPLUS_AGENT|global` below map to `tacacsrs:runtime-policy`.
+
+For this and the remaining policy rows, the corresponding YANG names use hyphens in place of underscores. Positive `uint16` and `uint32` values exclude zero and have upper bounds of 65535 and 4294967295 respectively. The tables specify the effect of zero wherever it is permitted.
+
+| Field | Accepted values and default | Effect |
+| --- | --- | --- |
+| `client_api_failover_strategy` | `ordered-safe-retry` (default) or `deferred-failover`. | Selects same-request retry policy for the Client API. |
+| `tacacs_proxy_failover_strategy` | `ordered-safe-retry` (default) or `deferred-failover`. | Applies to the initial proxy request only. Continuations stay on their server. |
+| `failover_recovery_interval_seconds` | Positive `uint32`, default 30 seconds. | Delay before a failed route receives a recovery trial. A last-resort trial may run earlier. |
+| `upstream_connection_idle_timeout_seconds` | `uint32`, default 60 seconds. | Retain an unused connection with no bindings or operation preferring it. Zero evicts it immediately. |
+| `connect_preflight` | `disabled` (default) or `accounting-watchdog`. | Optionally send one accounting `WATCHDOG` on opening an accounting-capable client. |
+| `max_upstream_packets_per_second` | Positive `uint32`, default 512 packets per second. | Aggregate admission rate across operations, with a one-second burst. |
+| `max_packet_body_length` | Positive `uint32`, default 65536 bytes. | Bounds downstream proxy frames and upstream responses. Must cover each operation's body limit. |
+| `max_proxy_sessions_per_connection` | Positive `uint16`, default 64. | Maximum concurrent TACACS+ sessions on a single proxy connection. |
+| `proxy_frame_read_timeout_seconds` | Positive `uint32`, default 15 seconds. | Bounds reading a downstream frame or waiting on an idle connection with no active session. |
+| `source_stale_timeout_seconds` | Positive `uint32`, default 300 seconds. | Bound use of the last valid configuration after loss or rejection of the source. |
+| `credential_stale_timeout_seconds` | Positive `uint32`, default 300 seconds. | Bound use of referenced material after invalidation, refresh failure or loss of an active credential monitor. |
+| `credential_refresh_interval_seconds` | Positive `uint32`, default 60 seconds. | Maximum scheduled delay between refresh attempts. File changes, profile notifications and approaching expiry can advance the next check. |
+| `shutdown_timeout_seconds` | Positive `uint32`, default 30 seconds. | One deadline for graceful drain and cleanup, captured when shutdown starts. |
+
+The two failover strategies differ in when another server can receive work. With `ordered-safe-retry`, the agent may try the next eligible server for the current request if replay is safe. With `deferred-failover`, the agent makes one attempt and accounts for the failure when selecting a route for subsequent requests. Both strategies operate within the transports allowed by `transport_mode`.
+
+The agent tracks the freshness of configuration and credentials independently. A successful read of CONFIG_DB, for example, says nothing about the validity of a private key the agent could not reload. Each grace interval starts at the first observed failure of its own input. Retries, unrelated successful refreshes and policy edits cannot extend it. If either interval expires, the agent withdraws the server list and reports that it is not ready until the affected input passes validation as part of a complete configuration.
+
+#### Operation limits
+
+The agent limits authentication, authorization and accounting independently, with the proxy and Client API sharing the capacity assigned to each operation. For example, an authentication request arriving through the proxy competes for the same authentication slots as a native request. It does not occupy an accounting slot, although both operations remain subject to the aggregate rate limit.
+
+`TACPLUS_AGENT|authentication`, `TACPLUS_AGENT|authorization` and `TACPLUS_AGENT|accounting` populate the corresponding `runtime-policy` containers. Where defaults differ, the table lists them in that order.
+
+| Field | Accepted values and default | Effect |
+| --- | --- | --- |
+| `request_timeout_seconds` | Positive `uint32`, default 30 seconds. | Active budget from before admission through connection, retries and active exchanges. A reload or retry cannot extend it. |
+| `prompt_idle_timeout_seconds` | Positive `uint32`, default 120 seconds. Authentication only. | Maximum wait for each downstream `CONTINUE` after a challenge. Pause the active request budget during this wait. |
+| `max_body_length` | Positive `uint32`, defaults 4096, 16384, 16384 bytes. | Maximum encoded request body. Must not exceed `max_packet_body_length`. |
+| `max_in_flight_requests` | Positive `uint32`, default 64. | Active admissions for this operation. A proxy conversation releases its slot while waiting for user input. |
+| `max_queued_requests` | `uint32`, default 64. | Additional waiting requests. Zero permits immediate admission only. |
+| `max_packets_per_second` | Positive `uint32`, defaults 128, 256, 512 packets per second. | Per-operation admission rate with a one-second burst, also subject to the aggregate rate. |
+
+The queue belongs to the operation, so trying a different server cannot provide another queue slot. The agent rejects excess work locally when the queue is full and preserves existing work and queue order if a limit is lowered.
+
+Rate limits count admissions rather than individual wire transmissions. An initial request and each admitted continuation consume capacity, whereas a retry of the initial request reuses its admission.
+
+#### Candidate preparation
+
+Candidate preparation limits bound the work the agent can perform while validating a replacement configuration. A candidate can reference the same object several times or require the agent to retain both decoded material and copies of the original payload. Limiting the number of server rows alone would not bound either cost. The agent therefore tracks elapsed time, resolution attempts and retained bytes, rejecting the candidate before publication if any limit is exceeded.
+
+`TACPLUS_AGENT|candidate_preparation` maps to `runtime-policy/candidate-preparation`. All three fields take positive `uint32` values.
+
+| Field | Default | Effect |
+| --- | --- | --- |
+| `timeout_seconds` | 30 seconds | Total preparation budget from admission through publication commit. |
+| `max_resolution_requests` | 256 | Maximum resolution attempts, counting repeated references. |
+| `max_retained_material_bytes` | 67108864 bytes | Bound decoded material and retained payload copies during preparation. This is not a process memory cap. |
+
+#### Certificate revocation
+
+The revocation policy determines where the agent may obtain certificate revocation lists and whether it can establish an mTLS connection when fresh evidence is unavailable. All mTLS servers share the policy in `TACPLUS_AGENT|certificate_revocation`, which maps to `tacacsrs:certificate-revocation` under the TACACS+ resource. Configure permitted distribution points before activating certificate rows. An EPSK-only deployment requires no CRL configuration.
+
+| Field | Accepted values and default | Effect |
+| --- | --- | --- |
+| `enforcement` | `hard-fail` (SONiC default), `soft-fail` or `warn-only`. | Hard fail requires fresh evidence. Soft fail permits a previously validated CRL during the grace interval if refresh is unavailable. Warn only logs unavailable evidence and permits the connection. A confirmed revocation always rejects the peer. |
+| `soft_fail_grace_seconds` | 1-2592000 seconds, default 86400. | Maximum grace after the original CRL `nextUpdate` in soft-fail mode. |
+| `allowed_distribution_point` | Ordered list of HTTP URL patterns, each 1-2048 characters. No implicit destinations. | At least one allowed pattern is required for mTLS. Restrict CRL retrieval to matching locations. |
+| `prefetch_distribution_point` | Ordered list of exact HTTP URLs, each 1-2048 characters. Default empty. | Fetch these CRLs at startup. Every URL must match an allowed pattern. |
+| `allow_private_addresses` | Boolean, default `true`. | Permit private and unique local CRL destinations. Loopback, link-local, unspecified and multicast destinations remain excluded. |
+| `fetch_timeout_seconds` | 1-60 seconds, default 5. | Maximum duration of a CRL fetch including resolution, connection and body transfer, subject to the request deadline. |
+| `max_crl_bytes` | 1024-67108864 bytes, default 16777216. | Maximum size of one downloaded CRL. |
+| `cache_directory` | Optional absolute directory under `/var/cache/tacacs`, up to 4096 characters. | Persist validated CRLs and revalidate them on startup. Omission disables persistent caching. |
+
+SONiC requires revocation checking and overrides the library's disabled default with `hard-fail`. The alternatives `soft-fail` and `warn-only` reduce assurance when fresh evidence is unavailable, so diagnostics must identify either override.
+
+The agent checks revocation when establishing a connection. A refreshed CRL applies to subsequent handshakes; it does not reauthenticate sessions on an established connection.
+
+#### Process settings
+
+Process settings take effect when the host service creates the daemon runtime. The service first validates `TACPLUS_AGENT|process` and, if validation fails, reports the error and waits for correction. A valid change to this row while the daemon is running remains pending until restart. Diagnostics must show both the pending and effective settings while redacting protected paths.
+
+| Field | Accepted values and default | Daemon input and effect |
+| --- | --- | --- |
+| `worker_threads` | Positive integer representable as `usize` on the target, default 1. | `--worker-threads`; number of runtime workers. Validate against package resource limits. |
+| `host_integration` | Fixed to `systemd` by the unit. | `--host-integration systemd` supplies the notifications required by `Type=notify`. Reject conflicting overrides. |
+| `verbose` | Integer 0-4. SONiC default 2. | Number of `-v` flags: off, warning, information, debug or trace. Keep redaction and mandatory security event reporting independent of verbosity. |
+| `statistics_file` | Optional absolute file under `/run/tacacs`. Default absent. | `--statistics-file`; publish an atomic read-only snapshot once per second. Require an existing parent, reject symlinks and socket or input collisions. Omission disables file export. |
+| `upstream_watchdog_interval_seconds` | Positive `uint64` seconds, default absent. | `--upstream-watchdog-interval-seconds`; periodically submit accounting `WATCHDOG` records. Omission disables periodic probing. A failed probe withdraws readiness until recovery. |
+
+The loader needs the configuration source, Redis endpoint and database index to locate the very first row. The unit and SONiC loader must therefore supply these inputs before the first read. Once connected, the loader obtains policy, listeners and servers from CONFIG_DB and must not combine them with competing `--runtime-policy`, `--local-services`, inline server or file configuration. The two listener enablement fields express the service mode, and the selected credential source replaces any inline proxy secret.
+
+#### Configuration examples
+
+The migration in this example moves a switch from direct TCP to mTLS while preserving its AAA method lists. First, the operator moves the existing traffic to the proxy. Keeping the original TCP server in service makes it possible to verify forwarding before introducing TLS. The operator then configures an mTLS server and changes the upstream transport policy without changing the local endpoint. Each fragment shows only the CONFIG_DB entries relevant to that stage. The passkey placeholder represents the switch's existing TCP credential.
+
+**Direct TCP baseline.** Initially, `hostcfgd` directs consumers to `192.0.2.10:49` through the management VRF. Because the server row omits `timeout` and `passkey`, the consumers use the five-second timeout and passkey from `TACPLUS|global`.
 
 ```json
 {
-  "FEATURE": {
-    "tacacs-tls-forwarder": {
-      "state": "disabled",
-      "auto_restart": "enabled",
-      "has_global_scope": "True",
-      "has_per_asic_scope": "False"
-    }
-  },
   "TACPLUS": {
     "global": {
       "auth_type": "pap",
       "timeout": "5",
-      "passkey": "shared-secret",
-      "src_intf": "Management0"
+      "passkey": "<existing-passkey>"
     }
   },
   "TACPLUS_SERVER": {
-    "127.0.0.1": {
+    "192.0.2.10": {
       "priority": "64",
       "tcp_port": "49",
-      "timeout": "3",
-      "passkey": "loopback-secret"
-    },
-    "192.0.2.10": {
-      "priority": "16",
-      "tcp_port": "49",
-      "timeout": "10",
-      "passkey": "upstream-secret"
-    }
-  },
-  "TACPLUS_FORWARDER": {
-    "global": {
-      "local_listen_address": "127.0.0.1",
-      "local_listen_port": "49"
-    }
-  },
-  "TACPLUS_SERVER_TLS": {
-    "192.0.2.20": {
-      "priority": "48",
-      "tcp_port": "449",
-      "timeout": "10",
-      "domain_name": "tacacs.example.com",
-      "sni_enabled": "true",
-      "single_connection": "true",
-      "psk_identity": "sonic-switch-01",
-      "psk_secret_ref": "tacacs-psk-01",
-      "psk_hash": "sha-256",
-      "psk_key_exchange": "psk-dhe",
-      "psk_key_exchange_groups": "x25519:secp256r1"
+      "vrf": "mgmt"
     }
   }
 }
 ```
 
-The following rule groups apply:
+**Start the service without moving traffic.** The new `TACPLUS_AGENT` row makes a second path to the original TCP server available for testing. A request sent to `127.0.0.1:49` reaches the server through the agent over the management VRF, while existing clients continue to receive the direct destination `192.0.2.10:49` because `use_agent` is still `false`.
 
-Compatibility and upstream candidate selection:
-
-| Topic | Rule |
-| --- | --- |
-| Existing compatibility rows | Existing `TACPLUS` and `TACPLUS_SERVER` rows remain valid TACACS+ TCP/shared-secret rows and shall not contain upstream TLS-only fields. |
-| Existing consumers | Existing consumers read only the existing compatibility rows. The new `TACPLUS_SERVER_TLS` and `TACPLUS_FORWARDER` rows are used only by the central agent and management tooling. |
-| Loopback compatibility row | The loopback compatibility row shall point to a host-local address and shall be the first server only when operators want existing consumers to use the central agent first. |
-| Loopback filtering | The central agent shall filter out the loopback compatibility row assigned to itself before treating `TACPLUS_SERVER` rows as upstream TCP candidates. |
-| Migration fallback | Optional non-TLS fallback servers may remain later in the existing `TACPLUS_SERVER` list during migration. |
-| Local listener address | The local listener address must be loopback or another SONiC-approved host-local endpoint. |
-| Upstream self-targeting | Normalize IPv4, IPv6, IPv4-mapped IPv6, and `localhost` endpoint identity. Any upstream row targeting the active local listener is rejected. |
-| TCP upstream candidates | `TACPLUS_SERVER` rows are upstream plain TCP/shared-secret candidates after loopback filtering. |
-| TLS upstream candidates | `TACPLUS_SERVER_TLS` rows are EPSK-authenticated TLS candidates. |
-| Runtime mapping | Stored `TACPLUS_SERVER`, `TACPLUS_SERVER_TLS`, and `TACPLUS_FORWARDER` rows are mapped into the validated runtime configuration before use. |
-| Priority ordering | The central agent combines filtered TCP and TLS candidates by descending numeric priority, then normalized logical name and endpoint. Redis insertion order never affects selection. |
-| Cross-table duplicates | Duplicate logical names or normalized endpoints across compatibility and TLS tables are rejected, regardless of priority. |
-
-TLS credentials and sensitive material:
-
-| Topic | Rule |
-| --- | --- |
-| Private material | ConfigDB stores no raw or base64 EPSK, private key, arbitrary credential path, or decoded secret. |
-| EPSK identity and object | `psk_identity` and `psk_secret_ref` are both required and distinct. The reference matches the D034 opaque-ID grammar. |
-| EPSK hash | `psk_hash` is `sha-256` by default or `sha-384`. Other values are rejected. |
-| TLS PSK row behavior | `psk_key_exchange` defaults to `psk-dhe`; absent groups use implementation defaults and present groups constrain preference order. |
-| PSK-DHE group list | The colon-separated list is non-empty when present, contains no duplicates, and uses only groups supported by the implementation. |
-| PSK-only override | Explicit `psk-only` maps to TLS 1.3 `psk_ke` and is invalid with a group list. |
-| Unsupported fields | Certificate/mTLS references, cipher-suite overrides, certificate-verification overrides, and TLS-row `passkey` fields are rejected as unknown in version 1. |
-
-CLI and direct ConfigDB updates:
-
-| Topic | Rule |
-| --- | --- |
-| CLI and direct edits | CLI commands that add or modify TLS server rows shall set the target TLS fields and commit only a valid final `TACPLUS_SERVER_TLS` row. Direct ConfigDB edits are still validated by the central agent when it loads or hot-reloads configuration. |
-
-Candidate ConfigDB-to-runtime mapping:
-
-| Stored SONiC field | Model concept |
-| --- | --- |
-| `TACPLUS_SERVER` row key for loopback | Existing compatibility server entry consumed by existing SONiC TACACS+ clients. |
-| `TACPLUS_SERVER` non-loopback row key | Upstream plain TCP/shared-secret server entry after loopback filtering, inheriting global defaults such as authentication type, default timeout, and source interface from `TACPLUS|global`. |
-| `TACPLUS_FORWARDER` row | Global bind-time settings containing only loopback `local_listen_address` and `local_listen_port`. Fixed service mode and UDS path follow the deployment contract. Any post-bind row change is validated and reported as restart-required; it is not acknowledged as live. |
-| `TACPLUS_SERVER_TLS` row key | Upstream TLS server entry with name/address derived from the SONiC row. |
-| `tcp_port` | `server.port`. |
-| `priority` | Upstream server ordering, preserved through a SONiC extension to the RFC 9950-based model when needed. |
-| `timeout` | Runtime server timeout policy. |
-| `domain_name` and `sni_enabled` | `domain-name` and `sni-enabled`. |
-| `passkey` | Existing compatibility-table shared secret only; not accepted in TLS rows. |
-| `psk_identity` and `psk_secret_ref` | TLS external identity and opaque central-keystore symmetric-key reference. |
-| `psk_hash` | RFC EPSK hash. |
-| `psk_key_exchange_groups` | Ordered PSK-DHE groups; absence preserves implementation defaults. |
-| `psk_key_exchange` | `psk-dhe` or explicit `psk-only`. |
-| `single_connection` | Service connection reuse policy associated with the upstream server entry. |
-
-Version-1 review record:
-
-| Review disposition | Fields or behavior | Reason |
-| --- | --- | --- |
-| Accepted | `priority`, `tcp_port`, `timeout`, `domain_name`, `sni_enabled`, `single_connection`, `psk_identity`, `psk_secret_ref`, `psk_hash`, `psk_key_exchange`, and `psk_key_exchange_groups` | Each field maps to implemented RFC configuration and transport behavior. |
-| Accepted | `TACPLUS_FORWARDER|global` with `local_listen_address` and `local_listen_port`; post-bind changes are restart-required | Listener resources must be selected before service construction. |
-| Deferred | `trust_anchor_ref`, `client_certificate_ref`, and `client_private_key_ref` | ACMS opaque-ID, stable-link, ownership, and rotation semantics require a later review. |
-| Rejected in version 1 | `cipher_suites`, `certificate_verify`, TLS-row `passkey`, forwarder `auth_type`, and forwarder `timeout` | No complete first-version schema-to-runtime behavior exists; accepting ignored security fields is prohibited. |
-| Deferred to CLI review | Exact command names, option spelling, sudoers integration, and Hardware Proxy invocation | The schema contract is fixed here; `sonic-utilities` owns the command surface. |
-
-### 9.4 Logs, Counters, and Show Commands
-
-The implementation shall include operator-facing status and counters. Counter output shall expose the RFC 9950 TACACS+ statistics leaves per server. Candidate show output includes:
-
-```text
-show tacacs tls-forwarder status
-  Feature state: disabled|enabled
-  Container state: running|stopped|failed|pending
-  Listener: 127.0.0.1:49
-  Active upstream server: 192.0.2.20
-  Transport: tls
-  TLS negotiated cipher suite: TLS_AES_128_GCM_SHA256
-  TLS credential mode: psk
-  TLS PSK key exchange: DHE (psk_dhe_ke)
-  TLS PSK selected DHE group: x25519
-  Failover state: preferred-active|failed-over|no-responsive-server
-
-show tacacs tls-forwarder counters
-  Upstream server: 192.0.2.20
-  discontinuity-time
-  connection-opens
-  connection-closes
-  connection-aborts
-  connection-failures
-  connection-timeouts
-  messages-sent
-  messages-received
-  errors-received
-  sessions
-  cert-errors
+```json
+{
+  "TACPLUS_AGENT": {
+    "global": {
+      "enabled": "true",
+      "use_agent": "false",
+      "transport_mode": "tcp",
+      "local_listen_address": "127.0.0.1",
+      "local_listen_port": "49",
+      "proxy_credential_source": "none"
+    }
+  }
+}
 ```
 
-The implementation may expose additional SONiC-local counters, such as loopback requests accepted, rejected, timed out, retried, or forwarded. For the proxy use case, SONiC-local counters should include loopback listener accepts, loopback listener rejects, local TACACS+ decode failures, upstream selection failures, and existing fallback-triggering local failures. UDS counters may be added when native IPC clients are implemented. Those counters shall not replace the RFC 9950-aligned server statistics.
+**Cut over to the proxy.** Change only `use_agent` in the preceding row. `hostcfgd` now supplies `127.0.0.1:49` as the sole destination for all existing consumers without adding a loopback server to CONFIG_DB. The management VRF and global passkey still apply to the agent's upstream connection. Neither applies to the local connection because the listener is on loopback and `proxy_credential_source` is `none`.
 
-Sensitive fields shall be masked or omitted from all show output.
+```json
+{
+  "TACPLUS_AGENT": {
+    "global": {
+      "use_agent": "true"
+    }
+  }
+}
+```
 
-The first-version status surface reports the effective key-exchange policy and DHE group selection. It does not report the PSK value, PSK identity, object ID, or provider path.
+**Require TLS with an mTLS server.** Provision the `aaa-east` profile and stage the revocation policy and server row before switching `transport_mode` to `tls`. The following configuration replaces the agent settings and adds the TLS table. The original TCP row remains available for deliberate rollback.
 
-## 10. Warmboot and Fastboot Design Impact
+```json
+{
+  "TACPLUS_AGENT": {
+    "global": {
+      "enabled": "true",
+      "use_agent": "true",
+      "transport_mode": "tls",
+      "local_listen_address": "127.0.0.1",
+      "failover_recovery_interval_seconds": "30"
+    },
+    "authentication": {
+      "max_in_flight_requests": "16",
+      "max_queued_requests": "32"
+    },
+    "certificate_revocation": {
+      "enforcement": "hard-fail",
+      "allowed_distribution_point": ["http://pki.example.net/crl/*"]
+    }
+  },
+  "TACPLUS_SERVER_TLS": {
+    "192.0.2.30": {
+      "priority": "60",
+      "domain_name": "aaa.example.net",
+      "sni_enabled": "true",
+      "single_connection": "true",
+      "vrf": "mgmt",
+      "tls_profile_id": "aaa-east"
+    }
+  }
+}
+```
 
-This feature does not program the ASIC and does not require SAI state restore. Therefore, it is not expected to affect data plane warmboot or fastboot behavior.
+The agent now connects to `192.0.2.30:300` using the client identity in `aaa-east` and verifies the server certificate against `aaa.example.net`. The TCP server at priority 64 remains ineligible because `tls` excludes it before the agent compares priorities.
 
-When the feature is disabled, there shall be no central agent container startup and no runtime memory growth from this feature.
+**Alternative mTLS credential layouts.** If the host provisions explicit files instead of the `aaa-east` profile, replace `tls_profile_id` in the `192.0.2.30` row with exactly one of the following fragments in a single update. The server address, expected DNS identity, other common fields and revocation policy remain unchanged.
 
-When the feature is enabled, the KubeSONiC-managed central agent container starts after CONFIG_DB and network availability according to the approved feature dependency model. It shall not block database service startup, platform initialization, or data plane restoration.
+Separate client certificate and private key:
 
-### 10.1 Warmboot and Fastboot Performance Impact
+```json
+{
+  "tls_ca_certificate": "/etc/credentials/ca.pem",
+  "tls_client_certificate": "/etc/credentials/client.crt",
+  "tls_client_private_key": "/etc/credentials/client.key"
+}
+```
 
-The feature shall be analyzed against the following boot impact points:
+Combined client certificate chain and private key:
 
-| Area | Impact or requirement |
+```json
+{
+  "tls_ca_certificate": "/etc/credentials/ca.pem",
+  "tls_client_pem": "/etc/credentials/client.pem"
+}
+```
+
+**Optional EPSK server.** For a second TLS server that uses an external pre-shared key, provision the `east-01` profile and add the following row to `TACPLUS_SERVER_TLS` alongside `192.0.2.30`. The mTLS server comes first because its priority is 60 and the EPSK server's priority is 48. The authentication mechanism itself does not affect server order.
+
+```json
+{
+  "TACPLUS_SERVER_TLS": {
+    "192.0.2.20": {
+      "priority": "48",
+      "tcp_port": "300",
+      "vrf": "mgmt",
+      "psk_identity": "switch-01",
+      "psk_secret_ref": "east-01",
+      "psk_hash": "sha-256",
+      "psk_key_exchange": "psk-dhe",
+      "psk_key_exchange_groups": "secp384r1:secp256r1"
+    }
+  }
+}
+```
+
+**Optional mixed transport.** Changing only `transport_mode` to `both` permits unencrypted upstream TCP after TLS failure, in violation of RFC 9887 section 5.1.1. Apply this update only if the deployment explicitly accepts the exception.
+
+```json
+{
+  "TACPLUS_AGENT": {
+    "global": {
+      "transport_mode": "both"
+    }
+  }
+}
+```
+
+With both TLS servers configured, the mixed policy places the TCP server last despite its higher numeric priority. The agent first tries `192.0.2.30:300` and can advance to `192.0.2.20:300` if the initial request is safe to retry. If neither TLS server is reachable and the agent has not transmitted the request, it can try `192.0.2.10:49`. A denial from the first server completes the exchange and leaves both later candidates unused.
+
+Throughout these transport changes the consumer continues to contact `127.0.0.1:49`. Returning `transport_mode` to `tls` removes the TCP server from consideration without deleting its row or requiring another consumer cutover.
+
+### 9.4 Logs, counters, and show commands
+
+`show tacacs agent status` distinguishes the destination configured for host applications from the upstream route selected for each AAA operation. The service and listener fields indicate whether the agent can accept requests. `Use agent` and `Consumer destination` show whether the host has directed applications to the agent. Before cutover, for example, a healthy agent reports `Use agent: false` and the direct server list. After cutover, the per-operation entries identify the remote endpoints and transports the agent uses on behalf of those applications.
+
+The following output illustrates a switch operating in `both` mode after cutover, with neither TLS route available for authentication.
+
+```text
+show tacacs agent status
+  Service enabled: true
+  Systemd unit: tacacsrs-agentd.service (active)
+  Proxy: ready
+  Use agent: true
+  Consumer destination: 127.0.0.1:49
+  Proxy credential source: none
+  Client API: ready
+  Applied generation: 12
+  Restart required: no
+  Transport mode: both
+  Warning: TCP fallback after TLS failure violates RFC 9887 section 5.1.1
+  Authentication: 192.0.2.10:49 (TCP, failed over)
+  Reason: no eligible TLS server
+  Authorization: 192.0.2.30:300 (TLS 1.3, mTLS)
+  Accounting: 192.0.2.20:300 (TLS 1.3, EPSK)
+```
+
+Only authentication has fallen back to TCP in this example. The host applications still contact `127.0.0.1:49`, and the agent continues to use mTLS for authorization and EPSK for accounting. A check of the local destination alone would miss the downgrade, as would a check of either unaffected operation. The authentication entry and its reason identify both the change of transport and the loss of eligible TLS servers that caused it.
+
+`show tacacs agent counters` reports the following per-server statistics with their discontinuity time. Operation outcomes must remain separate from transport statistics because a rejected login can represent a completed exchange on a healthy connection.
+
+| Scope | Required observations |
 | --- | --- |
-| Data plane restoration | The central agent reads CONFIG_DB and may open upstream TACACS+ connections after its container starts. This must not be in the boot critical path for switching data plane restoration. |
-| TLS handshakes | TLS handshakes can be delayed until the service starts or until the first TACACS+ request, depending on final service policy. |
-| Boot scripts | The feature shall not add sleeps or long-running waits to existing SONiC boot scripts. |
-| Disabled feature path | The feature shall not require Jinja template rendering in the boot critical path when disabled. |
-| Service ordering | If enabled, the service may be delayed until management network readiness, subject to SONiC service ordering review. |
-| Regression coverage | Warmboot and fastboot regression tests shall verify no unexpected data plane downtime is introduced. |
+| RFC 9950 connections | `connection-opens`, `connection-closes`, `connection-aborts`, `connection-failures`, `connection-timeouts`. |
+| RFC 9950 traffic | `messages-sent`, `messages-received`, `errors-received`, `sessions`, `cert-errors`. |
+| Routing and admission | Eligible and preferred peers by operation, failovers, recovery trials, current active and queued work, overload rejections, expiries and denials. |
+| Local services | Listener state, accepts, decode and obfuscation mismatches, local errors and reply delivery failures. |
+| TLS | Negotiated protocol and cipher, credential family, effective EPSK exchange and selected group where applicable. For mTLS, report available certificate SHA-256 fingerprints, expiry in RFC 3339 UTC, revocation policy and failures. |
+| Configuration | Applied generation, rejected updates, pending restart fields, source and credential freshness, and withdrawal or recovery events. |
 
-## 11. Memory Consumption
+Monitoring software can query the agent directly through `tacacsrs-agent-health`. The following commands use the default Client API socket. For a nondefault socket, supply `--endpoint` with the configured path.
 
-When the feature is disabled by configuration, there shall be no running central agent container. Installed feature metadata does not create runtime memory consumption.
+```bash
+tacacsrs-agent-health --check readiness
+tacacsrs-agent-health details --format json
+tacacsrs-agent-health statistics --format json
+```
 
-When enabled, memory consumption comes from:
+The readiness probe exits with `0` for serving, `1` for not serving, `2` for invalid arguments and `3` for a failed query or timeout. For `details` and `statistics`, exit status `0` means the query succeeded, even if the agent reports degraded health. Monitoring software can inspect the component checks in `details` and correlate them with routing and connection counters in `statistics`. The latter returns the RFC 7951 operational tree rooted at `ietf-system-tacacs-plus:tacacs-plus`. An unavailable measurement must be identified as unavailable because zero indicates an observed value.
 
-| Source | Runtime memory |
-| --- | --- |
-| Service process | One central agent process in the feature container. |
-| Upstream server state | One upstream connection state machine per configured server, with only the active server normally holding an established connection. |
-| Request handling | Bounded request and response buffers per loopback TACACS+ request. |
-| TLS material | Optional TLS session state and certificate material loaded by the service. |
+The [structured event log](https://github.com/authscaffold/tacacs-rs/blob/cee3d5640861abbc6cea56c729e4f388f6da6bce/docs/errors.md#structured-json-logging-and-verbosity) records how the agent reached its current state. The daemon writes one JSON record per event to standard error, which systemd captures in the journal. The following command displays the journal messages without adding a second layer of journal metadata:
 
-The implementation shall cap request sizes and prevent unbounded queue growth. Long-running tests shall verify that repeated configuration changes, upstream server failover, loopback requests, and native IPC requests do not cause unbounded memory growth.
+```bash
+journalctl -u tacacsrs-agentd.service -o cat
+```
+
+For example, after a failover the current statistics identify the preferred server, while the journal records the connection failure, change of route and subsequent recovery. Each agent record includes a timestamp (`ts`), event name (`event`) and stable code (`code`). Where applicable, the server and connection identifiers let an operator correlate the transition with the corresponding statistics. The agent also records configuration reloads, validation failures, listener and readiness changes, and changes of transport with their cause. It summarizes repeated failures and leaves routine transaction auditing to the AAA services.
+
+Redaction applies equally to show output, logs and generated support reports. All three must omit user passwords, passkeys, EPSK identities and values, profile and object IDs, protected paths and private material.
+
+## 10. Warmboot and fastboot design impact
+
+Warmboot and fastboot preserve the configured choice of AAA path, but a restart of the agent ends the TACACS+ sessions on that path. The agent holds its session state in the host process and programs no state in the ASIC. Preserving forwarding state therefore cannot recover either the local or the upstream connections, and consumers must establish new sessions. The replacement process must never replay an incomplete operation because its predecessor may have sent the request without receiving the reply.
+
+The persisted values of `enabled` and `use_agent` determine where consumers reconnect. With a staged agent (`enabled=true`, `use_agent=false`), consumers continue to contact their servers directly. When both settings are true, consumers retain the loopback destination even while the agent waits for CONFIG_DB, network connectivity or credentials. In that interval, the switch can be forwarding traffic while management access through TACACS+ is still unavailable.
+
+### 10.1 Warmboot and fastboot performance impact
+
+Restoration of the data plane must proceed independently of the time required to restore AAA service. With the feature disabled, boot requires no agent startup, TLS handshake or credential resolution. When enabled, the unit starts after the database service and retries unavailable dependencies asynchronously. Platform initialization and data plane restoration must proceed without waiting for certificate loading, CRL retrieval, DNS resolution, watchdog probes or connection negotiation. The agent opens connections on demand unless the configured policy requests earlier probes.
+
+Qualification requires separate measurements of data plane disruption and time to working management AAA for cold boot, warmboot and fastboot. Compare enabled and disabled runs against a baseline without the feature under otherwise identical image and topology conditions, and evaluate the results against the platform's existing downtime limits.
+
+## 11. Memory consumption
+
+The agent's memory footprint depends on the state of the service, the volume of concurrent work and the number of configurations it must hold in memory. With the service disabled, there is no daemon or connection pool. Starting the service allocates the runtime, listeners, credential objects and any cached CRLs before the first production request arrives. This staged state provides an idle baseline against which to measure the additional memory consumed by local streams and sessions, upstream connections, request buffers and queue reservations.
+
+Configuration changes can raise peak memory consumption even when the request rate is constant. During a certificate rotation, for example, the agent must validate the replacement credentials while the active generation and its connections are still in use. The candidate preparation budget bounds the material retained for validation. It excludes the memory already committed to the running service and its outstanding requests, so it cannot serve as a limit on total resident memory. After publication, the memory associated with the old generation can be released as its remaining work drains.
+
+Host sizing requires measurements of resident and peak memory at the supported listener, session, queue and packet limits. Compare the idle baseline with concurrent authentication and accounting, then repeat reload, failover and rotation under load to verify that drained generations and obsolete credentials are released. Finally, verify that disabling the service stops the process.
 
 ## 12. Restrictions/Limitations
 
-| Area | Restriction or limitation |
+The protection provided by TLS extends from the agent to a TLS peer. Its effect on a deployment depends on the permitted transports, the trust placed in local processes and the availability of the host services listed below.
+
+| Area | Restriction |
 | --- | --- |
-| Default state | The feature is disabled by default unless explicitly enabled. |
-| Existing TACACS+ behavior | The feature is additive and does not replace existing SONiC TACACS+ behavior. |
-| Deployment path | The proxy use case depends on a KubeSONiC deployment path that can run the feature container and expose a host-local loopback listener. |
-| TLS library support | The selected TLS library must support every TLS credential choice, PSK key exchange policy, and configured PSK-DHE TLS group accepted by the configuration model. |
-| Schema work | The current upstream SONiC TACACS+ schema does not contain the reviewed EPSK and forwarder tables. Schema work is required. |
-| TLS field placement | TLS fields are stored in `TACPLUS_SERVER_TLS`, not in existing `TACPLUS_SERVER` rows. |
-| Sensitive material | Raw private keys and raw PSK material shall not be placed in plaintext CONFIG_DB fields. TACACS+ `passkey` storage follows the existing `TACPLUS` and `TACPLUS_SERVER` behavior. |
-| Hot reload | ConfigDB changes shall be applied through hot-reload with debounce. Invalid new configuration keeps the previous valid runtime state when one exists. |
-| Raw public key authentication | Raw public key TLS server authentication is not supported by this design. |
-| Shell authorization coverage | This HLD does not improve shell command authorization coverage. That is covered by a separate HLD. |
-| Native UDS integrations | Native UDS integrations for PAM, shell, audit, accounting, and CLI consumers are optional component work; upstream TACACS+ TLS does not require those current modules to be replaced. |
-| Credential provisioning | EPSK ownership and rotation follow the fixed TACACS+ root and opaque-ID lifecycle. ACMS certificate integration remains deferred. |
+| Transport | Only `tls` prohibits classic upstream TCP while using TLS. `both` permits a downgrade and cannot be described as RFC 9887 compliant. |
+| Local hop | Loopback traffic is visible to privileged local observers. TCP obfuscation is not equivalent to TLS. No-secret operation requires compatible consumer libraries. |
+| Credential management | Certificate enrollment and issuing keys are external responsibilities. The host must supply protected objects and reachable, permitted revocation sources. |
+| Host compatibility | The base image must supply the unit, matching YANG definitions, host templates and SSL profile permissions. |
+| Availability | Selecting an unavailable agent can interrupt remote AAA. Keep local recovery access available when changing routing. Consumers remain on loopback until the operator changes the selection. In-flight sessions cannot survive a process replacement. |
+| Scope | No chassis-wide proxy, remote Client API, new shell enforcement mechanism or change to existing AAA method policy is proposed. |
 
-## 13. Testing Requirements/Design
+## 13. Testing requirements/design
 
-### 13.1 Unit Test Cases
+The tests must establish both the AAA result and the path taken to obtain it. The same login can succeed through a direct TCP connection, a proxied TLS connection or an unintended fallback to TCP. Verifying the result alone would miss a failure to enforce the configured transport policy. The unit tests cover the decisions that determine the path, while the system tests compare those decisions with the traffic observed at the host and remote servers.
 
-The implementation shall include unit tests for the following items:
+### 13.1 Unit test cases
 
-| Area | Test coverage |
+Unit tests exercise how the loader and agent turn individual configuration fields and protocol events into routing, admission and retry decisions.
+
+| Area | Expected result |
 | --- | --- |
-| Existing compatibility configuration | Parsing existing `TACPLUS|global` and `TACPLUS_SERVER|*` rows for compatibility checks. |
-| Forwarder and TLS configuration | Parsing new `TACPLUS_FORWARDER|global` and `TACPLUS_SERVER_TLS|*` rows. |
-| Loopback listener validation | Validating host-local address, TCP port, and rejection of upstream self-targeting loops. |
-| Upstream TACACS+ validation | Validating credential references, priority ordering across filtered TCP rows and TLS rows, target port, and TLS credential choices. |
-| CLI required fields | CLI validation rejects adding or modifying a TLS server row when required fields for the target TLS credential shape are missing. |
-| CLI ambiguity rejection | CLI validation rejects direct or restored TLS server rows with redundant credential fields that would make the TLS credential choice ambiguous. |
-| CLI row separation | CLI validation keeps TCP server rows and TLS server rows separate; priority changes can promote TLS above TCP without changing an existing TCP row into a TLS row. |
-| TLS transport parsing | Parsing TLS transport fields, domain name, SNI, cipher suite preference lists, PSK key exchange mode, PSK-DHE group lists, and single connection mode. |
-| TLS cipher suites | Rejecting empty or unsupported TLS cipher suite preference lists. |
-| TLS credential completeness | Rejecting incomplete EPSK configuration and every deferred or unknown credential field. |
-| TLS PSK policy | Rejecting unsupported, empty, or unapproved PSK-DHE group lists and rejecting PSK-only configuration combined with DHE groups. |
-| TACACS+ proxy body handling | Deobfuscating and reobfuscating proxied TACACS+ packets when loopback and upstream hops use different session IDs or different passkeys, while preserving TACACS+ message data. |
-| Credential file safety | Rejecting referenced credential files that are missing, unreadable, or have unsafe ownership or permissions. |
-| Secret masking | Masking sensitive fields in logs and show output helpers. |
-| Failover selection | Selecting preferred upstream server and ordered failover behavior. |
-| Reconnect serialization | Serializing reconnect attempts per upstream server. |
-| Fallback mapping | Mapping upstream transport failures into local TACACS+ listener behavior that can trigger existing fallback. |
-| Native IPC errors | Native IPC error mapping and retriable flag behavior. |
-| CLI/YANG separation | CLI/YANG validation for separated compatibility and upstream configuration. |
+| Existing rows | Omitted TCP fields inherit the correct global values. An explicit override wins. An encrypted key retains the flag of its source row. TLS never inherits the TCP passkey or timeout. |
+| Administrative controls | Test all four `enabled` and `use_agent` combinations, omitted settings, and selection with the proxy disabled. Starting a healthy service alone never switches consumers. |
+| Server schema | Accept priority 1 and 64, timeout 1 and 60 seconds and explicit alternate ports. Reject out-of-range values, duplicate normalized names or endpoints, misplaced fields and a ninth row in either table. |
+| Binding | Exercise source IP versus interface, inherited egress, management VRF and strict versus best-effort behavior. Reject conflicting VRF inputs and explicit source selectors. |
+| Host rendering | Verify that the generated loopback entry uses the global authentication type. With `none`, omit the global passkey even if configured. With `global`, use that passkey on both sides and reject a missing key. |
+| Filtering | Reject TCP and TLS upstreams that resolve to the proxy endpoint. Check IPv4, IPv6, mapped addresses, DNS aliases and distinct loopback destinations. |
+| Credential choice | Accept complete EPSK and mTLS rows. Reject partial or mixed credentials, inline material, unsafe IDs, verification bypass, TLS passkeys and unknown TLS fields. |
+| SSL profile selector | Round-trip `tls_profile_id` with value `aaa-east` through CLI, YANG and CONFIG_DB. Resolve exactly the three PEM files under `/etc/sonic/ssl-certs/aaa-east/`. Reject prefixed or empty IDs, `gnxi`, `.` or `..` and directory separators. |
+| EPSK profile selector | Round-trip `psk_secret_ref` with value `east-01` through CLI, YANG and CONFIG_DB. Resolve only `/etc/sonic/ssl-certs/east-01/psk.bin` and present `switch-01` as the configured `psk_identity`. Accept 16 and 4096 raw bytes. Reject 15 and 4097 bytes, `gnxi`, invalid IDs and a profile containing only `key.pem`. |
+| Explicit mTLS files | Verify both layouts produce the same trust anchors and client identity as an equivalent profile. Reject a missing CA bundle, an incomplete certificate/key pair, mixed layouts and a combined PEM containing zero or multiple private keys. |
+| EPSK | Verify both hashes, DHE defaults, group ordering and explicit PSK-only operation. Reject duplicate, unsupported or empty groups, groups with PSK-only and negotiation of a different mode. |
+| Policy | Verify named row defaults, absent and invalid modes, zero queue and idle retention, positive-only limits, authentication-only prompt timeout, and operation bodies larger than the global cap. |
+| Ordering | Check all three modes, transport precedence over priority, deterministic ties, per-operation filtering and a lack of eligible servers. Verify that priority edits never move rows between tables. |
+| Session handling | Preserve payload and sequence across rewritten session IDs and different hop keys. Reject mode mismatch. Verify upstream TLS packets always omit TACACS+ obfuscation. |
+| Failure handling | On both interfaces, verify ordered retry after a valid initial `ERROR` or a failure before transmission. With deferred failover, return the first `ERROR`. Verify that a denial, an uncertain outcome or an `ERROR` after a challenge ends the exchange without replay. Confirm that retries consume the original deadline. |
 
-### 13.2 System Test Cases
+### 13.2 System test cases
 
-The implementation shall include system tests for the following items:
+System tests verify that `hostcfgd`, systemd, the agent and the existing consumers agree on the effective configuration as the switch moves between direct, staged and proxied operation.
 
-| Area | Test coverage |
+| Scenario | Expected result |
 | --- | --- |
-| Disabled feature baseline | Existing TACACS+ shared-secret configuration continues to work with the central agent feature disabled. |
-| Feature lifecycle | The central agent feature can be enabled and disabled through the SONiC feature mechanism and KubeSONiC controls. |
-| Container deployment | KubeSONiC deploys the feature container only on eligible nodes and reports container state. |
-| Listener exposure | The local listener is reachable from existing SONiC host TACACS+ consumers on loopback and is not reachable from management or data plane interfaces. |
-| Existing consumer compatibility | Existing SONiC TACACS+ consumers use the loopback `TACPLUS_SERVER` row first and can use configured non-TLS fallback servers later in the existing list. |
-| Loopback filtering | The central agent filters its own loopback row before using `TACPLUS_SERVER` entries as upstream TCP candidates. |
-| ConfigDB source | The central agent reads upstream TACACS+ server configuration from CONFIG_DB. |
-| Runtime validation | The central agent reports the active configuration source and validates the runtime configuration derived from stored upstream ConfigDB rows. |
-| CLI pre-commit validation | CLI attempts to add or modify a `TACPLUS_SERVER_TLS` row fail before commit when the effective TLS server configuration is incomplete or ambiguous. |
-| CLI row separation | CLI TLS server add and modify commands commit only valid `TACPLUS_SERVER_TLS` rows and do not mutate existing `TACPLUS_SERVER` TCP rows. |
-| Priority migration | Priority changes can promote a TLS server above an existing TCP server or demote the TCP server so the central agent selects TLS first while keeping TCP fallback available. |
-| TCP upstream connectivity | The central agent connects to an upstream TACACS+ server over TCP. |
-| TLS server authentication | Deferred until the ACMS-backed certificate schema revision. |
-| mTLS connectivity | Deferred until the ACMS-backed certificate schema revision. |
-| TLS credential modes | The first-version central agent connects using configured TLS EPSK. |
-| TLS PSK modes | The central agent connects to TLS PSK servers using the default approved PSK-DHE groups, explicit PSK-DHE group lists, and explicit PSK-only interop mode when supported. |
-| Certificate validation failures | Deferred until certificate-backed modes enter the schema. |
-| Ordered failover | Multiple upstream TACACS+ servers fail over in configured priority order. |
-| Preferred server recovery | Preferred server probing returns traffic to the preferred server after recovery. |
-| Single connection mode | Single connection mode reuses upstream connections for multiple requests. |
-| Dedicated connection mode | Dedicated connection mode opens separate connections for compatibility. |
-| ConfigDB change observation | CONFIG_DB changes are observed, debounced, validated, and logged. |
-| Hot reload | Changed upstream server sets are hot-reloaded without container restart, and invalid changes keep the previous valid runtime state when available. |
+| Staged startup | Start with the unit stopped and direct routing. Enable only the unit and send a diagnostic request through it. Verify that production traffic stays on the direct path until `use_agent` changes. |
+| Selection without readiness | Select the agent with no upstream rows and repeat with the proxy temporarily unavailable. Verify loopback-only rendering, the existing AAA failure policy and no direct retries. Add a valid server or restore the proxy and verify service resumes without toggling `use_agent`. Clear `use_agent` with an empty TCP list and compare with direct operation on the baseline image. |
+| Consumer routing | Select the agent with all eight TCP server slots occupied. Verify PAM login, NSS lookup, bash authorization and audisp accounting use exactly one loopback destination and only the agent contacts remote peers. Exercise `none` and `global`. Compare both CONFIG_DB server tables before selection, after selection and after rollback to confirm that the rows remain unchanged. Repeat after changing the remote list. |
+| Health and journal | With the Client API enabled, query readiness, details and statistics before and after a route failure and recovery. Verify the JSON snapshots and journal transitions agree, and that repeated queries do not initiate upstream traffic. With only the proxy enabled, verify systemd status and journal reporting. |
+| Profile lifecycle | Rotate key-only EPSK and manually provisioned or Certz-managed mTLS profiles, including one used by two servers. Verify periodic refresh without notifications, earlier checks on file replacement or a profile event, and recovery after deletion and restoration. Change a file during validation and verify that no partial credential set becomes active. |
+| File lifecycle | Establish mTLS with each explicit file layout. Rotate the CA bundle, separate certificate and key, and combined PEM, including atomic replacement by rename. Verify that partial or mismatched updates never become active and that a complete replacement is used on the next connection without a restart. |
+| TLS selection | Verify the [mTLS configuration](#configuration-examples) works with only the `aaa-east` profile. Add the optional EPSK server and verify mTLS at priority 60, then EPSK at 48. In `tls`, never connect to the TCP server at 64. In `tcp`, never connect to a TLS server. |
+| Mixed transport | In `both`, exhaust the two unavailable TLS routes before TCP. Verify the warning and actual route. Repeat with a terminal denial and uncertain delivery and verify neither results in replay. |
+| Upstream `ERROR` | With ordered retry, return `ERROR` from the preferred server and a valid decision from a backup. Then have every eligible server return a distinguishable `ERROR`. Verify one attempt per eligible server in order and delivery of the final `ERROR`. Repeat with a lost backup reply and verify that the agent reports an unknown outcome without another attempt. |
+| Recovery | Restore the preferred route and verify a recovery trial and subsequent selection. Confirm accounting-only probes cannot declare other operations healthy. |
+| Connection reuse | With simultaneous clients, verify one negotiated shared connection, serialized reconnect, peer refusal of reuse and dedicated mode. Verify continuation affinity after a change in preference. |
+| Admission | Saturate each operation from both local interfaces. Verify queue rejection without upstream traffic, preservation of existing waiters after limits shrink, and prompt idle time independent of active time. |
+| Reload | Change server rows, policy, credentials and listener address or port without a restart. Exercise a failed rebind, row deletion, rejected candidate and recovery. Confirm startup-only changes remain pending until restart. |
+| Source loss | Interrupt Redis and an active credential monitor independently. Verify bounded grace, no deadline extension on repeated failures, route withdrawal at expiry and recovery after complete validation. |
+| Service loss and rollback | Fail the selected process and verify systemd restarts it without direct remote retries. Clear `use_agent` deliberately and verify direct routing while the agent stays running. Then clear `enabled` and verify the unit stops. |
 
-### 13.3 Security Test Cases
+### 13.3 Security test cases
 
-The implementation shall include security tests for the following items:
+Security tests establish which local callers can reach each interface, which credentials the agent will accept and what information it exposes when validation fails.
 
-| Area | Test coverage |
+| Scenario | Expected result |
 | --- | --- |
-| Show output masking | Private keys, PSK values, shared secrets, and passwords are not printed by show commands. |
-| Log masking | Sensitive fields are not emitted in normal logs. |
-| ConfigDB secret handling | ConfigDB contains only an opaque EPSK object ID, never a path, encoded value, or raw EPSK. |
-| Listener binding | The loopback listener does not bind to network-reachable interfaces. |
-| Native IPC permissions | Native IPC socket permissions prevent unauthorized local access. |
-| Certificate verification | TLS certificate verification rejects expired, untrusted, and wrong-name certificates. |
-| Unsafe verification visibility | Unsafe certificate verification disablement is visible in configuration and logs. |
+| Listener isolation | Verify reachability from the host, no proxy listener on management or data interfaces, and denied UDS access for unauthorized local users. |
+| Mutual authentication | Reject a missing client certificate, mismatched key, expired or untrusted chain, incorrect DNS or IP identity and a server that does not meet mutual authentication requirements. Test the expected identity with SNI both enabled and disabled. |
+| Revocation | Test a revoked peer, unavailable or stale CRL, unapproved distribution point and oversized response. Verify hard failure by default and the selected grace or warning behavior on explicit override. |
+| Material safety | Reject paths in EPSK IDs, unsafe EPSK files, profile escapes, relative paths, files outside approved directories, links escaping those directories, unreadable files, an empty CA bundle and a certificate/key mismatch. Reject overly permissive private keys and combined PEM files on initial load and rotation. |
+| Profile permissions | Verify that the agent reads `psk.bin` and `key.pem` with the same `root:ssl-certs` ownership, `0750` directory mode and `0640` file mode. Reject unsafe EPSK file ownership or permissions on initial load and rotation. |
+| Redaction | Inspect normal, failure and debug output, show commands, statistics and support reports. Confirm no secret, password, EPSK identity, profile ID or protected object identifier appears. |
 
-### 13.4 sonic-mgmt Test Plan
+### 13.4 sonic-mgmt test plan
 
-A sonic-mgmt test plan shall be prepared and reviewed before broad enablement. The test plan shall cover:
+The `sonic-mgmt` integration plan compares the same AAA operations before enablement, after proxy cutover, in each transport mode and after deliberate rollback. The testbed requires a SONiC device with a verified local recovery account, a classic TCP peer and independent mTLS and EPSK peers. Control of certificate issuance and revocation allows the test to vary credential validity independently of network reachability. For each request, correlate the consumer destination and agent status with the operation counts observed at each server. Account separately for deliberate repetitions by the test client and attempts made by the agent so that the results reveal any unintended replay.
 
-| Area | Test plan coverage |
+Coverage extends to IPv4 and IPv6, the management VRF, simultaneous proxy and native clients, configuration save and restore, credential rotation, host upgrades and rollback with an empty direct server list. During warmboot and fastboot, record readiness, management service interruption, memory consumption and data plane downtime. Review the plan and testbed requirements with `sonic-mgmt` before broad enablement.
+
+### 13.5 Backward compatibility and regression tests
+
+Installing and starting the agent must preserve direct AAA behavior until the operator selects the proxy. Run the existing AAA tests on the baseline image and repeat them on the upgraded image with the service disabled. This comparison isolates the effect of the image change. Repeat the tests with the service running before cutover to isolate the effect of starting the daemon. Across all three runs, verify the method lists, global and per-server keys, priorities, authentication types and direct connections.
+
+Persistence tests must distinguish a compatible image rollback from a downgrade to an image that cannot run the agent. For compatible images, save and restore each valid administrative state and check the destination consumers receive at startup. A staged service must leave direct routing intact, while a selected service must retain loopback-only routing through upgrade and rollback. Include a base OS or schema combination that the integration must reject.
+
+An image without the service cannot honor a saved selection of the proxy. Before that downgrade, explicitly restore and validate direct routing and remove unsupported configuration from the downgrade input. The test succeeds only if the older image loads the preserved TCP configuration and no synthetic loopback server remains.
+
+## 14. Open/action items
+
+Release qualification depends on agreement between the maintainers of the host services, the management model and the agent on the integration points below.
+
+| Item | Owner |
 | --- | --- |
-| Configuration persistence | Configuration load and save behavior. |
-| Row separation | Separation between existing compatibility rows and upstream forwarding rows. |
-| Feature lifecycle | KubeSONiC feature enable, disable, deployment, rollback, and container health behavior. |
-| Loopback compatibility | Loopback listener behavior and existing SONiC TACACS+ consumer compatibility. |
-| Upstream connectivity | Plain TCP and TLS-over-TCP EPSK connectivity for the first schema; certificate modes are added to the test plan with their later schema revision. |
-| Failover | Failover and recovery. |
-| Existing configuration | Backward compatibility with existing TACACS+ configuration. |
-| Fallback behavior | Existing non-TLS fallback behavior when the central agent feature or all upstream servers are unavailable. |
-| Hot reload | Hot-reload behavior for upstream TACACS+ ConfigDB changes. |
-| Boot regression | Warmboot and fastboot regression. |
-
-### 13.5 Backward Compatibility and Regression Tests
-
-Backward compatibility tests shall verify:
-
-| Area | Regression coverage |
-| --- | --- |
-| Existing ConfigDB | Existing TACACS+ ConfigDB without new fields loads successfully. |
-| Existing CLI configuration | Existing CLI-generated configuration can be saved and restored. |
-| Feature disablement | Disabling the central agent feature restores existing TACACS+ behavior. |
-| Upgrade behavior | Upgrading from a release without the central agent feature does not enable the new feature unexpectedly. |
-| Downgrade behavior | Downgrading with new upstream tables does not break the old TACACS+ path because existing consumers do not read those tables. |
-| Existing AAA tests | Existing AAA sonic-mgmt tests continue to pass. |
-
-## 14. Open/Action Items
-
-This section tracks the remaining implementation and ownership work needed to close deployment, existing-client fallback behavior, schema, credential, CLI, testing, release, and operator documentation details.
-
-| Item | Owner | Status |
-| --- | --- | --- |
-| Confirm the KubeSONiC feature-container deployment path, host-loopback exposure mechanism, node labels, and rollback workflow for this service. | SONiC community and KubeSONiC owners | Open |
-| Agree on ConfigDB table and field names for version-1 EPSK transport, key exchange, group selection, single connection mode, SNI, and TLS port defaults. | AAA and YANG reviewers | Reviewed in revision 0.3; schema validation pending. |
-| Confirm existing SONiC TACACS+ client failover behavior when the loopback listener is unavailable or closes a request because all upstream servers are unavailable. | AAA and sonic-mgmt reviewers | Open |
-| Define the SONiC YANG extension used to preserve upstream TACACS+ server priority ordering when mapping toward RFC 9950. | AAA and YANG reviewers | Reviewed: retain SONiC priority in the private typed row and order generated servers before runtime use. |
-| Decide whether stored configuration remains table-shaped with TACACS+ model mapping or moves toward a more YANG-native representation in a separate HLD. | AAA, YANG, and ConfigDB reviewers | Open |
-| Confirm ACMS object IDs, stable-link rules, permissions, and reference naming for certificate-backed TLS and mTLS. | Security and platform reviewers | Deferred from version 1. |
-| Define the central-agent credential-validation API that the CLI calls at command issuance, such as an upsert-server assessment, so referenced credential material can be confirmed without granting the CLI operator read access to the secret material. The central agent also re-validates the full configuration on startup. | AAA, security, and sonic-utilities reviewers | Proposed |
-| Define exact CLI syntax, sudoers integration, and show commands for EPSK lifecycle, TLS rows, and diagnostics. | sonic-utilities reviewers | Deferred to the owning CLI review; no CLI source change is part of the version-1 schema commit. |
-| Confirm which SONiC versions have enough KubeSONiC support to backport the feature without root OS TACACS+ plugin changes. | Release and platform owners | Open |
-| Prepare sonic-mgmt test plan and identify testbed topology. | Test subgroup | Open |
-| Prepare release notes and operator documentation. | Feature owner | Open |
+| Qualify a target release, systemd unit ordering, service identity, network capabilities, socket ownership and host upgrade combinations. | SONiC release and host service maintainers |
+| Confirm the consumer inventory, no-secret wire behavior, supported timeout budgets and coordination of live listener changes. | `sonic-host-services` and AAA maintainers |
+| Review revocation enforcement choices and the local trust boundary before release. | SONiC AAA and security reviewers |
+| Identify the provisioning tool responsible for key-only EPSK profile installation, rotation and rollback. Qualify shared profile permissions, optional notifications, approved credential directories, file monitoring and privileged credential validation. | Platform and credential service owners |
+| Coordinate the SONiC YANG constraints, CLI syntax, loader validation, runtime mappings and redacted diagnostics. | `sonic-buildimage`, `sonic-utilities` and TACACS-RS maintainers |
+| Qualify consumer interoperability, resource limits, boot impact, migration and rollback and publish operator guidance. | `sonic-mgmt` and feature owners |
 
 ## 15. References
 
-- [RFC 8907, The TACACS+ Protocol](https://datatracker.ietf.org/doc/rfc8907/).
-- [RFC 7951, JSON Encoding of Data Modeled with YANG](https://datatracker.ietf.org/doc/rfc7951/).
-- [RFC 8446, The Transport Layer Security (TLS) Protocol Version 1.3](https://datatracker.ietf.org/doc/rfc8446/).
-- [RFC 9887, Terminal Access Controller Access-Control System Plus (TACACS+) over TLS 1.3](https://datatracker.ietf.org/doc/rfc9887/).
-- [RFC 9950, A YANG Data Model for Terminal Access Controller Access-Control System Plus (TACACS+)](https://datatracker.ietf.org/doc/rfc9950/).
-- [SONiC HLD template](../guidelines/hld_template.md).
-- [SONiC feature quality definition](../guidelines/SONiC%20feature%20quality%20definition.md).
-- [SONiC TACACS+ improvement HLD](../aaa/TACACS+%20Design.md).
-- [SONiC TACACS+ passkey encryption HLD](../tacacs-passkey/TACACSPLUS_PASSKEY_ENCRYPTION.md).
-- [SONiC LDAP HLD](../aaa/ldap/hld_ldap.md).
-- [SONiC gNSI HLD](../mgmt/gnmi/gnsi.md).
-- [SONiC gRPC client HLD](../grpc_client/design_doc.md).
-- [SONiC Management Framework HLD](../mgmt/Management%20Framework.md).
+- [RFC 8907: The TACACS+ Protocol](https://www.rfc-editor.org/rfc/rfc8907.html).
+- [RFC 7951: JSON Encoding of Data Modeled with YANG](https://www.rfc-editor.org/rfc/rfc7951.html).
+- [RFC 8446: The Transport Layer Security (TLS) Protocol Version 1.3](https://www.rfc-editor.org/rfc/rfc8446.html).
+- [RFC 9525: Service Identity in TLS](https://www.rfc-editor.org/rfc/rfc9525.html).
+- [RFC 9887: TACACS+ over TLS 1.3](https://www.rfc-editor.org/rfc/rfc9887.html), especially [transport separation](https://www.rfc-editor.org/rfc/rfc9887.html#section-3.1) and [TLS fallback restrictions](https://www.rfc-editor.org/rfc/rfc9887.html#section-5.1.1).
+- [RFC 9950: A YANG Data Model for TACACS+](https://www.rfc-editor.org/rfc/rfc9950.html).
+- [SONiC TACACS+ YANG model](https://github.com/sonic-net/sonic-buildimage/blob/master/src/sonic-yang-models/yang-models/sonic-system-tacacs.yang) and [host configuration daemon](https://github.com/sonic-net/sonic-host-services/blob/master/scripts/hostcfgd).
+- [SONiC syslog over TLS: trust material and SSL profiles](https://github.com/govi-nokia/SONiC/blob/0408898d49791540b2ae20455228bc167fd91a3f/doc/syslog/syslog-over-tls-hld.md#22-trust-material-and-ssl-profiles) and [TACACS+ host integration discussion](https://github.com/sonic-net/SONiC/pull/2352#issuecomment-7780569261).
+- [SONiC HLD template](../guidelines/hld_template.md) and [feature quality definition](../guidelines/SONiC%20feature%20quality%20definition.md).
+- [SONiC TACACS+ improvement HLD](./TACACS+%20Design.md) and [TACACS+ passkey encryption HLD](../tacacs-passkey/TACACSPLUS_PASSKEY_ENCRYPTION.md).
+- [SONiC LDAP HLD](./ldap/hld_ldap.md), [gNSI HLD](../mgmt/gnmi/gnsi.md), [gRPC client design](../grpc_client/design_doc.md) and [management framework](../mgmt/Management%20Framework.md).
+- TACACS-RS reference revision `cee3d564`: [SONiC mapper](https://github.com/authscaffold/tacacs-rs/blob/cee3d5640861abbc6cea56c729e4f388f6da6bce/libraries/tacacsrs_sonic/src/mapping.rs), [configuration defaults](https://github.com/authscaffold/tacacs-rs/blob/cee3d5640861abbc6cea56c729e4f388f6da6bce/libraries/tacacsrs_config/src/builders.rs), [YANG policy resources](https://github.com/authscaffold/tacacs-rs/blob/cee3d5640861abbc6cea56c729e4f388f6da6bce/libraries/tacacsrs_config/yang/modules/tacacsrs%402026-12-10.yang), [daemon options](https://github.com/authscaffold/tacacs-rs/blob/cee3d5640861abbc6cea56c729e4f388f6da6bce/executables/tacacsrs_agentd/src/cli.rs) and [agent behavior](https://github.com/authscaffold/tacacs-rs/blob/cee3d5640861abbc6cea56c729e4f388f6da6bce/docs/agent.md).
