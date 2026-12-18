@@ -22,6 +22,8 @@
 | Rev | Date       | Author                  | Change Description |
 |-----|------------|-------------------------|--------------------|
 | 0.1 | 2026-12-01 | Varuna Mayya (Nokia)    | Initial version    |
+| 0.2 | 2026-12-07 | Varuna Mayya (Nokia)    | Add `show interfaces portchannel lacp-mode \| min-links \| fallback \| fast-rate`, which show the values teamd is running with (STATE_DB) |
+| 0.3 | 2026-12-18 | Varuna Mayya (Nokia)    | The runtime update covers all five options, including `active` (LACP mode). SONiC#2676 is reduced to setting `active` when the PortChannel is created; its runtime update, the `runner.active` setter and `config` / `show` `lacp-mode` are part of this design. One libteam patch (`0024`) adds all setters |
 
 ## 2. Scope
 
@@ -39,16 +41,27 @@ The parameters covered are:
 | `fallback_timeout` | `runner.fallback_timeout` | Time a member waits in DEFAULTED state before fallback is allowed |
 | `fast_rate` | `runner.fast_rate` | LACP timeout (fast = 1 s, slow = 30 s LACPDU interval from the partner) |
 
+The `active` field itself (CONFIG_DB field, YANG leaf, `teammgrd` passing it to
+teamd when the PortChannel is created, and `config portchannel add --lacp-mode`)
+is introduced by [SONiC#2676](https://github.com/sonic-net/SONiC/pull/2676).
+Until this design is implemented, a change of `active` on an existing
+PortChannel is not applied (delete and re-create the PortChannel, as for the
+other fields). This design applies the change at runtime, for `active` and the
+other four options, with one mechanism: the `LagRunnerAttrs` cache and
+`setLagRunnerAttrs()` in teammgrd, and the work-queue based setter pattern in
+libteam.
+
 In scope:
 
 | Repository | Component | Change |
 |------------|-----------|--------|
-| sonic-buildimage | `src/libteam` | New patch: runtime setters in the teamd LACP runner for the options above |
+| sonic-buildimage | `src/libteam` | New patch `0024`: runtime setters in the teamd LACP runner for `active`, `min_ports`, `fallback`, `fallback_timeout` and `fast_rate` |
 | sonic-buildimage | `src/sonic-yang-models` | `fallback_timeout` may stay configured while fallback is disabled; `Configuration.md` documents runtime changes |
 | sonic-swss | `cfgmgr/teammgr.cpp`, `cfgmgr/teammgr.h` | teammgrd applies changed fields to the running teamd instance, and recreates the PortChannel only when teamd is gone |
 | sonic-swss | `tlm_teamd` | Export `runner.min_ports` to STATE_DB |
 | sonic-utilities | `config/main.py` | `config portchannel lacp-mode \| min-links \| fallback \| fallback-timeout \| fast-rate` |
-| sonic-mgmt-common | `translib/transformer/xfmr_lacp.go`, `models/yang/extensions/openconfig-lacp-deviation.yang` | Enable `config/lacp-mode`, `config/fallback-timeout` and `state/fallback-timeout`, which sonic-mgmt-common#298 marks as not supported, and map them to `active`, `fallback_timeout` and `runner.fallback_timeout`. `interval` and `fallback` are already mapped. No runtime logic is needed in the transformer: the leaves take effect at runtime because teammgrd applies the CONFIG_DB change |
+| sonic-utilities | `show/interfaces/portchannel.py` | `show interfaces portchannel lacp-mode \| min-links \| fallback \| fast-rate`: show the values teamd is running with, read from STATE_DB |
+| sonic-mgmt-common | `translib/transformer/xfmr_lacp.go`, `models/yang/extensions/openconfig-lacp-deviation.yang` | `config/lacp-mode`, `config/fallback-timeout` and `state/fallback-timeout`, mapped to `active`, `fallback_timeout` and `runner.fallback_timeout`. Implemented in sonic-mgmt-common#298 and described here because they need the runtime update to take effect without a recreate |
 
 Out of scope:
 
@@ -123,7 +136,8 @@ This design builds on:
 6. `fallback_timeout` keeps its value while fallback is disabled, and is used
    again when fallback is re-enabled.
 7. The running values are visible in STATE_DB (`LAG_TABLE`), including
-   `runner.min_ports`.
+   `runner.min_ports`, and through `show interfaces portchannel` subcommands
+   for each option ([7.5.1](#751-show-commands)).
 8. The fields can be changed through CONFIG_DB, GCU, the CLI and the management
    framework (REST / gNMI).
 
@@ -212,10 +226,12 @@ disabled.
 
 ### 7.2 teamd LACP runner (libteam patch)
 
-A new patch, `0023-libteam-Add-runtime-LACP-runner-option-setters.patch`, is
-added on top of the fallback patches from SONiC#2558. It adds a `.setter` to
-the existing `lacp_state_vals` entries, and a new `runner.min_ports` entry with
-a getter and a setter. The options can then be changed with:
+A new patch, `0024-libteam-Add-runtime-LACP-runner-option-setters.patch`, is
+added on top of the fallback patches from SONiC#2558 (`0020`, `0022`) and the
+teamd serviceability patch (`0023`). It adds a `.setter` to the existing
+`active`, `fast_rate`, `fallback` and `fallback_timeout` entries of
+`lacp_state_vals`, and a setter for `runner.min_ports`, which `0023` exposes as
+a state value. The options can then be changed with:
 
 ```
 teamdctl <lag> state item set runner.<option> <value>
@@ -346,7 +362,63 @@ The commands:
 - reject `fallback false --fallback-timeout <n>`, and `fallback-timeout` on a
   PortChannel without `fallback` configured.
 
-The existing `config portchannel add` options are unchanged.
+The existing `config portchannel add` options are unchanged. As in the fallback
+timeout design ([SONiC#2558](https://github.com/sonic-net/SONiC/pull/2558)),
+`--fallback-timeout` is valid only with `--fallback true`. That design enforces
+the rule through the `when` condition of `fallback_timeout` in the YANG model.
+This design relaxes that condition (see [7.1](#71-config_db-and-yang)), so the
+CLI checks it as well: `add --fallback-timeout` without `--fallback true` fails
+with `--fallback-timeout requires --fallback true`, and nothing is written.
+
+#### 7.5.1 Show commands
+
+`show interfaces portchannel` changes from a command to a command group. Without
+a subcommand it behaves as before (the summary of port channels). The new
+subcommands show one option each, for all PortChannels or for the one that is
+given:
+
+| Command | STATE_DB field (`LAG_TABLE`) | Output column |
+|---------|------------------------------|---------------|
+| `show interfaces portchannel lacp-mode [<lag>]` | `runner.active` | `LACP Mode` (`active` / `passive`) |
+| `show interfaces portchannel min-links [<lag>]` | `runner.min_ports` | `Min Links` |
+| `show interfaces portchannel fallback [<lag>]` | `runner.fallback`, `runner.fallback_timeout` | `Fallback`, `Fallback Timeout` (seconds) |
+| `show interfaces portchannel fast-rate [<lag>]` | `runner.fast_rate` | `Fast Rate` |
+
+The values are read from STATE_DB, which `tlm_teamd` fills from the running
+teamd ([7.4](#74-state_db-and-telemetry-tlm_teamd)). They are not read from
+CONFIG_DB. After a `config portchannel` change, the show command therefore
+shows the value teamd is using, and a change that teammgrd has not applied
+(for example, a failed update that is being retried) is visible as the old
+value. A PortChannel that is in CONFIG_DB but has no `LAG_TABLE` entry (for
+example, teamd is not running) is shown as `N/A`. A subcommand with the name of
+a PortChannel that is not in CONFIG_DB fails with
+`No such PortChannel interface: <lag>`. The commands support `-n/--namespace`
+and `-d/--display` as the summary does, and collect the values of every
+namespace on a multi-ASIC system.
+
+Example:
+
+```
+admin@sonic:~$ show interfaces portchannel fallback
+PortChannel    Fallback      Fallback Timeout
+-------------  ----------  ------------------
+PortChannel1   true                        70
+PortChannel2   false                        0
+admin@sonic:~$ show interfaces portchannel lacp-mode PortChannel1
+PortChannel    LACP Mode
+-------------  -----------
+PortChannel1   active
+```
+
+Relation to the `show portchannel` command of the fallback timeout design
+([SONiC#2558](https://github.com/sonic-net/SONiC/pull/2558),
+[sonic-utilities#4971](https://github.com/sonic-net/sonic-utilities/pull/4971)):
+that command is generated from the `sonic-portchannel` YANG model and lists the
+PortChannel configuration in CONFIG_DB (`FALLBACK`, `FALLBACK TIMEOUT`,
+`FAST RATE`, and others). It shows what is configured. The commands above show
+what teamd is running with. They do not replace each other: with runtime
+updates the two can differ for a moment, or for as long as a change cannot be
+applied, and the difference is the information the operator needs.
 
 ### 7.6 Management framework (sonic-mgmt-common)
 
@@ -379,9 +451,11 @@ Set rules:
 `active` and `fallback_timeout` are added to the PORTCHANNEL fields owned by the
 LACP transformer, so a DELETE of `config` removes them as well.
 
-The deviations that marked `config/lacp-mode`, `config/fallback-timeout` and
-`state/fallback-timeout` as not supported are removed from
-`openconfig-lacp-deviation.yang`.
+`config/lacp-mode`, `config/fallback-timeout` and `state/fallback-timeout` are
+supported by [sonic-mgmt-common#298](https://github.com/sonic-net/sonic-mgmt-common/pull/298)
+and are not listed in `openconfig-lacp-deviation.yang`. The OpenConfig LACP HLD
+([SONiC#2664](https://github.com/sonic-net/SONiC/pull/2664)) lists the
+remaining deviations (system priority only).
 
 `config/fallback-timeout` reports the configured value, also while fallback is
 disabled. `state/fallback-timeout` reports the value teamd uses, so it is not
@@ -413,9 +487,17 @@ admin@sonic:~$ sudo config portchannel min-links PortChannel0001 2
 admin@sonic:~$ sudo config portchannel fallback PortChannel0001 false
 ```
 
-The running values can be checked with the existing commands
-(`show interfaces portchannel` for the activity mode, `teamdctl <lag> state dump`
-and STATE_DB for all values).
+The running values can be checked with:
+
+```
+show interfaces portchannel lacp-mode [<portchannel_name>]
+show interfaces portchannel min-links [<portchannel_name>]
+show interfaces portchannel fallback [<portchannel_name>]
+show interfaces portchannel fast-rate [<portchannel_name>]
+```
+
+(see [7.5.1](#751-show-commands)), or with `teamdctl <lag> state dump` and
+STATE_DB.
 
 ### 8.2 config_db.json and GCU
 
@@ -472,8 +554,12 @@ PATCH /restconf/data/openconfig-lacp:lacp/interfaces/interface=PortChannel0001/c
   `Set runner.<option>=<value> on port channel <lag>`, and every failure at
   ERROR level (`... will retry`). A recreate is logged as
   `teamd for <lag> is not running, recreating LAG`.
+- `show interfaces portchannel lacp-mode | min-links | fallback | fast-rate`
+  show the running values from STATE_DB. If a value shown there differs from
+  CONFIG_DB, teammgrd has not applied the change yet: check its log for the
+  retry message.
 - `teamdctl <lag> state dump` and `teamdctl <lag> state item get runner.<option>`
-  show the running values.
+  show the running values directly from teamd.
 - `redis-cli -n 6 HGETALL "LAG_TABLE|<lag>"` shows `runner.active`,
   `runner.min_ports`, `runner.fallback`, `runner.fallback_timeout` and
   `runner.fast_rate`.
@@ -513,6 +599,10 @@ PATCH /restconf/data/openconfig-lacp:lacp/interfaces/interface=PortChannel0001/c
    gone ([7.3.2](#732-recovery)).
 5. The OpenConfig `fallback-timeout` leaf can only be set while fallback is
    enabled; the CLI also accepts it while fallback is `false`.
+6. The `show interfaces portchannel` option commands read STATE_DB, which
+   `tlm_teamd` updates from the teamd state. A value can lag behind a
+   `config portchannel` change until `tlm_teamd` has refreshed it, and is `N/A`
+   while the PortChannel has no `LAG_TABLE` entry.
 
 ## 13. Dependencies
 
@@ -522,11 +612,14 @@ PATCH /restconf/data/openconfig-lacp:lacp/interfaces/interface=PortChannel0001/c
 | libteam fallback patches, YANG `fallback_timeout` (relaxed in this design) | [sonic-buildimage#30162](https://github.com/sonic-net/sonic-buildimage/pull/30162), [sonic-buildimage#30168](https://github.com/sonic-net/sonic-buildimage/pull/30168) |
 | teammgrd / tlm_teamd `fallback_timeout` | [sonic-swss#5015](https://github.com/sonic-net/sonic-swss/pull/5015) |
 | CLI `--fallback-timeout` | [sonic-utilities#4971](https://github.com/sonic-net/sonic-utilities/pull/4971) |
-| LACP activity mode HLD | [SONiC#2676](https://github.com/sonic-net/SONiC/pull/2676) |
+| teamd serviceability (libteam `0023`, `tlm_teamd` export of `runner.min_ports`, `show interfaces portchannel info`) | [sonic-swss#3779](https://github.com/sonic-net/sonic-swss/pull/3779), [sonic-utilities#3994](https://github.com/sonic-net/sonic-utilities/pull/3994), [sonic-buildimage#23380](https://github.com/sonic-net/sonic-buildimage/pull/23380) |
+| LACP activity mode HLD (CONFIG_DB `active`, YANG leaf, applied at PortChannel creation, `config portchannel add --lacp-mode`) | [SONiC#2676](https://github.com/sonic-net/SONiC/pull/2676) |
 | LACP activity mode implementation | [sonic-buildimage#31114](https://github.com/sonic-net/sonic-buildimage/pull/31114), [sonic-swss#5212](https://github.com/sonic-net/sonic-swss/pull/5212), [sonic-utilities#5119](https://github.com/sonic-net/sonic-utilities/pull/5119) |
 | OpenConfig LACP | [SONiC#2664](https://github.com/sonic-net/SONiC/pull/2664), [sonic-mgmt-common#298](https://github.com/sonic-net/sonic-mgmt-common/pull/298) |
 
-Merge order: the sonic-swss change depends on the libteam patch in
+Merge order: this design builds on the fallback timeout (SONiC#2558), teamd
+serviceability and LACP activity mode (SONiC#2676) changes, and is merged after
+them in each repository. The sonic-swss change depends on the libteam patch in
 sonic-buildimage. `tlm_teamd` requires every path in `values_store.h`, including
 the new `runner.min_ports`, to be present in the teamd state dump, and the
 teammgrd runtime path needs the new setters. The sonic-buildimage change must
@@ -559,6 +652,9 @@ sonic-swss VS tests can pass.
 | sonic-utilities | `test_disable_portchannel_fallback_keeps_timeout`, `test_reenable_portchannel_fallback_keeps_timeout`, `test_disable_portchannel_fallback_with_timeout_fails` | Disabling fallback keeps the timeout, re-enabling uses it again; a timeout with `false` is rejected |
 | sonic-utilities | `test_set_portchannel_fallback_timeout`, `test_set_portchannel_fallback_timeout_without_fallback`, `test_set_portchannel_fallback_timeout_while_fallback_disabled`, `test_set_portchannel_invalid_fallback_timeout` | Timeout update rules |
 | sonic-utilities | `test_set_lacp_option_on_non_existing_portchannel`, `test_set_lacp_option_with_invalid_portchannel_name`, `test_set_lacp_option_yang_validation_failure` | Error handling for all commands |
+| sonic-utilities | `test_add_portchannel_with_fallback_timeout_without_fallback_true`, `test_add_portchannel_with_fallback_timeout_and_fallback_true_any_case` | `config portchannel add --fallback-timeout` is rejected, and writes nothing, unless `--fallback` is `true` (any case); with `true` the timeout is written |
+| sonic-utilities | `test_show_portchannel_runtime_option` (`lacp-mode`, `min-links`, `fallback`, `fast-rate`) | Column headers and values come from STATE_DB `LAG_TABLE`; all PortChannels are listed, a PortChannel without a `LAG_TABLE` entry is `N/A`; a PortChannel name shows only that row |
+| sonic-utilities | `test_show_portchannel_runtime_option_non_existing` | A PortChannel that is not in CONFIG_DB fails with `No such PortChannel interface` |
 | sonic-mgmt-common | `Test_openconfig_lacp_config_lacp_mode` | GET default `ACTIVE`; SET `PASSIVE` / `ACTIVE` writes `active` |
 | sonic-mgmt-common | `Test_openconfig_lacp_config_fallback_set` | Enabling fallback writes the default timeout; disabling keeps it |
 | sonic-mgmt-common | `Test_openconfig_lacp_config_fallback_timeout` | Timeout rejected without fallback and out of range; set and get with fallback; disabling fallback keeps the timeout; re-enabling keeps it |
@@ -592,3 +688,6 @@ member OID did not change.
 | 9 | LAG up | Same changes through `config apply-patch` | Same results as through the CLI |
 | 10 | Changes applied | Warm reboot | LAG stays up with the updated values |
 | 11 | LAG up with members | Kill teamd for the LAG, then `fast-rate true` | LAG is recreated with fast rate and its members are added again |
+| 12 | LAG up | Each `config portchannel` command, then the matching `show interfaces portchannel <option> <lag>` | The show command shows the new value without a recreate; it matches `teamdctl <lag> state item get runner.<option>`; the teamd PID is unchanged |
+| 13 | Two PortChannels with different values | `show interfaces portchannel <option>` without a name | One row for each PortChannel with its own value |
+| 14 | PortChannel in CONFIG_DB without a running teamd | `show interfaces portchannel <option>` | The PortChannel is shown as `N/A` |
