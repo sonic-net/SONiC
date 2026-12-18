@@ -1,7 +1,7 @@
 # OpenConfig Model Support for SONiC Syslog TLS
 
 # High Level Design Document
-#### Rev 0.3
+#### Rev 0.4
 
 # Table of Contents
  * [List of Tables](#list-of-tables)
@@ -26,9 +26,8 @@
  * [3.2 DB Changes](#32-db-changes)
  * [4 OpenConfig to SONiC Mapping Table](#4-openconfig-to-sonic-mapping-table)
  * [4.1 Remote-Server TLS Leaves](#41-remote-server-tls-leaves)
- * [4.2 Global Source Interface](#42-global-source-interface)
- * [4.3 Existing Remote-Server Leaves](#43-existing-remote-server-leaves)
- * [4.4 Unsupported](#44-unsupported)
+ * [4.2 Existing Remote-Server Leaves](#42-existing-remote-server-leaves)
+ * [4.3 Unsupported](#43-unsupported)
  * [5 User Interface](#5-user-interface)
  * [5.1 Data Models](#51-data-models)
  * [5.2 REST API Support](#52-rest-api-support)
@@ -48,9 +47,10 @@ OpenConfig to SONiC mapping tables: [Section 4](#4-openconfig-to-sonic-mapping-t
 | 0.1 | 11/16/2026 | Malavika Unnikrishnan | Initial UMF mapping for OpenConfig syslog TLS |
 | 0.2 | 12/17/2026 | Malavika Unnikrishnan | Match the implementation: `transport-security` true writes `protocol=tls` and needs a profile and permitted peers; add `tls-permitted-peers` and the global `source-interface`; port, disable and DELETE rules; STATE_DB failure reasons; native profile ID rules |
 | 0.3 | 12/17/2026 | Malavika Unnikrishnan | Match the reviewed implementation: port rules on enable and disable, `oper-transport-security` in `openconfig-system-ext` (google-pins-system removed), whole-server ON_CHANGE, extension definition and typed mapping tables, gNMI/host contract, differences from the community design |
+| 0.4 | 12/17/2026 | Malavika Unnikrishnan | Address review: remove the global logging `source-interface` (per-server `source-address` covers it); rename `oper-transport-security` to `transport-security-status` with a typedef in its own grouping, report a server without TLS as `DISABLED` and omit the leaf until rsyslog records an outcome; drop `length "1..max"` from `tls-permitted-peers`; `config/transport-security` reports the client flag and `state/transport-security` the effective value; `selectors` and `state` are subtrees with their own ON_CHANGE handling, with no translib framework change |
 
 # About this Manual
-This document is the UMF increment to [OpenConfig_System.md](OpenConfig_System.md) logging. It maps OpenConfig syslog TLS leaves on a remote server onto CONFIG_DB / STATE_DB `SYSLOG_SERVER`, and the global logging `source-interface` onto `SYSLOG_CONFIG|GLOBAL`.
+This document is the UMF increment to [OpenConfig_System.md](OpenConfig_System.md) logging. It maps OpenConfig syslog TLS leaves on a remote server onto CONFIG_DB / STATE_DB `SYSLOG_SERVER`.
 
 Certificate delivery, the rsyslog renderer, and CLI are described only as far as the mapping depends on them ([Section 2](#2-functionality)).
 
@@ -72,7 +72,7 @@ OpenConfig xpath root:
 | [sonic-net/sonic-gnmi#905](https://github.com/sonic-net/sonic-gnmi/pull/905), [sonic-net/sonic-buildimage#31794](https://github.com/sonic-net/sonic-buildimage/pull/31794) | Community gNSI Certz named profiles and the gNMI container mounts |
 
 # Scope
-- **In scope:** REST and gNMI Get, Set, Delete, and Subscribe for `transport-security`, `tls-profile-id`, `tls-permitted-peers`, operational `oper-transport-security` on a remote-server list entry, and the global logging `source-interface`.
+- **In scope:** REST and gNMI Get, Set, Delete, and Subscribe for `transport-security`, `tls-profile-id`, `tls-permitted-peers`, and operational `transport-security-status` on a remote-server list entry.
 - **Also in scope:** how TLS changes the existing `remote-port` default, a TLS disable, and DELETE of the remote-server `config` container.
 - **Out of scope:** host, VRF and selector mapping already in OpenConfig_System.md; gNSI Certz profile installation beyond the contract in [Section 2.2](#22-profile-delivery-contract); the native rsyslog renderer; CLI.
 - Attributes added to the OpenConfig logging tree:
@@ -81,10 +81,6 @@ OpenConfig xpath root:
 module: openconfig-system (+ openconfig-system-logging, openconfig-system-ext)
   +--rw system
      +--rw logging
-        +--rw oc-sys-ext:config
-        |  +--rw oc-sys-ext:source-interface?            string
-        +--ro oc-sys-ext:state
-        |  +--ro oc-sys-ext:source-interface?            string
         +--rw remote-servers
            +--rw remote-server* [host]
               +--rw config
@@ -95,10 +91,10 @@ module: openconfig-system (+ openconfig-system-logging, openconfig-system-ext)
                  +--ro transport-security?               boolean
                  +--ro tls-profile-id?                   string
                  +--ro oc-sys-ext:tls-permitted-peers?   string
-                 +--ro oc-sys-ext:oper-transport-security?   enumeration
+                 +--ro oc-sys-ext:transport-security-status?   transport-security-status-type
 ```
 
-`transport-security` and `tls-profile-id` are the public `openconfig-system-logging` leaves (revision 2024-08-20). `tls-permitted-peers`, `oper-transport-security` and `source-interface` have no public OpenConfig leaf; they are SONiC extensions in `openconfig-system-ext` ([Section 3.1.5](#315-openconfig-extensions)).
+`transport-security` and `tls-profile-id` are the public `openconfig-system-logging` leaves (revision 2024-08-20). `tls-permitted-peers` and `transport-security-status` have no public OpenConfig leaf; they are SONiC extensions in `openconfig-system-ext` ([Section 3.1.5](#315-openconfig-extensions)).
 
 # Definition/Abbreviation
 ### Table 1: Abbreviations
@@ -118,14 +114,14 @@ module: openconfig-system (+ openconfig-system-logging, openconfig-system-ext)
 4. `tls-profile-id` and `tls-permitted-peers` are accepted only while TLS is on, in the same request or in the stored row.
 5. `transport-security` false, or DELETE of the leaf, turns TLS off: it clears `protocol=tls`, the profile and the peers. A native `tcp` or `udp` protocol is kept.
 6. Enabling TLS without `remote-port` leaves `port` unset, so the renderer uses 6514. Disabling TLS moves a stored 6514 back to 514 unless `remote-port` is sent in the same request ([Section 3.1.3](#313-port-rules)).
-7. Report the applied outcome on `openconfig-system-ext:oper-transport-security` from STATE_DB.
-8. Map the global logging `source-interface` to `SYSLOG_CONFIG|GLOBAL.source_interface`.
+7. Report the applied outcome on `openconfig-system-ext:transport-security-status` from STATE_DB.
+8. The source of syslog traffic is set per server with `source-address`. The native global `SYSLOG_CONFIG|GLOBAL.source_interface` stays CLI-only; OpenConfig has no global logging source leaf.
 
 ## 1.2 Design Overview
-Field transformers and a post-transformer on the existing `SYSLOG_SERVER` remote-server list. No new Redis table. Code is in `sonic-mgmt-common`: `xfmr_system_logging_tls.go`, annotations in `openconfig-system-annotation.json`, and the YANG listed in [Section 5.1](#51-data-models).
+Field transformers, a post-transformer, and subtree transformers for `state` and `selectors` on the existing `SYSLOG_SERVER` remote-server list. No new Redis table. Code is in `sonic-mgmt-common`: `xfmr_system_logging_tls.go`, annotations in `openconfig-system-annotation.json`, and the YANG listed in [Section 5.1](#51-data-models).
 
 # 2 Functionality
-A controller enables TLS on a remote syslog server by sending `transport-security` true together with a Certz profile ID and the permitted peer names. GET of `transport-security` returns what was requested. GET of `oper-transport-security` returns whether rsyslog actually applied TLS, and if not, the closest reason.
+A controller enables TLS on a remote syslog server by sending `transport-security` true together with a Certz profile ID and the permitted peer names. GET of `transport-security` returns what was requested. GET of `transport-security-status` returns whether rsyslog actually applied TLS, and if not, the closest reason.
 
 ## 2.1 Dependencies
 The mapping writes intent only. These native pieces act on it:
@@ -166,10 +162,11 @@ Same UMF path as other `openconfig-system` logging leaves.
 |----------|------|
 | `openconfig-system-annotation.json` | Field bindings on remote-server config/state and logging config/state |
 | `openconfig-system-logging.yang` | `transport-security`, `tls-profile-id` (public 2024-08-20 revision) |
-| `openconfig-system-ext.yang` | `tls-permitted-peers`, `oper-transport-security`, global logging `config`/`state` `source-interface` |
-| `xfmr_system_logging_tls.go` | YangToDb / DbToYang for the TLS leaves and the oper leaf; post-transformer for the merged-row rules, port handling, disable, and config DELETE |
-| `xfmr_system.go` | Selector key transformer reads the server entry when an ON_CHANGE notification has no prefetched data |
-| `subscribe_req_xlate.go` | Treats a child list annotated with its parent's table like a container, so `selectors/selector` does not block a whole-server subscription |
+| `openconfig-system-ext.yang` | `tls-permitted-peers`, `transport-security-status` |
+| `xfmr_system_logging_tls.go` | YangToDb / DbToYang for the TLS config leaves; `remote-server/state` subtree (CONFIG_DB and STATE_DB) with its ON_CHANGE handler; post-transformer for the merged-row rules, port handling, disable, and config DELETE |
+| `xfmr_system.go` | `remote-server/selectors` subtree with its ON_CHANGE handler |
+
+The translib framework is unchanged; the syslog-specific ON_CHANGE behaviour is in the subtree handlers.
 
 ### 3.1.2 Mapping Rules and Exceptions
 | Rule | Detail |
@@ -181,7 +178,7 @@ Same UMF path as other `openconfig-system` logging leaves.
 | Replace that disables | A PUT of the server or an ancestor that turns TLS off keeps native-only fields (for example a `tcp` protocol) and drops `severity` unless the request sends selectors. A PUT of only `config` keeps the sibling selectors. |
 | Delete profile or peers | Rejected while TLS is on; disable TLS first. |
 | Config container DELETE | DELETE of `remote-server[host]/config` removes the whole `SYSLOG_SERVER|<host>` row. |
-| GET of intent | `true` when `protocol=tls`; otherwise the `transport_security` flag when set; otherwise absent. `protocol=udp` alone is not reported as `false`. |
+| GET of intent | `config/transport-security` returns the `transport_security` flag a client wrote, or is absent. `state/transport-security` returns the effective value: `true` when `protocol=tls`, otherwise the flag when set, otherwise absent. `protocol=udp` alone is not reported as `false`. |
 | Profiles | `tls-profile-id` names a gNSI Certz profile. UMF stores the name; it does not install certificates. |
 
 ### 3.1.3 Port Rules
@@ -214,21 +211,21 @@ Community sonic-mgmt-common#296 keeps the stored port on disable ([Section 8](#8
 | `NONE` | TLS not requested, or applied |
 | `NO_PROFILE` | TLS requested without `tls_profile_id` |
 | `NO_PERMITTED_PEERS` | TLS requested without `tls_permitted_peers` |
-| `NO_CERTIFICATE` | `/etc/sonic/ssl-certs/<tls_profile_id>/` has no `ca-bundle.pem`, or has only one of `cert.pem` and `key.pem` |
+| `NO_CERTIFICATE` | `/etc/sonic/ssl-certs/<tls_profile_id>/` has no `ca-bundle.pem`, has only one of `cert.pem` and `key.pem`, or one of them is a dangling link |
 | `RSYSLOG_APPLY_FAILED` | The profile is usable but rsyslog did not come up with the new configuration |
 
-`openconfig-system-ext:oper-transport-security` keeps the four values of the Google PINS leaf `pins-oper-transport-security` (`NONE`, `ENABLED`, `NO_CERTIFICATE`, `INVALID_CERTIFICATE`), so a PINS client maps it one to one. The leaf is defined in the vendor-neutral `openconfig-system-ext`; `google-pins-system.yang` is no longer used. The native reasons map onto the closest value:
+`openconfig-system-ext:transport-security-status` has the type `transport-security-status-type` (`DISABLED`, `ENABLED`, `NO_CERTIFICATE`, `INVALID_CERTIFICATE`). It follows the Google PINS leaf `pins-oper-transport-security`, with `NONE` renamed `DISABLED`; `google-pins-system.yang` is not used. The native reasons map onto the closest value:
 
-| STATE_DB | `oper-transport-security` |
-|----------|---------------------------|
+| STATE_DB | `transport-security-status` |
+|----------|-----------------------------|
 | No row, or no `transport_security` and no `protocol=tls` | leaf omitted |
-| `transport_security` false | `NONE` |
+| `transport_security` false | `DISABLED` |
 | `applied_transport_security` true | `ENABLED` |
-| Requested, `failure_reason` empty or `NONE` | `NONE` |
+| Requested, `failure_reason` empty or `NONE` (rsyslog has not recorded an outcome) | leaf omitted |
 | `failure_reason` `NO_CERTIFICATE`, `NO_PROFILE`, `NO_PERMITTED_PEERS` | `NO_CERTIFICATE` |
 | `failure_reason` `INVALID_CERTIFICATE`, `RSYSLOG_APPLY_FAILED` or any other value | `INVALID_CERTIFICATE` |
 
-A parent GET of `remote-server` prefetches only CONFIG_DB, so the transformer reads the STATE_DB entry itself.
+`remote-server/state` is a subtree transformer, so it reads both the CONFIG_DB and the STATE_DB entry itself.
 
 ### 3.1.5 OpenConfig Extensions
 SONiC augments the OpenConfig logging tree using `openconfig-system-ext.yang`. `transport-security` and `tls-profile-id` are base `openconfig-system-logging` leaves and are not extensions.
@@ -244,39 +241,18 @@ Extension leaf DB mappings are documented in [Section 4](#4-openconfig-to-sonic-
 
 | OpenConfig YANG Node | Data type | Notes |
 |----------------------|-----------|-------|
-| **logging/config** (extension container) | | |
-| source-interface | string | |
-| **logging/state** (extension container) | | |
-| source-interface | string | GET symmetry with config |
 | **logging/remote-servers/remote-server/config** | | |
 | tls-permitted-peers | string (pattern) | Required with TLS, rejected without it |
 | **logging/remote-servers/remote-server/state** | | |
 | tls-permitted-peers | string (pattern) | GET symmetry with config |
-| oper-transport-security | enumeration | `NONE`, `ENABLED`, `NO_CERTIFICATE`, `INVALID_CERTIFICATE` |
+| transport-security-status | transport-security-status-type | `DISABLED`, `ENABLED`, `NO_CERTIFICATE`, `INVALID_CERTIFICATE` |
 
 Extension definition (logging augments only):
 
 ```yang
-grouping logging-source-interface {
-  leaf source-interface {
-    type string;
-  }
-}
-
-augment "/oc-sys:system/oc-sys:logging" {
-  container config {
-    uses logging-source-interface;
-  }
-  container state {
-    config false;
-    uses logging-source-interface;
-  }
-}
-
 grouping logging-remote-tls-peers {
   leaf tls-permitted-peers {
     type string {
-      length "1..max";
       pattern '\s*(\*\.)?[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?\s*'
             + '(,\s*(\*\.)?[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?\s*)*';
     }
@@ -287,26 +263,32 @@ augment "/oc-sys:system/oc-sys:logging/oc-sys:remote-servers/oc-sys:remote-serve
   uses logging-remote-tls-peers;
 }
 
+typedef transport-security-status-type {
+  type enumeration {
+    enum DISABLED;
+    enum ENABLED;
+    enum NO_CERTIFICATE;
+    enum INVALID_CERTIFICATE;
+  }
+}
+
+grouping logging-remote-tls-status {
+  leaf transport-security-status {
+    type transport-security-status-type;
+  }
+}
+
 augment "/oc-sys:system/oc-sys:logging/oc-sys:remote-servers/oc-sys:remote-server/oc-sys:state" {
   uses logging-remote-tls-peers;
-
-  leaf oper-transport-security {
-    type enumeration {
-      enum NONE;
-      enum ENABLED;
-      enum NO_CERTIFICATE;
-      enum INVALID_CERTIFICATE;
-    }
-  }
+  uses logging-remote-tls-status;
 }
 ```
 
-Descriptions and the `oc-ext:posix-pattern` of `tls-permitted-peers` are omitted here; see the module.
+Descriptions and the `oc-ext:posix-pattern` of `tls-permitted-peers` are omitted here; see the module. The pattern already requires at least one name, so the leaf has no `length`.
 
 ## 3.2 DB Changes
 No new tables.
 - CONFIG_DB `SYSLOG_SERVER`: UMF reads and writes `transport_security`, `protocol`, `tls_profile_id`, `tls_permitted_peers`, and `port`.
-- CONFIG_DB `SYSLOG_CONFIG|GLOBAL`: UMF reads and writes `source_interface`. The logging `config` and `messages/config` containers do not own the table, so deleting one field keeps the others.
 - STATE_DB `SYSLOG_SERVER`: UMF reads `transport_security`, `applied_transport_security` and `failure_reason`.
 
 # 4 OpenConfig to SONiC Mapping Table
@@ -323,34 +305,26 @@ Key notation:
 |----------------------|-----------|------|---------|-------------|-------|
 | **remote-servers/remote-server** | | | CONFIG_DB | SYSLOG_SERVER | key `sys_logging_remote_server_key_xfmr`; Redis key = `host` |
 | **remote-servers/remote-server/config** | | | | | DELETE removes the whole row |
-| transport-security | | boolean | CONFIG_DB | SYSLOG_SERVER:transport_security, SYSLOG_SERVER:protocol | `sys_logging_transport_security_xfmr`; true also writes `protocol=tls`; rules in [3.1.2](#312-mapping-rules-and-exceptions) and [3.1.3](#313-port-rules) |
+| transport-security | | boolean | CONFIG_DB | SYSLOG_SERVER:transport_security, SYSLOG_SERVER:protocol | `sys_logging_transport_security_xfmr`; true also writes `protocol=tls`; GET returns `transport_security` only; rules in [3.1.2](#312-mapping-rules-and-exceptions) and [3.1.3](#313-port-rules) |
 | tls-profile-id | | string | CONFIG_DB | SYSLOG_SERVER:tls_profile_id | `sys_logging_tls_profile_id_xfmr`; needs TLS on; native YANG validates the ID |
 | tls-permitted-peers | Yes | string | CONFIG_DB | SYSLOG_SERVER:tls_permitted_peers | `sys_logging_tls_permitted_peers_xfmr`; needs TLS on; entries trimmed |
-| **remote-servers/remote-server/state** | | | | | |
-| transport-security | | boolean | CONFIG_DB | SYSLOG_SERVER:transport_security, SYSLOG_SERVER:protocol | same transformer; `true` when `protocol=tls` |
-| tls-profile-id | | string | CONFIG_DB | SYSLOG_SERVER:tls_profile_id | direct field mapping |
-| tls-permitted-peers | Yes | string | CONFIG_DB | SYSLOG_SERVER:tls_permitted_peers | direct field mapping |
-| oper-transport-security | Yes | enumeration | STATE_DB | SYSLOG_SERVER:applied_transport_security, SYSLOG_SERVER:failure_reason, SYSLOG_SERVER:transport_security | `sys_logging_oper_transport_security_xfmr`; GET only; [3.1.4](#314-operational-transport-security) |
+| **remote-servers/remote-server/state** | | | CONFIG_DB, STATE_DB | SYSLOG_SERVER | subtree `sys_logging_remote_server_state_xfmr`, which also handles ON_CHANGE |
+| transport-security | | boolean | CONFIG_DB | SYSLOG_SERVER:transport_security, SYSLOG_SERVER:protocol | `true` when `protocol=tls` |
+| tls-profile-id | | string | CONFIG_DB | SYSLOG_SERVER:tls_profile_id | |
+| tls-permitted-peers | Yes | string | CONFIG_DB | SYSLOG_SERVER:tls_permitted_peers | |
+| transport-security-status | Yes | transport-security-status-type | STATE_DB | SYSLOG_SERVER:applied_transport_security, SYSLOG_SERVER:failure_reason, SYSLOG_SERVER:transport_security | GET only; [3.1.4](#314-operational-transport-security) |
 
-## 4.2 Global Source Interface
+## 4.2 Existing Remote-Server Leaves
 
-| OpenConfig YANG Node | Extension | Type | DB Name | Table:Field | Notes |
-|----------------------|-----------|------|---------|-------------|-------|
-| **config** | Yes | | CONFIG_DB | SYSLOG_CONFIG | key `GLOBAL`; not table owner, other `GLOBAL` fields are kept |
-| source-interface | Yes | string | CONFIG_DB | SYSLOG_CONFIG:source_interface | |
-| **state** | Yes | | CONFIG_DB | SYSLOG_CONFIG | key `GLOBAL` |
-| source-interface | Yes | string | CONFIG_DB | SYSLOG_CONFIG:source_interface | GET symmetry with config |
+Host, source-address, network-instance and selectors remain as in OpenConfig_System.md (`server_address`, `source`, `vrf`, facility/severity). `selectors` is a subtree, `sys_logging_selectors_xfmr`, with its own ON_CHANGE handling ([5.3](#53-gnmi-support)). `remote-port` (`oc-inet:port-number`) maps to `SYSLOG_SERVER:port` as before, with the TLS rules in [3.1.3](#313-port-rules).
 
-## 4.3 Existing Remote-Server Leaves
-
-Host, source-address, network-instance and selectors remain as in OpenConfig_System.md (`server_address`, `source`, `vrf`, facility/severity). `remote-port` (`oc-inet:port-number`) maps to `SYSLOG_SERVER:port` as before, with the TLS rules in [3.1.3](#313-port-rules).
-
-## 4.4 Unsupported
+## 4.3 Unsupported
 | Item | Result |
 |------|--------|
 | OpenConfig ssl-profile / a CONFIG_DB profile table | not modeled; profiles are gNSI Certz profiles named by `tls-profile-id` |
 | Deriving permitted peers from the host | not done; `tls-permitted-peers` is required |
 | `tls-profile-id` `gnxi` | rejected by the native YANG |
+| Global logging source interface | not modeled; use per-server `source-address`. The native `SYSLOG_CONFIG` `GLOBAL` key field `source_interface` is CLI-only |
 | CRL bundle on a named Certz profile | rejected by gNSI Certz with `Unimplemented` until MIGSOFTWAR-55034 |
 
 # 5 User Interface
@@ -358,7 +332,7 @@ Host, source-address, network-instance and selectors remain as in OpenConfig_Sys
 | Model | Source | Purpose |
 |-------|--------|---------|
 | openconfig-system-logging.yang | sonic-mgmt-common | `transport-security`, `tls-profile-id` |
-| openconfig-system-ext.yang | sonic-mgmt-common | `tls-permitted-peers`, `oper-transport-security`, global `source-interface` |
+| openconfig-system-ext.yang | sonic-mgmt-common | `tls-permitted-peers`, `transport-security-status` |
 | openconfig-system-annotation.json | sonic-mgmt-common | UMF bindings |
 | sonic-syslog.yang | sonic-buildimage | native `SYSLOG_SERVER` validation |
 
@@ -387,21 +361,19 @@ PATCH /restconf/data/openconfig-system:system/logging/remote-servers/remote-serv
 
 Result: `transport_security=false`; `protocol`, `tls_profile_id` and `tls_permitted_peers` are removed; port 6514 becomes 514. A `config` PATCH with `"transport-security": false` gives the same result; adding `"remote-port": 6514` keeps 6514.
 
-GET oper:
+GET status:
 
 ```
-GET /restconf/data/openconfig-system:system/logging/remote-servers/remote-server=<host>/state/openconfig-system-ext:oper-transport-security
+GET /restconf/data/openconfig-system:system/logging/remote-servers/remote-server=<host>/state/openconfig-system-ext:transport-security-status
 ```
 
 ## 5.3 gNMI Support
-Get, Set, Delete, and Subscribe on the leaves in [Section 4.1](#41-remote-server-tls-leaves) and [Section 4.2](#42-global-source-interface).
+Get, Set, Delete, and Subscribe on the leaves in [Section 4.1](#41-remote-server-tls-leaves).
 
-ON_CHANGE is supported on `remote-servers`, a whole `remote-server`, its `config`, `state` and `selectors`, and their CONFIG_DB leaves. For `remote-servers` and `remote-server`, translib treats `selectors/selector`, which is annotated with its parent's `SYSLOG_SERVER` table, like a container, and the selector key transformer reads the server entry when the notification has no prefetched data.
-
-ON_CHANGE limitations:
-- `transport-security` watches `transport_security`. A native change only to `protocol` (to or from `tls`) changes the reported value without an ON_CHANGE notification.
-- `oper-transport-security` has no ON_CHANGE source: a change only in STATE_DB is not notified until MIGSOFTWAR-54699. Use SAMPLE or GET.
-- A `severity` change notifies the new selector but does not report deletion of the old one.
+ON_CHANGE is supported on `remote-servers`, a whole `remote-server`, its `config`, `state` and `selectors`, and their leaves.
+- `config` leaves are field mappings on CONFIG_DB `SYSLOG_SERVER`, notified by translib.
+- `state` is a subtree. Its handler watches the CONFIG_DB and STATE_DB `SYSLOG_SERVER|<host>` rows and sends each `state` leaf whose value changed, including `transport-security` when only `protocol` changes. When `transport-security-status` is no longer reported, it sends a delete for the leaf.
+- `selectors` is a subtree. A `severity` change sends the old `selector[facility][severity]` as deleted and the new selector as a whole instance, with its `config` and `state`.
 
 # 6 Error Handling
 | Condition | Result |
@@ -416,7 +388,7 @@ ON_CHANGE limitations:
 | Non-boolean `transport-security` | `Invalid transport-security value` |
 | `tls-profile-id` `gnxi`, starting with `.`, longer than 64 characters, or with other characters | rejected by CVL (native YANG) |
 | Native `transport_security` true with `protocol` `tcp` or `udp` | rejected by CVL; every OpenConfig enable writes `protocol=tls` |
-| Oper GET before `rsyslog-config` has written STATE_DB | leaf omitted |
+| `transport-security-status` GET before `rsyslog-config` has recorded an outcome | leaf omitted |
 
 Error strings follow the sonic-mgmt-common#296 wording.
 
@@ -429,9 +401,9 @@ Error strings follow the sonic-mgmt-common#296 wording.
 5. A server PUT that disables TLS and omits selectors drops `severity`; a `config` PUT keeps it.
 6. DELETE of `remote-server[host]/config` removes the row.
 7. GET of `transport-security` follows `protocol=tls`, then the flag; GET with no stored port omits `remote-port`.
-8. GET of `oper-transport-security` for each STATE_DB case in [3.1.4](#314-operational-transport-security).
-9. `source-interface` SET, GET and DELETE keep the other `SYSLOG_CONFIG|GLOBAL` fields.
-10. ON_CHANGE on `remote-server/config` and `remote-server/state` notifies each mapped field; ON_CHANGE on a whole `remote-server` and on `remote-servers` also notifies `severity`; `IsSubscribeSupported` reports ON_CHANGE for `remote-servers`, `remote-server`, `config`, `state` and `selectors`.
+8. GET of `transport-security-status` for each STATE_DB case in [3.1.4](#314-operational-transport-security).
+9. ON_CHANGE on `remote-server/config` and `remote-server/state` notifies each mapped field; a STATE_DB-only change notifies `transport-security-status`, and removing the outcome sends a delete. `IsSubscribeSupported` reports ON_CHANGE for `remote-servers`, `remote-server`, `config`, `state` and `selectors`.
+10. ON_CHANGE on a whole `remote-server` and on `remote-servers`: a `severity` change sends the old selector as deleted and the new selector complete with `facility` and `severity`.
 
 ## 7.2 Negative
 1. Enable without a profile, without peers, or without both is rejected and the row is unchanged (PATCH, leaf PUT, replace).
