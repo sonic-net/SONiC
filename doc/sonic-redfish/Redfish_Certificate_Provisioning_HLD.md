@@ -86,7 +86,7 @@ The Redfish service is configured through CONFIG_DB, in the same shape as the ot
 | `certs:ca_crt` | delivered CA certificate, used to verify client certificates | nothing is staged |
 | `certs:client_crt_cname` | trusted client certificate common names, comma separated | every common name is refused |
 
-The certificate paths have no built-in defaults: certificates are taken only from where CONFIG_DB says they are delivered. All three paths must be set; a partial entry is treated as unconfigured. With no `REDFISH|certs` entry nothing is staged: a unit that has never been provisioned serves bmcweb's self-signed certificate, and a unit provisioned before keeps serving the certificate it staged, because the guard checks the staged copy alone (see Secure mode). A CONFIG_DB read failure looks the same as unconfigured. Neither case blocks the container from starting, and an unset or invalid port never stops bmcweb from coming up.
+The certificate paths have no built-in defaults: certificates are taken only from where CONFIG_DB says they are delivered. All three paths must be set; a partial entry is treated as unconfigured. With no `REDFISH|certs` entry nothing is staged: a unit that has never been provisioned serves bmcweb's self-signed certificate, and a unit provisioned before keeps serving the certificate it staged, because the guard checks the staged copy alone (see Secure mode). A CONFIG_DB read failure looks the same as unconfigured. Neither case blocks the container from starting, and an unset or invalid port never stops bmcweb from coming up. A valid port that another process already uses does: `bmcweb-activate` exits on the `bind` error and bmcweb does not start.
 
 **What the `certs` paths mean here.** restapi and telemetry pass their certificate paths to the daemon as arguments, so configuration tells the daemon where to read. bmcweb's paths are compile-time and it accepts no certificate arguments, which is the reason this design exists at all: for Redfish the configured paths name where the provisioning agent *delivers* the files, and staging reshapes them into the locations bmcweb reads. The configuration surface matches the sibling services; the extra hop is internal. The server pair and the CA may be delivered into different directories, as in the example above, so the watcher derives the directories it watches from the configured paths.
 
@@ -190,9 +190,13 @@ The programs start in dependency order via `dependent_startup`:
 rsyslogd
   -> sonic-dbus-bridge
   -> stage-credentials (--once, runs and exits)
-       -> bmcweb (--guard, waits for stage-credentials to finish)
        -> credentials-watcher (--watch)
+
+sonic-dbus-bridge running + stage-credentials exited
+  -> bmcweb (--guard)
 ```
+
+`sonic-dbus-bridge` and `stage-credentials` both wait only for `rsyslogd`, so they start at the same time.
 
 `stage-credentials` must finish before bmcweb starts, so that a box that already has provisioned certs comes up with the real certificate on the very first bmcweb start. The watcher also waits for it, so the two never stage concurrently at boot.
 
@@ -233,11 +237,11 @@ Two properties matter:
 
 bmcweb reads certificates only at startup, so applying a change means restarting it. The watcher does this as stop, stage, start (`apply_and_bounce`) rather than a plain restart, so the new files are in place before the start passes through the guard, and bmcweb never starts against a set that is still being written (what a failure part-way through staging leaves behind is covered by the outcome contract above). bmcweb is always started again afterwards, even if staging failed, so a failed stage never leaves the service down.
 
-**Impact on in-flight requests.** bmcweb does not drain connections on shutdown, so a request in flight at the instant of the stop has its connection closed without a response; the client observes a transport error (connection reset), never an HTTP error status such as 500, because no bmcweb exists to produce one. Whether the operation took effect depends on how far processing got: a request whose response was already delivered completed normally, and one that never reached bmcweb did nothing, but a mutating request (for example a POST) caught mid-processing may have been applied without its response being delivered. This ambiguity is inherent to any dropped connection (a network failure mid-request has exactly the same property, and this design does not add a new failure mode) and the standard REST discipline applies: the client may simply reissue idempotent requests, while for non-idempotent actions it should confirm the outcome by reading the resource state before reissuing. Nothing retries on the client's behalf. During the window between stop and start, new connections are refused; the window is a few file operations plus bmcweb's startup, typically a couple of seconds, occurring once per rotation and identical to any bmcweb restart. Established token sessions survive the restart, because a rotation does not rewrite the persistent auth config; mTLS clients carry no session state at all (their identity is re-derived from the client certificate on each connection), so for them the restart costs only the TCP reconnect.
+**Impact on in-flight requests.** bmcweb does not drain connections on shutdown, so a request in flight at the instant of the stop has its connection closed without a response; the client observes a transport error (connection reset), never an HTTP error status such as 500, because no bmcweb exists to produce one. Whether the operation took effect depends on how far processing got: a request whose response was already delivered completed normally, and one that never reached bmcweb did nothing, but a mutating request (for example a POST) caught mid-processing may have been applied without its response being delivered. This ambiguity is inherent to any dropped connection (a network failure mid-request has exactly the same property, and this design does not add a new failure mode) and the standard REST discipline applies: the client may simply reissue idempotent requests, while for non-idempotent actions it should confirm the outcome by reading the resource state before reissuing. Nothing retries on the client's behalf. During the window between stop and start, new connections are refused; the window is a few file operations plus bmcweb's startup, typically a couple of seconds, occurring once per rotation and identical to any bmcweb restart. No session survives the restart. The container has no local accounts, so there are no token sessions, and an mTLS session ends with its connection, which the restart closes. An mTLS client carries no state of its own (its identity is re-derived from the client certificate on each connection), so for it the restart costs only the TCP reconnect.
 
 ## How mTLS is enforced
 
-Staging the CA is what turns client certificate authentication on. bmcweb's own authentication settings are left at their defaults, which already give the behaviour DSP0266 requires, and nothing writes bmcweb's persistent state file `/bmcweb_persistent_data.json`.
+Staging the CA is what turns client certificate authentication on. bmcweb's own authentication settings are left at their defaults, which already give the behaviour DSP0266 requires, and staging never writes bmcweb's persistent state file `/bmcweb_persistent_data.json`. bmcweb itself creates this file at its first start, when it stores a generated system UUID.
 
 The defaults that matter, in its `auth_config` block:
 
@@ -247,7 +251,7 @@ The defaults that matter, in its `auth_config` block:
 | `TLSStrict` | `false` | request a client certificate (verify_peer), but do not require one at the handshake |
 | `MTLSCommonNameParseMode` | `2` | take the client cert's CommonName as the session identity |
 
-bmcweb asks every client for a certificate and completes the handshake whether or not one is sent. A client that presents a certificate signed by the staged CA and valid for client authentication (clientAuth EKU) gets a session whose identity is the certificate's CN: it is what appears in sessions and logs, and it is what common name validation checks. A client that presents no certificate, or one the staged CA did not issue, completes the handshake with no session: the resources DSP0266 13.3.2 exempts from authentication (the service root `/redfish/v1`, `/redfish`, `$metadata` and `odata`) answer 200, and every other resource answers 401.
+bmcweb asks every client for a certificate and completes the handshake whether or not one is sent. A client that presents a certificate signed by the staged CA and usable for TLS client authentication gets a session whose identity is the certificate's CN: it is what appears in sessions and logs, and it is what common name validation checks. A client that presents no certificate, or one the staged CA did not issue, completes the handshake with no session: the resources DSP0266 13.3.2 exempts from authentication (the service root `/redfish/v1`, `/redfish`, `$metadata` and `odata`) answer 200, and every other resource answers 401. The check for client authentication is OpenSSL's `X509_check_purpose` with `X509_PURPOSE_SSL_CLIENT`, which accepts a certificate that carries the clientAuth extended key usage and also one that has no extended key usage extension at all. bmcweb also lets a POST to `/redfish/v1/SessionService/Sessions`, `/redfish/v1/SessionService/Sessions/Members` and `/login` reach its handler without authentication, as DSP0266 allows. The container has no local accounts, so no username and password can create a session through them.
 
 `TLSStrict` set to `true` is deliberately not used. It rejects a client without a certificate at the handshake, so the service root would not be reachable unauthenticated, which DSP0266 requires.
 
@@ -256,7 +260,7 @@ One bmcweb condition must hold: bmcweb requests a client certificate only when n
 **Common name validation.** A certificate that the CA issued proves authenticity, but not that this particular client is meant to manage this BMC. The trusted common names are configured in CONFIG_DB, `REDFISH|certs` field `client_crt_cname`, as a comma separated list:
 
 - An entry without a wildcard matches exactly: `bmcweb` accepts only the common name `bmcweb`.
-- An entry of the form `*.example.com` matches any name ending in the remaining suffix, so it accepts `one.example.com` and `two.one.example.com`, but not `example.com` itself and not `example.com.edu`. A wildcard may only appear at the start of an entry. This is the same matching the SONiC REST API server performs for its client certificates.
+- An entry of the form `*.example.com` matches any name ending in the remaining suffix, so it accepts `one.example.com` and `two.one.example.com`, but not `example.com` itself and not `example.com.edu`. A wildcard may only appear at the start of an entry. This is the same rule the SONiC REST API server applies to one entry. The REST API server checks the common name of every certificate the client sends; here only the client (leaf) certificate is checked, because its common name is the identity bmcweb passes to the bridge. The bridge also removes white space around each entry of the list.
 - When the list is unset or empty, every common name is refused, as the SONiC REST API server does: being issued by the staged CA is not enough on its own.
 
 The list is read from CONFIG_DB on every request that needs a privilege: bmcweb asks `sonic-dbus-bridge` (`GetUserInfo`) before each such request, and the bridge reads `client_crt_cname` each time. Adding or removing a trusted name therefore takes effect on the next request, with no restart. This includes a client that is already connected: its next request is checked against the new list, and a removed name is answered with 403. The exception is the event stream (`/redfish/v1/EventService/SSE`), whose privilege is checked once when it is opened: a stream opened before a name was removed stays open until it is closed, and restarting bmcweb closes it. A failed read of the list refuses that request and is retried on the next.
@@ -358,7 +362,7 @@ Read it with:
 sonic-db-cli STATE_DB hgetall 'REDFISH_CERT_STATUS|global'
 ```
 
-**Syslog.** Every decision the script takes (staged, skipped and why, mTLS enabled, guard refusal, staging failure) is logged via `logger` and lands in the host syslog, giving a time-ordered trail of what happened when. STATE_DB gives current state at a glance; syslog gives the history.
+**Syslog.** The script logs what it stages, a staging failure, a guard refusal and, at container start, why nothing was staged. The lines go through `logger` and land in the host syslog, giving a time-ordered trail of what happened when. Two things are not in this trail: there is no line for mTLS itself, which is reported as `mtls_enforced` in STATE_DB, and the watcher skips a source that is not ready without a line, which shows as `last_error` in STATE_DB. STATE_DB gives current state at a glance; syslog gives the history.
 
 ## Walkthrough
 
@@ -366,9 +370,9 @@ sonic-db-cli STATE_DB hgetall 'REDFISH_CERT_STATUS|global'
 
 **Certificates are provisioned.** `REDFISH|certs` names the delivered files. The watcher wakes (event, or within one interval), sees a ready trio with no stamp, and applies: stop bmcweb, stage the three contract items, write the stamp and the provisioned marker, start bmcweb. bmcweb comes up serving the CA-signed certificate and requires a client certificate for every resource except the unauthenticated ones; a client presenting a certificate issued by the staged CA, with a trusted common name, is authorized as an administrator. From this moment the unit is production-secured and fail-closed. STATE_DB flips to `in_sync true`.
 
-**Certificate rotation.** New versioned files are written and the stable symlinks repointed. If the watcher looks mid-rotation, the pair guard skips the pass. On the consistent pair, the fingerprint differs from the stamp, so it re-stages and bounces bmcweb. The persistent config is never written, so sessions survive. The served serial changes; STATE_DB returns to `in_sync true` with the new fingerprints.
+**Certificate rotation.** New versioned files are written and the stable symlinks repointed. If the watcher looks mid-rotation, the pair guard skips the pass. On the consistent pair, the fingerprint differs from the stamp, so it re-stages and bounces bmcweb. The restart closes every connection and with it every mTLS session; a client reconnects and is authenticated again from its certificate. The served serial changes; STATE_DB returns to `in_sync true` with the new fingerprints.
 
-**Container restarts (certificates already provisioned).** The oneshot stages before bmcweb's first start (or finds everything already matching and does nothing), so bmcweb comes up directly with the real certificate. No self-signed phase.
+**Container restarts (certificates already provisioned).** The oneshot stages before bmcweb's first start, so bmcweb comes up directly with the real certificate. No self-signed phase.
 
 **bmcweb alone restarts.** Every start passes the guard: staged cert valid, gate passes, bmcweb `exec`s. If the staged files are absent (for example after a container recreate), the guard re-stages from source first. On a provisioned unit with no valid cert available anywhere, the start is refused.
 
@@ -382,7 +386,7 @@ sonic-db-cli STATE_DB hgetall 'REDFISH_CERT_STATUS|global'
 | Boot, configured but files not delivered yet | bmcweb up, self-signed, no mTLS | `in_sync false`, "not ready" |
 | `REDFISH\|certs` removed on a provisioned unit | bmcweb keeps serving the staged cert; guard still fails closed if the staged copy is lost | `in_sync false`, "not configured" |
 | First install | staged + mTLS on + stamp and provisioned marker written, bmcweb bounced | `in_sync true` |
-| Rotation (both files) | re-staged, bmcweb bounced, sessions preserved | `in_sync true`, new serial |
+| Rotation (both files) | re-staged, bmcweb bounced, clients reconnect | `in_sync true`, new serial |
 | Mid-rotation window | pass skipped, old cert keeps serving | transient `in_sync false`, mismatch reason |
 | Rotation lands mid-pass (after the readiness check) | temporary files fail validation, nothing installed, old cert keeps serving; next reconcile stages the settled pair | transient `in_sync false` |
 | Half rotation left permanent | nothing staged, old cert keeps serving | persistent `in_sync false`, mismatch reason |
@@ -466,7 +470,7 @@ No provisioning agent is involved in these tests. All certificates are generated
 1. The served certificate is self-signed: issuer equals subject.
 2. GET `/redfish/v1` succeeds without any authentication, but only with certificate verification disabled (`curl -k`); with verification enabled the request fails, since the certificate chains to no CA.
 3. A privileged API (for example GET `/redfish/v1/UpdateService/FirmwareInventory`) returns 401: without credentials, and also with any username/password (the container has no local accounts, so password authentication cannot succeed in any phase). Only the unauthenticated discovery endpoints respond before provisioning.
-4. mTLS is not enforced: no client certificate is requested during the TLS handshake.
+4. mTLS is not enforced: bmcweb requests a client certificate during the TLS handshake, as in every phase, but no CA is staged to verify one, so a client certificate does not authenticate.
 5. STATE_DB `REDFISH_CERT_STATUS|global` reports `in_sync false` with `last_error` indicating `REDFISH|certs` not configured or credentials not ready, and `mtls_enforced` is `false`.
 6. The `stage-credentials` oneshot is EXITED with code 0 and `credentials-watcher` is RUNNING under supervisord.
 
@@ -557,7 +561,7 @@ Preconditions for this section: a valid trio is staged and `in_sync true`. This 
 
 1. `one.example.com` and `two.one.example.com` are accepted.
 2. `example.com` and `example.com.edu` are rejected: a wildcard matches names ending in the suffix, not the bare domain and not a longer unrelated domain.
-3. The same matching rules as the SONiC REST API server are observed.
+3. The same matching rules for an entry as in the SONiC REST API server are observed.
 
 **Test Case #3: An unset list refuses every common name**
 
@@ -614,7 +618,7 @@ Preconditions for this section: a valid trio (call it v1) is staged and `in_sync
 
 1. The served certificate is now v2 (new serial) and still chains to the same CA.
 2. An mTLS request with the original client cert (unchanged, same CA) still succeeds with HTTP 200.
-3. `/bmcweb_persistent_data.json` is unchanged by the rotation.
+3. Staging does not change `/bmcweb_persistent_data.json` during the rotation.
 4. The fingerprint stamp advanced to the v2 trio, and `source_fingerprint` equals `applied_fingerprint`.
 5. The provisioned marker still exists and the stamp advanced to the new trio (the unit remains provisioned; rotation never clears the marker).
 

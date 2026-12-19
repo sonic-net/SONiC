@@ -50,6 +50,7 @@
 | --------- | ------------- | ------------- | ------------------------------------------- |
 | 0.1     | 10-Mar-2026 | Chinmoy Dey | Initial design document for sonic-redfish |
 | 0.2     | 09-Oct-2026 | Chinmoy Dey | Aligned with the sonic-redfish implementation. Covers `docker-sonic-redfish` packaging on host networking, the SONiC OEM `RackManager` alert and telemetry actions, leak detection resources and events, and the Switch-Host power state, control and event flow |
+| 0.3     | 15-Dec-2026 | Chinmoy Dey | Corrected statements that did not match the implementation: Managers endpoints, event `MessageId` format, leak sensor states, runtime subscriptions, error codes, the `RACK_MANAGER_COMMAND` row, container contents and the out-of-scope list |
 
 ### 1.1 Related documents
 
@@ -78,6 +79,7 @@ The Redfish APIs used by the [SONiC BMC platform management and monitoring](../b
 | sonic-redfish     | [Event subscription mechanism for sonic-redfish](https://github.com/sonic-net/sonic-redfish/pull/4) | ![GitHub PR State](https://img.shields.io/github/pulls/detail/state/sonic-net/sonic-redfish/4) |
 | sonic-redfish     | [Leak Detection: Adding leak detection support for Sonic Redfish (backward compatibility)](https://github.com/sonic-net/sonic-redfish/pull/8) | ![GitHub PR State](https://img.shields.io/github/pulls/detail/state/sonic-net/sonic-redfish/8) |
 | sonic-redfish     | [BMC host power state events watcher](https://github.com/sonic-net/sonic-redfish/pull/37) | ![GitHub PR State](https://img.shields.io/github/pulls/detail/state/sonic-net/sonic-redfish/37) |
+| sonic-redfish     | [[Redfish] Report unknown Switch-Host state and faulted leak sensors, discover leak sensors added after startup](https://github.com/sonic-net/sonic-redfish/pull/41) | ![GitHub PR State](https://img.shields.io/github/pulls/detail/state/sonic-net/sonic-redfish/41) |
 
 ## 2. Scope
 
@@ -127,6 +129,13 @@ Identifiers use the bmcweb defaults: the Manager is `bmc`, the ComputerSystem is
     }
     ```
 
+#### Manager Discovery
+
+- **GET /redfish/v1/Managers**
+  - **Purpose**: The Manager collection, linked from the service root. Its one member is `/redfish/v1/Managers/bmc`.
+- **GET /redfish/v1/Managers/bmc**
+  - **Purpose**: The BMC Manager resource (`Id` `bmc`). It carries the `Oem.SONiC.RackManager` block, which gives the targets of the `SONiC.SubmitAlert` and `SONiC.SubmitTelemetry` actions (see [Rack Manager Alert and Telemetry](#rack-manager-alert-and-telemetry-sonic-oem)).
+
 #### Firmware Management
 
 - **GET /redfish/v1/UpdateService/FirmwareInventory**
@@ -143,7 +152,7 @@ Identifiers use the bmcweb defaults: the Manager is `bmc`, the ComputerSystem is
   - **Purpose**: Rack Manager controls the power state of the Switch-Host.
   - **Behaviour**: bmcweb writes the requested transition on the bridge's `State.Host` object (`State.Chassis` for `ForceOff`). `sonic-dbus-bridge` publishes a `RACK_MANAGER_COMMAND|CMD_<id>` row into STATE_DB which `bmcctld` executes. The resulting power state change comes back through `HOST_STATE|switch-host` and is pushed to event subscribers.
   - **Supported Reset Types**: `On` publishes `POWER_ON`, `ForceOff` publishes `POWER_OFF`, `GracefulShutdown` publishes `GRACEFUL_SHUT` and `PowerCycle` publishes `POWER_CYCLE`. Any other standard `ResetType` (`ForceOn`, `ForceRestart`, `GracefulRestart`, `Nmi`) is rejected with `400 Base.ActionParameterNotSupported`. A value outside the Redfish enum is rejected with `400 Base.ActionParameterUnknown`. Neither writes a `RACK_MANAGER_COMMAND` row. `ResetActionInfo` advertises only the four supported values.
-  - **Errors**: a full bridge command queue is reported as `409`, and a bridge that is not on the bus as `503` with `Retry-After`.
+  - **Errors**: a full bridge command queue is reported as `409`, and a bridge that is not on the bus as `503` with `Retry-After`. The bridge also serves the mTLS user lookup, so a request that arrives while the bridge is down can fail on that lookup first, with `401` or `500`. All three mean "retry later, no command was published".
 
 #### Rack Manager Alert and Telemetry (SONiC OEM)
 
@@ -163,8 +172,8 @@ Identifiers use the bmcweb defaults: the Manager is `bmc`, the ComputerSystem is
   - **Purpose**: One `LeakDetector` per `LIQUID_COOLING_INFO|*` sensor with `DetectorState` (`OK` / `Warning` / `Critical` / `Unavailable`), `LeakDetectorType` (`Moisture` / `FloatSwitch`) and `Status`. The deprecated `ThermalSubsystem/LeakDetection/LeakDetectors` URI is kept for pre-2025.4 clients.
 - **POST /redfish/v1/EventService/Subscriptions**
   - **Purpose**: Rack Manager subscribes for leak and host power events (push style, `Protocol: Redfish`, `Destination` is the Rack Manager listener URL).
-  - **Leak events**: `Environmental.1.1.0.LeakDetectedCritical`, `LeakDetectedWarning` and `LeakDetectedNormal`, each carrying `OriginOfCondition` pointing at the leak detector resource under `/redfish/v1/Chassis/chassis`.
-  - **Host power events**: `ResourceEvent.1.3.0.ResourcePoweringOn`, `ResourcePoweredOn`, `ResourcePoweringOff` and `ResourcePoweredOff` with `OriginOfCondition` `/redfish/v1/Systems/system`.
+  - **Leak events**: `Environmental.1.1.LeakDetectedCritical`, `LeakDetectedWarning` and `LeakDetectedNormal`, each carrying `OriginOfCondition` pointing at the leak detector resource under `/redfish/v1/Chassis/chassis`.
+  - **Host power events**: `ResourceEvent.1.3.ResourcePoweringOn`, `ResourcePoweredOn`, `ResourcePoweringOff` and `ResourcePoweredOff` with `OriginOfCondition` `/redfish/v1/Systems/system`.
   - The Rack Manager should subscribe without a `RegistryPrefixes` filter and match on `MessageId`. Subscriptions created with `RegistryPrefixes` (`Environmental`, `ResourceEvent`) or `ResourceTypes` (`LeakDetector`, `ComputerSystem`) are accepted.
 
 #### Security & Certificate Management
@@ -176,6 +185,18 @@ Out of scope for this document (but possible future work):
 - Detailed sensor, fan and PSU telemetry and control.
 - Log services, event logs and firmware update workflows beyond `FirmwareInventory`.
 - Advanced thermal management and cooling optimization algorithms.
+
+The following standard Redfish resources and properties are not part of this design either. bmcweb is built with its default options, so a client that knows other bmcweb-based BMCs may expect them, but nothing on the SONiC BMC backs them and a client must not rely on them:
+
+- `ComputerSystem` `PowerRestorePolicy` and `PowerOnDelaySeconds`. The Switch-Host power-on delay is `power_on_delay` in CONFIG_DB `CHASSIS_MODULE|SWITCH-HOST` (see [pmon-bmc-design.md](../bmc/sonicBMC/pmon-bmc-design.md)).
+- `ComputerSystem` `LocationIndicatorActive` (identify LED).
+- `ComputerSystem` `GraphicalConsole`. Console access is the SONiC console on the BMC.
+- Setting the `Manager` `DateTime`.
+- The `Manager.ResetToDefaults` action.
+- `LeakDetector` reaction settings (`CriticalReactionType`, `ReactionDelaySeconds`). The leak policy is `LEAK_CONTROL_POLICY` in CONFIG_DB (see [pmon-bmc-design.md](../bmc/sonicBMC/pmon-bmc-design.md)).
+- `ComponentIntegrity` (SPDM attestation).
+- `Chassis` members other than `chassis`, for example a separate BMC board.
+- OEM actions of other BMC firmware.
 
 ## 3. Definitions / Abbreviations
 
@@ -232,7 +253,7 @@ At a high level, `sonic-dbus-bridge`:
 - Provide `xyz.openbmc_project.State.Host` and `xyz.openbmc_project.State.Chassis` interfaces that mirror the Switch-Host power state published by `bmcctld` in `HOST_STATE|switch-host`.
 - Provide `xyz.openbmc_project.Software.Version` objects for the switch NOS, BMC firmware and BIOS versions.
 - Provide `xyz.openbmc_project.Inventory.Item.LeakDetector` objects for every `LIQUID_COOLING_INFO|*` sensor and emit `PropertiesChanged` on state changes.
-- Reflect changes in `HOST_STATE`, `RACK_MANAGER_COMMAND`, `CHASSIS_STATE` and `LIQUID_COOLING_INFO` into D-Bus without polling.
+- Reflect changes in `HOST_STATE`, `RACK_MANAGER_COMMAND` and `LIQUID_COOLING_INFO` into D-Bus without polling.
 - Publish host power transition requests into STATE_DB (`RACK_MANAGER_COMMAND`) for `bmcctld` to consume and track each command to its `DONE` or `FAILED` result.
 - Deliver leak detector and Switch-Host power state changes to Redfish event subscribers.
 - Expose the SONiC OEM `RackManager` actions and persist alerts and telemetry into STATE_DB (`RACK_MANAGER_ALERT`, `RACK_MANAGER_DATA`) following the platform DB schema.
@@ -242,7 +263,7 @@ At a high level, `sonic-dbus-bridge`:
 
 - Event-driven updates with typical propagation latency below 1 second.
 - Robust startup when some data sources (FRU, platform.json, Redis, `HOST_STATE`) are missing.
-- No blocking operations in the D-Bus dispatch path. Redis writes for Rack Manager payloads happen on a worker thread with a bounded queue.
+- No long blocking operations in the D-Bus dispatch path. Redis writes for Rack Manager payloads happen on a worker thread with a bounded queue. Two short synchronous Redis calls stay on the event loop: the CONFIG_DB read of the trusted common names in `GetUserInfo`, and the `HMSET` that publishes a `RACK_MANAGER_COMMAND` row.
 - Deterministic, reproducible builds (pinned bmcweb and sdbusplus revisions).
 
 ### 5.3 Compatibility & Out-of-Scope Items
@@ -297,8 +318,10 @@ The `docker-sonic-redfish` image bundles all components required for Redfish API
 | bmcweb-start.sh   | sonic-buildimage `dockers/docker-sonic-redfish` | Reads the Redfish port from CONFIG_DB and starts bmcweb through `bmcweb-activate` |
 | rsyslogd          | Base image                          | Forwards container logs to the host syslog                             |
 | supervisord       | Base image                          | Process manager for container services (standard SONiC pattern)        |
-| `bmcweb` account  | Created in the image                | Local account used for Redfish authentication                          |
+| stage-credentials.sh | sonic-buildimage `dockers/docker-sonic-redfish` | Stages the TLS credentials for bmcweb and gates its start, see the [Redfish Certificate Provisioning HLD](https://github.com/sonic-net/SONiC/pull/2461) |
 | dbus-daemon, redis-server | Host                        | The host system bus and Redis sockets are bind mounted. Neither runs inside the container |
+
+The image has no local user account. Access is decided by mTLS and the trusted common names in CONFIG_DB.
 
 #### 6.2.2 Process Architecture
 
@@ -313,7 +336,9 @@ Inside the `redfish` container, **supervisord** manages the following processes 
 | supervisor-proc-exit-listener | -                              | Monitors critical process exits for the `redfish` container |
 | rsyslogd                      | -                              | Log forwarding                                              |
 | sonic-dbus-bridge             | `rsyslogd:running`             | Reads SONiC data sources, exposes OpenBMC D-Bus objects     |
-| bmcweb                        | `sonic-dbus-bridge:running`    | Redfish HTTP server, started by `bmcweb-start.sh` through `bmcweb-activate` on the configured port |
+| stage-credentials             | `rsyslogd:running`             | One-shot `stage-credentials.sh --once`. Stages the credentials that are already present, then exits |
+| bmcweb                        | `sonic-dbus-bridge:running`, `stage-credentials:exited` | Redfish HTTP server. Started as `stage-credentials.sh --guard`, which checks the staged credentials and then execs `bmcweb-start.sh`, which starts bmcweb through `bmcweb-activate` on the configured port |
+| credentials-watcher           | `stage-credentials:exited`     | `stage-credentials.sh --watch`. Restages the credentials and restarts bmcweb when they change |
 
 `sonic-dbus-bridge` and `bmcweb` are critical processes. Either exiting marks the container unhealthy and triggers the feature auto-restart policy.
 
@@ -378,8 +403,8 @@ The `sonic-dbus-bridge` architecture consists of the following key components:
 
 ##### 6.3.3.1 InventoryModelBuilder
 
-- Merges data from Redis, FRU and platform.json into a single `InventoryModel` and tracks the source of each field.
-- Precedence: chassis identity fields use CONFIG_DB `DEVICE_METADATA` > FRU > platform.json > `Unknown`. System identity fields use FRU > CONFIG_DB > `Unknown`. The base MAC comes from CONFIG_DB `mac` only.
+- Merges data from Redis, FRU and platform.json into a single `InventoryModel` and tracks the source of the chassis identity fields.
+- Precedence: chassis `SerialNumber` and `Manufacturer` use CONFIG_DB `DEVICE_METADATA` > FRU > `Unknown`. Chassis `Model` uses CONFIG_DB `model` > CONFIG_DB `platform` > FRU > `Unknown`. Chassis `PartNumber` uses CONFIG_DB `part_number` > FRU > platform.json > CONFIG_DB `hwsku` > `Unknown`, and is the only field that falls back to platform.json. System identity fields use FRU > CONFIG_DB > `Unknown`. The base MAC comes from CONFIG_DB `mac` only.
 
 ##### 6.3.3.2 UpdateEngine
 
@@ -390,7 +415,8 @@ The `sonic-dbus-bridge` architecture consists of the following key components:
 
 ##### 6.3.3.3 RedisStateSubscriber
 
-- Dedicated thread subscribed to STATE_DB keyspace notifications for `DEVICE_METADATA`, `CHASSIS_STATE`, `HOST_STATE|switch-host`, the `RACK_MANAGER_COMMAND|*` pattern (`PSUBSCRIBE`, so dynamic `CMD_<id>` keys are covered) and every `LIQUID_COOLING_INFO|<sensor>` discovered at startup.
+- Dedicated thread subscribed to STATE_DB keyspace notifications for `HOST_STATE|switch-host` and for the `RACK_MANAGER_COMMAND|*` and `LIQUID_COOLING_INFO|*` patterns (`PSUBSCRIBE`, so dynamic `CMD_<id>` keys and leak sensors added after startup are covered).
+- It also subscribes to the names `DEVICE_METADATA` and `CHASSIS_STATE`, but these two subscriptions never fire, because neither name is a STATE_DB key: `DEVICE_METADATA|localhost` is in CONFIG_DB and the chassis key is `CHASSIS_STATE|chassis0` (see [Restrictions](#9-restrictions--limitations)).
 - Requires Redis keyspace notifications to be enabled, which is the SONiC default.
 
 #### 6.3.4 D-Bus Export Components
@@ -410,7 +436,7 @@ The `sonic-dbus-bridge` architecture consists of the following key components:
 
 ##### 6.3.4.2 ObjectMapperService
 
-- Minimal in-process implementation of `xyz.openbmc_project.ObjectMapper` (`GetObject`, `GetSubTree`, `GetSubTreePaths`) with every object exported by the bridge registered, so bmcweb can discover them.
+- Minimal in-process implementation of `xyz.openbmc_project.ObjectMapper` (`GetObject`, `GetSubTree`, `GetSubTreePaths`) with every object exported by the bridge registered, so bmcweb can discover them. `GetAssociatedSubTreePaths` is also present and always returns an empty list, because the bridge creates no association objects.
 
 ##### 6.3.4.3 StateManager
 
@@ -421,7 +447,7 @@ The `sonic-dbus-bridge` architecture consists of the following key components:
 
 ##### 6.3.4.4 RedisStatePublisher
 
-- Writes `RACK_MANAGER_COMMAND|CMD_<id>` rows (`command`, `status=PENDING`, `result`, `timestamp`) into STATE_DB following the platform DB schema.
+- Writes `RACK_MANAGER_COMMAND|CMD_<id>` rows (`command`, `status=PENDING`, `result`, `last_change_timestamp`) into STATE_DB following the platform DB schema.
 
 ##### 6.3.4.5 UserMgr
 
@@ -449,11 +475,11 @@ The `sonic-dbus-bridge` architecture consists of the following key components:
 
 ### 6.4 bmcweb Extensions
 
-bmcweb is cloned at a pinned commit and a short patch series (`patches/`) is applied at build time. Patches only wire in code. The SONiC route implementations live in separate directories of the sonic-redfish repository and use only public bmcweb helpers:
+bmcweb is cloned at a pinned commit and a short patch series (`patches/`) is applied at build time. Most patches only wire in code, and a few carry small fixes to bmcweb itself (listed under `patches/` below). The SONiC route implementations live in separate directories of the sonic-redfish repository and use only public bmcweb helpers:
 
 - **`oem-extension/`** – Routes for `Oem.SONiC.RackManager` and the `SubmitAlert` / `SubmitTelemetry` POST handlers, which validate the request (privilege, manager id, body size, JSON) and forward the body verbatim to `com.sonic.RackManager`, plus the `SonicManager.v1_0_0.json` schema. Contract: [oem-extension/README.md](https://github.com/sonic-net/sonic-redfish/blob/master/oem-extension/README.md).
-- **`rmc-events/`** – Routes for `LeakDetection`, the `LeakDetectors` collection and members (canonical and deprecated URIs), and two D-Bus signal monitors. `DbusLeakDetectorMonitor` matches `PropertiesChanged` on `LeakDetector` objects and emits `Environmental.1.1.0.LeakDetected*` events. `DbusHostStateMonitor` matches `PropertiesChanged` of `CurrentHostState` on `host0` and emits `ResourceEvent.1.3.0.ResourcePowering{On,Off}` / `ResourcePowered{On,Off}` events with `OriginOfCondition` `/redfish/v1/Systems/system`. Both go through bmcweb's `EventServiceManager`.
-- **`patches/`** – Debian packaging for bmcweb, `Product = SONiCBMC-<base MAC>` at the service root, registration of the extensions above, the `LeakDetection` / `LeakDetectors` navigation links, the `Environmental` / `ResourceEvent` registry prefixes and `LeakDetector` / `ComputerSystem` resource types for subscriptions, the supported `ResetType` set for `ComputerSystem.Reset`, and two SONiC robustness fixes (the serial console lookup that needs systemd on the bus is optional, and a property write while the bridge is off the bus returns `503` instead of `404`).
+- **`rmc-events/`** – Routes for `LeakDetection`, the `LeakDetectors` collection and members (canonical and deprecated URIs), and two D-Bus signal monitors. `DbusLeakDetectorMonitor` matches `PropertiesChanged` on `LeakDetector` objects and emits `Environmental.1.1.LeakDetected*` events. `DbusHostStateMonitor` matches `PropertiesChanged` of `CurrentHostState` on `host0` and emits `ResourceEvent.1.3.ResourcePowering{On,Off}` / `ResourcePowered{On,Off}` events with `OriginOfCondition` `/redfish/v1/Systems/system`. Both go through bmcweb's `EventServiceManager`.
+- **`patches/`** – Debian packaging for bmcweb, `Product = SONiCBMC-<base MAC>` at the service root, registration of the extensions above, the `LeakDetection` / `LeakDetectors` navigation links, the `Environmental` / `ResourceEvent` registry prefixes and `LeakDetector` / `ComputerSystem` resource types for subscriptions, the supported `ResetType` set for `ComputerSystem.Reset`, and the SONiC fixes to bmcweb itself: the serial console lookup that needs systemd on the bus is optional, a missing `xyz.openbmc_project.Settings` service no longer fails `GET /redfish/v1/Systems/system` (`getStopBootOnFault`), a property write while the bridge is off the bus returns `503` instead of `404`, an unknown Switch-Host state omits `PowerState` and reports `UnavailableOffline` on the Systems and Chassis resources, and an mTLS session is removed when its connection is closed.
 
 Repository layout and build instructions are in the [sonic-redfish README](https://github.com/sonic-net/sonic-redfish/blob/master/README.md).
 
@@ -462,7 +488,7 @@ Repository layout and build instructions are in the [sonic-redfish README](https
 - **Redis** (hiredis): CONFIG_DB and STATE_DB on the BMC, keyspace notifications enabled.
 - **D-Bus system bus** (sdbusplus, statically linked at a pinned revision).
 - **bmcweb** at a pinned upstream commit with the SONiC patch set.
-- **Platform daemons**: `thermalctld` (producer of `LIQUID_COOLING_INFO`), `bmcctld` (consumer of `RACK_MANAGER_COMMAND` / `RACK_MANAGER_ALERT`, producer of the `RACK_MANAGER_COMMAND` status and result, `HOST_STATE`, `BMC_FW_INVENTORY`), see [pmon-bmc-design.md](../bmc/sonicBMC/pmon-bmc-design.md).
+- **Platform daemons**: `thermalctld` (producer of `LIQUID_COOLING_INFO`), `bmcctld` (consumer of `RACK_MANAGER_COMMAND` / `RACK_MANAGER_ALERT`, producer of the `RACK_MANAGER_COMMAND` status and result and `HOST_STATE`), see [pmon-bmc-design.md](../bmc/sonicBMC/pmon-bmc-design.md). `BMC_FW_INVENTORY` has no producer today (see [Restrictions](#9-restrictions--limitations)).
 
 ## 7. High-Level Design
 
@@ -484,7 +510,7 @@ The `sonic-dbus-bridge` is organized into distinct functional blocks, each with 
 
 #### 7.1.3 Data Consolidation and Modeling
 
-- **InventoryModelBuilder** merges information from multiple sources using the per-field precedence rules in [6.3.3](#633-model-and-update-components) and tracks data provenance for each field.
+- **InventoryModelBuilder** merges information from multiple sources using the per-field precedence rules in [6.3.3](#633-model-and-update-components) and tracks data provenance for the chassis identity fields.
 - The resulting unified InventoryModel provides a single source of truth for chassis, system, firmware and leak sensor properties.
 
 #### 7.1.4 Change Detection and Synchronization
@@ -522,7 +548,7 @@ During startup, BridgeApp loads configuration, connects to D-Bus, and initialize
 4. DBusExporter creates chassis, system, software and leak sensor objects. Each is registered in the ObjectMapper.
 5. StateManager reads `HOST_STATE|switch-host`, creates `/xyz/openbmc_project/state/host0` and `/xyz/openbmc_project/state/chassis0` with the mapped initial state and connects RedisStatePublisher to STATE_DB.
 6. RackManagerReceiver registers `/com/sonic/RackManager` and UserMgr creates the user objects (both non-fatal on failure).
-7. UpdateEngine starts in event-driven mode with StateManager attached, and RedisStateSubscriber subscribes to the STATE_DB keys and the `RACK_MANAGER_COMMAND|*` pattern. Failure to subscribe is fatal.
+7. UpdateEngine starts in event-driven mode with StateManager attached, and RedisStateSubscriber subscribes to `HOST_STATE|switch-host` and to the `RACK_MANAGER_COMMAND|*` and `LIQUID_COOLING_INFO|*` patterns. Failure to subscribe is fatal.
 8. The health report is logged and the event loop runs. supervisord then starts bmcweb.
 
 ![Startup sequence][Startup]
@@ -549,7 +575,7 @@ The HTTP and ObjectMapper flow stays the same, but the set of D-Bus objects behi
 
 1. A platform daemon writes a subscribed STATE_DB hash (for example `thermalctld` updates `LIQUID_COOLING_INFO|leakage1`).
 2. Redis publishes the keyspace event. RedisStateSubscriber re-reads the hash and calls `UpdateEngine::onRedisFieldChange` for each field.
-3. UpdateEngine compares with its cache and, only if something actually changed, rebuilds the InventoryModel (`CHASSIS_STATE`) or refreshes the single leak sensor (`LIQUID_COOLING_INFO`).
+3. UpdateEngine compares with its cache and, only if something actually changed, creates or refreshes the single leak sensor (`LIQUID_COOLING_INFO`).
 4. DBusExporter updates the D-Bus object. For leak sensors `set_property` emits `PropertiesChanged`.
 5. Subsequent bmcweb requests observe the new values, and bmcweb's leak monitor generates a Redfish event when `DetectorState` changed.
 
@@ -569,7 +595,9 @@ The HTTP and ObjectMapper flow stays the same, but the set of D-Bus objects behi
    | `GracefulShutdown` | `host0` `RequestedHostTransition` = `State.Host.Transition.Off`            | `GRACEFUL_SHUT`                  |
    | `PowerCycle`       | `host0` `RequestedHostTransition` = `State.Host.Transition.Reboot`         | `POWER_CYCLE`                    |
 
-3. StateManager validates the transition and queues it. A full queue (10 entries) is refused with `xyz.openbmc_project.Common.Error.Unavailable`, which bmcweb reports as `409`. If the bridge is not on the bus at all, bmcweb answers `503` with `Retry-After`.
+   StateManager also accepts three D-Bus transitions that no `ResetType` sends: `State.Host.Transition.ForceWarmReboot` and `State.Host.Transition.PowerCycle` publish `POWER_CYCLE`, and `State.Chassis.Transition.On` publishes `POWER_ON`.
+
+3. StateManager validates the transition and queues it. A full queue (10 entries) is refused with `xyz.openbmc_project.Common.Error.Unavailable`, which bmcweb reports as `409`. If the bridge is not on the bus at all, bmcweb answers `503` with `Retry-After`. If the bridge is already down at the mTLS user lookup, the request fails there first with `401` or `500`, as for the OEM actions in [7.5](#75-rack-manager-alert-and-telemetry-flow).
 4. When no other command is in flight, StateManager maps the transition and RedisStatePublisher writes a new row:
 
    ```text
@@ -577,10 +605,10 @@ The HTTP and ObjectMapper flow stays the same, but the set of D-Bus objects behi
    command               = GRACEFUL_SHUT
    status                = PENDING
    result                =
-   timestamp             = 2026-05-08T12:37:47.766120Z
+   last_change_timestamp = 2026-05-08T12:37:47.766120Z
    ```
 
-5. `bmcctld` picks up the pending command, moves `status` through `IN_PROGRESS` to `DONE` or `FAILED` (with a reason in `result`, for example `CRITICAL_LEAK_PRESENT`) and publishes the Switch-Host state to `HOST_STATE|switch-host`, as specified in [pmon-bmc-design.md](../bmc/sonicBMC/pmon-bmc-design.md).
+5. `bmcctld` picks up the pending command, moves `status` through `IN_PROGRESS` to `DONE` or `FAILED` and publishes the Switch-Host state to `HOST_STATE|switch-host`, as specified in [pmon-bmc-design.md](../bmc/sonicBMC/pmon-bmc-design.md). On `FAILED` the `result` field holds the reason: `POWER_DOWN_POLICY_CONFIGURED_EVENT_ACTIVE` when an active alert blocks a `POWER_ON`, `UNKNOWN_COMMAND` for a command `bmcctld` does not know, `ERROR` when the action itself failed, and `ABANDONED` for a command that a previous `bmcctld` run left `IN_PROGRESS`.
 6. On every `HOST_STATE|switch-host` notification the bridge re-reads the hash, maps it to `CurrentHostState` and emits `PropertiesChanged`. `CurrentPowerState` on `chassis0` follows (`On`, `Off`, `TransitioningToOn`, `TransitioningToOff`):
 
    | `device_power_state`                       | `device_status`      | `CurrentHostState`       | Redfish `PowerState` | Redfish event          |
@@ -593,8 +621,8 @@ The HTTP and ObjectMapper flow stays the same, but the set of D-Bus objects behi
    | unrecognised                               | `ONLINE` / `OFFLINE` | `Running` / `Off`        |                      |                        |
    | unrecognised                               | unrecognised         | unchanged                |                      | none                   |
 
-7. On the `RACK_MANAGER_COMMAND|CMD_<id>` status notification the bridge logs `DONE` at NOTICE or `FAILED` at ERR and releases the action slot so the next queued request can be published. A command that reaches neither state within 600 s is logged at ERR and the slot is released anyway. The timeout only frees the bridge's slot. It does not cancel the command in `bmcctld`, which may still complete it later. The Rack Manager must therefore **re-read `PowerState`** (`GET /redfish/v1/Systems/system`) **before retrying** a reset after a `503`, a `409`, a slot timeout or a bridge restart, and only resend the request if the host is not already in (or transitioning to) the requested state. A `RACK_MANAGER_COMMAND` row that was pending before a bridge restart is no longer tracked by the bridge and is left to `bmcctld`.
-8. bmcweb's `DbusHostStateMonitor` turns each `CurrentHostState` change into a `ResourceEvent.1.3.0` message (`Severity` `OK`, `OriginOfCondition` `/redfish/v1/Systems/system`) and `EventServiceManager` delivers it to every matching subscription. `GET /redfish/v1/Systems/system` reports the same state as `PowerState`.
+7. On the `RACK_MANAGER_COMMAND|CMD_<id>` status notification the bridge logs `DONE` at NOTICE or `FAILED` at ERR and releases the action slot so the next queued request can be published. A command that reaches neither state within 600 s is logged at ERR and the slot is released anyway. The timeout only frees the bridge's slot. It does not cancel the command in `bmcctld`, which may still complete it later. The Rack Manager must therefore **re-read `PowerState`** (`GET /redfish/v1/Systems/system`) **before retrying** a reset after a `503` (or the `401` / `500` of a bridge that is down), a `409`, a slot timeout or a bridge restart, and only resend the request if the host is not already in (or transitioning to) the requested state. A `RACK_MANAGER_COMMAND` row that was pending before a bridge restart is no longer tracked by the bridge and is left to `bmcctld`.
+8. bmcweb's `DbusHostStateMonitor` turns each `CurrentHostState` change into a `ResourceEvent.1.3` message (`Severity` `OK`, `OriginOfCondition` `/redfish/v1/Systems/system`) and `EventServiceManager` delivers it to every matching subscription. `GET /redfish/v1/Systems/system` reports the same state as `PowerState`.
 
 The state and `ResetType` tables are defined once in `sonic-dbus-bridge/include/host_state_mapping.hpp` and are covered by unit tests.
 
@@ -603,7 +631,7 @@ The state and `ResetType` tables are defined once in `sonic-dbus-bridge/include/
 ![Rack Manager alert and telemetry flow](./images/RCM-Alert-Telemetry.png)
 
 - bmcweb authenticates the request, checks the manager id, body size and JSON syntax, requires the envelope key (`redfish.*` for `SubmitAlert`, `.*Alarms.*` for `SubmitTelemetry`) and forwards the body verbatim as one string argument to `com.sonic.RackManager`.
-- The bridge walks the envelope recursively. Each object may carry a `Severity` that is inherited by descendants. Entries matching the leak rule become a `Rack_level_leak` record, numeric members matching a measurement rule become per-sensor records. Wrapper names and nesting depth do not affect the result. Keys that match no rule are dropped.
+- The bridge walks the envelope recursively. Each object may carry a `Severity` that is inherited by descendants. An entry with no `Severity` in its chain is stored as `NORMAL` and a warning is logged. Any other value is stored in upper case without a check against the four severities. Entries matching the leak rule become a `Rack_level_leak` record, numeric members matching a measurement rule become per-sensor records. Wrapper names and nesting depth do not affect the result. Keys that match no rule are dropped.
 - Alerts are stored as `RACK_MANAGER_ALERT|<sensor>` (`severity` or `leak`, `timestamp`). Telemetry is stored as `RACK_MANAGER_DATA|<sensor>` (value, `unit`, `severity` or `leak`, `timestamp`). The write to STATE_DB is done by a worker thread after the HTTP response has been sent.
 - Status codes returned to the Rack Manager:
 
@@ -617,11 +645,11 @@ The state and `ResetType` tables are defined once in `sonic-dbus-bridge/include/
   | Unknown manager id                                                        | `404 Not Found`             | `Base.ResourceNotFound`                  | Fix the URI. |
   | `GET` on the action target                                                | `405 Method Not Allowed`    | -                                        | Use `POST`. |
   | Bridge not on the bus (D-Bus transport error on the forward)              | `503 Service Unavailable`   | `Base.ServiceTemporarilyUnavailable`     | Retry later. If the bridge is down before the mTLS user lookup, the request can instead fail as `401` or `500`. All three mean "retry later, nothing was persisted". |
-  | Bridge queue full                                                         | `500 Internal Server Error` | `Base.InternalError`                     | Retry later. |
+  | Bridge rejects the payload (queue full)                                   | `502 Bad Gateway`           | `Base.OperationFailed`                   | Retry later. The answer has no `Retry-After`. |
 
-  These codes are what the sonic-mgmt tests in `tests/redfish/test_redfish_rack_manager_alert.py` and `tests/redfish/test_redfish_rack_manager_telemetry.py` ([sonic-mgmt PR #28036](https://github.com/sonic-net/sonic-mgmt/pull/28036)) assert: the `400` / `404` / `405` rejections write nothing to STATE_DB, a body with only unrecognised fields is accepted with `204` and persists nothing, and a stopped bridge yields one of `503` / `500` / `401` with nothing persisted and recovers to `204` once the bridge is back. Returning `503` with `Retry-After` for a full queue is tracked in [Section 10](#10-open--action-items-if-any).
-- **Retry and idempotency.** Alert and telemetry writes are keyed by sensor name (`RACK_MANAGER_ALERT|<sensor>`, `RACK_MANAGER_DATA|<sensor>`) and overwrite the previous row, so resending the same payload is idempotent. Because `204` does not guarantee persistence, the Rack Manager should resend a **leak or `Critical` alert periodically** (and on every state change) rather than once, and treat `503` as a signal to retry after `Retry-After`. A later `Normal` alert for the same sensor clears the earlier severity in place.
-- `bmcctld` dispatches `RACK_MANAGER_ALERT` severities through `LEAK_CONTROL_POLICY`: `CRITICAL` through `rack_mgr_critical_alert_action` and `MINOR` through `rack_mgr_minor_alert_action` (see [pmon-bmc-design.md](../bmc/sonicBMC/pmon-bmc-design.md) section 2.2.1). The bridge stores the `Severity` the Rack Manager sends upper-cased (`CRITICAL`, `MAJOR`, `MINOR`, `NORMAL`), matching the `RACK_MANAGER_ALERT` schema. `MAJOR` is accepted and stored but has no dedicated action branch in `bmcctld` today. This is listed in [Section 10](#10-open--action-items-if-any). `RACK_MANAGER_DATA` is used to observe when a critical condition clears. Example payloads, resulting rows and the full error table are in the [oem-extension README](https://github.com/sonic-net/sonic-redfish/blob/master/oem-extension/README.md).
+  These codes are what the sonic-mgmt tests in `tests/redfish/test_redfish_rack_manager_alert.py` and `tests/redfish/test_redfish_rack_manager_telemetry.py` ([sonic-mgmt PR #28036](https://github.com/sonic-net/sonic-mgmt/pull/28036)) assert: the `400` / `404` / `405` rejections write nothing to STATE_DB, a body with only unrecognised fields is accepted with `204` and persists nothing, and a stopped bridge yields one of `503` / `500` / `401` with nothing persisted and recovers to `204` once the bridge is back. Returning `503` with `Retry-After` instead of `502` for a full queue is tracked in [Section 10](#10-open--action-items-if-any).
+- **Retry and idempotency.** Alert and telemetry writes are keyed by sensor name (`RACK_MANAGER_ALERT|<sensor>`, `RACK_MANAGER_DATA|<sensor>`) and overwrite the previous row, so resending the same payload is idempotent. Because `204` does not guarantee persistence, the Rack Manager should resend a **leak or `Critical` alert periodically** (and on every state change) rather than once, and treat `503` as a signal to retry after `Retry-After`. A later `Normal` alert for the same sensor clears the earlier severity in place. `bmcctld` also deletes `RACK_MANAGER_ALERT|<sensor>` when `RACK_MANAGER_DATA|<sensor>` reports `NORMAL`.
+- `bmcctld` dispatches `RACK_MANAGER_ALERT` severities through `LEAK_CONTROL_POLICY`: `CRITICAL` through `rack_mgr_critical_alert_action`, `MAJOR` through `rack_mgr_major_alert_action` and `MINOR` through `rack_mgr_minor_alert_action` (see [pmon-bmc-design.md](../bmc/sonicBMC/pmon-bmc-design.md) section 2.2.1). The bridge stores the `Severity` the Rack Manager sends upper-cased (`CRITICAL`, `MAJOR`, `MINOR`, `NORMAL`), matching the `RACK_MANAGER_ALERT` schema. `RACK_MANAGER_DATA` is used to observe when a critical condition clears. Example payloads, resulting rows and the full error table are in the [oem-extension README](https://github.com/sonic-net/sonic-redfish/blob/master/oem-extension/README.md).
 
 > **Design decision – JSON blob over D-Bus.** The body is forwarded as one string argument rather than typed D-Bus arguments so that the D-Bus interface stays stable while the Rack Manager contract grows. New fields only need a new sensor rule in the bridge.
 
@@ -629,21 +657,26 @@ The state and `ResetType` tables are defined once in `sonic-dbus-bridge/include/
 
 ![Leak detection and Redfish event flow](./images/RCM-Leak_detection.png)
 
-1. `thermalctld` maintains one `LIQUID_COOLING_INFO|<sensor>` hash per leak sensor (see [pmon-bmc-design.md](../bmc/sonicBMC/pmon-bmc-design.md)). The bridge discovers these at startup and creates a `LeakDetector` object per sensor.
+1. `thermalctld` maintains one `LIQUID_COOLING_INFO|<sensor>` hash per leak sensor (see [pmon-bmc-design.md](../bmc/sonicBMC/pmon-bmc-design.md)). The bridge creates a `LeakDetector` object per sensor, both for the rows it finds at startup and for a row that appears after it started.
 2. The bridge derives the D-Bus state from the hash:
 
    | `leaking` | `leak_severity` | `leak_sensor_status` | `DetectorState` | `Functional` | Redfish `Status.State` | Redfish `Status.Health` | Redfish event |
    | --------- | --------------- | -------------------- | --------------- | ------------ | ---------------------- | ----------------------- | ------------- |
-   | `No`      | any             | `OK`                 | `OK`            | `true`       | `Enabled`              | `OK`                    | `LeakDetectedNormal` |
-   | `Yes`     | `MINOR`         | `OK`                 | `Warning`       | `true`       | `Enabled`              | `Warning`               | `LeakDetectedWarning` |
-   | `Yes`     | other           | `OK`                 | `Critical`      | `true`       | `Enabled`              | `Critical`              | `LeakDetectedCritical` |
-   | other / `N/A` | any         | `Fault` or other     | `Unavailable`   | `false` on `Fault` | `UnavailableOffline` | `Warning`           | `ResourceEvent.1.3.0.ResourceStatusChangedWarning` |
+   | `No`      | any             | `Good`               | `OK`            | `true`       | `Enabled`              | `OK`                    | `LeakDetectedNormal` |
+   | `Yes`     | `MINOR`         | `Good`               | `Warning`       | `true`       | `Enabled`              | `Warning`               | `LeakDetectedWarning` |
+   | `Yes`     | other           | `Good`               | `Critical`      | `true`       | `Enabled`              | `Critical`              | `LeakDetectedCritical` |
+   | `Yes`     | `MINOR`         | `Fault`              | `Warning`       | `false`      | `UnavailableOffline`   | `Warning`               | `LeakDetectedWarning` |
+   | `Yes`     | other           | `Fault`              | `Critical`      | `false`      | `UnavailableOffline`   | `Critical`              | `LeakDetectedCritical` |
+   | `No`      | any             | `Fault`              | `Unavailable`   | `false`      | `UnavailableOffline`   | `Warning`               | `ResourceEvent.1.3.ResourceStatusChangedWarning` |
+   | other / `N/A` | any         | any                  | `Unavailable`   | `false` on `Fault` | `UnavailableOffline` | `Warning`           | `ResourceEvent.1.3.ResourceStatusChangedWarning` |
+
+   `thermalctld` writes `leak_sensor_status` as `Good` or `Fault`. The bridge tests only for `Fault`, so any other value counts as `Good`. It reads the leak state from the `leaking` field and, when that field is absent, from `leak_status`. A faulted sensor cannot vouch for "not leaking", so `No` with `Fault` is `Unavailable`. A leak that a faulted sensor still reports is kept.
 
    `Type` is `FloatSwitch` when the platform type contains `float`, otherwise `Moisture`.
 
-   A sensor that `thermalctld` reports as faulted or whose `leaking` value is not `Yes`/`No` must not look healthy to the Rack Manager. The `Unavailable` row is therefore reported with `Status.State = UnavailableOffline` and `Status.Health = Warning`, and the transition into and out of `Unavailable` raises a `ResourceEvent.1.3.0.ResourceStatusChangedWarning` / `ResourceStatusChangedOK` event with the detector as `OriginOfCondition`. The current implementation reports `Enabled` / `OK` and no event for this row and does not read `Functional`. The change is tracked in [Section 10](#10-open--action-items-if-any).
+   A sensor that `thermalctld` reports as faulted or whose `leaking` value is not `Yes`/`No` must not look healthy to the Rack Manager. The `Unavailable` rows are therefore reported with `Status.State = UnavailableOffline` and `Status.Health = Warning`, and the transition into `Unavailable` raises a `ResourceEvent.1.3.ResourceStatusChangedWarning` event with the detector as `OriginOfCondition`. A detector that leaves `Unavailable` raises `ResourceStatusChangedOK` followed by `LeakDetectedNormal` when it returns to `OK`, and `ResourceStatusChangedCritical` followed by `LeakDetectedCritical` when it returns to `Critical`. When it returns to `Warning` only `LeakDetectedWarning` is sent, because the health was already `Warning`.
 3. On a keyspace notification the UpdateEngine updates the D-Bus object only on a real change, so repeated identical writes do not generate duplicate events.
-4. bmcweb's `DbusLeakDetectorMonitor` maps `Critical` / `Warning` / `OK` to `Environmental.1.1.0.LeakDetectedCritical` / `LeakDetectedWarning` / `LeakDetectedNormal` with `OriginOfCondition` `/redfish/v1/Chassis/chassis/ThermalSubsystem/LeakDetection/LeakDetectors/<sensor>`, and `EventServiceManager` delivers the event to every subscription created through `POST /redfish/v1/EventService/Subscriptions`.
+4. bmcweb's `DbusLeakDetectorMonitor` maps `Critical` / `Warning` / `OK` to `Environmental.1.1.LeakDetectedCritical` / `LeakDetectedWarning` / `LeakDetectedNormal` with `OriginOfCondition` `/redfish/v1/Chassis/chassis/ThermalSubsystem/LeakDetection/LeakDetectors/<sensor>`, and `EventServiceManager` delivers the event to every subscription created through `POST /redfish/v1/EventService/Subscriptions`.
 5. **Event delivery and persistence.** Leak and host power events are generated from D-Bus `PropertiesChanged` signals at the moment the change happens. They are not journaled and there is no event log to replay. Subscriptions are persisted by bmcweb and survive a `redfish` container restart, but an event that fires while bmcweb is down, or while the subscriber is unreachable beyond the retry budget, is lost. bmcweb retries a failed delivery per the `EventService` settings (`DeliveryRetryAttempts`, default `3`, `DeliveryRetryIntervalSeconds`, default `30`). The per-subscription `DeliveryRetryPolicy` (`TerminateAfterRetries`, `SuspendRetries`, `RetryForever`) decides what happens when the budget is exhausted. Because of this, the Rack Manager must treat events as a notification to re-read state, not as the state itself:
    - after (re)creating a subscription, after any delivery gap, after reconnecting, and after a `redfish` container or `sonic-dbus-bridge` restart, re-read `GET /redfish/v1/Chassis/chassis/LeakDetectors` (each member's `DetectorState` and `Status`) and `GET /redfish/v1/Systems/system` (`PowerState`).
    - poll the same two resources on a slow cadence as a safety net, since the redfish resource reflects the current STATE_DB value regardless of any missed event.
@@ -653,9 +686,9 @@ The state and `ResetType` tables are defined once in `sonic-dbus-bridge/include/
 
 - Adapters and managers log detailed errors and update an internal `DataSourceHealth` map (CONFIG_DB, STATE_DB, platform.json, FRU EEPROM). A summarized health report is emitted at the end of initialization.
 - Missing sources degrade gracefully: inventory fields fall back per the precedence rules, firmware versions show `N/A`, no leak sensors means an empty `LeakDetectors` collection, an unavailable MAC keeps `Product=SONiCBMC`.
-- If `HOST_STATE|switch-host` is absent at startup the bridge reports an **unknown** state until `bmcctld` publishes the first hash, rather than guessing: `CurrentHostState` is set to a dedicated unknown value, `/redfish/v1/Systems/system` and `/redfish/v1/Chassis/chassis` omit `PowerState` and report `Status.State = UnavailableOffline`, no `ResourcePowered*` event is generated, and a warning is logged. The first `HOST_STATE|switch-host` notification sets the real state and emits the corresponding event. A `ComputerSystem.Reset` received while the state is unknown is still forwarded to `RACK_MANAGER_COMMAND`, since `bmcctld` performs its own state checks. The current implementation still seeds `CurrentHostState` with `Running` (`PowerState = On`), which can misreport a powered-off Switch-Host until `bmcctld` starts. The change needs a bridge update and a small bmcweb patch (stock bmcweb maps any unrecognised host state to `Off`) and is tracked in [Section 10](#10-open--action-items-if-any). An unrecognised `HOST_STATE` value received at runtime is logged and the current state is kept.
+- If `HOST_STATE|switch-host` is absent at startup the bridge reports an **unknown** state until `bmcctld` publishes the first hash, rather than guessing: `CurrentHostState` is set to a dedicated unknown value, `/redfish/v1/Systems/system` and `/redfish/v1/Chassis/chassis` omit `PowerState` and report `Status.State = UnavailableOffline`, no `ResourcePowered*` event is generated, and a warning is logged. The first `HOST_STATE|switch-host` notification sets the real state and emits the corresponding event. A `ComputerSystem.Reset` received while the state is unknown is still forwarded to `RACK_MANAGER_COMMAND`, since `bmcctld` performs its own state checks. bmcweb carries a small patch for this, because stock bmcweb maps any unrecognised host state to `Off`. An unrecognised `HOST_STATE` value received at runtime is logged and the current state is kept.
 - Failures in optional components (RackManagerReceiver, UserMgr) are logged but do not prevent base inventory from operating. Failure to claim a D-Bus name or to start the Redis subscriber is fatal and supervisord restarts the daemon.
-- bmcweb separates client errors (`400` / `404` / `405`: malformed or oversized body, missing envelope, wrong URI or method) from bridge-side failures (`503` when the forward hits a D-Bus transport error, `500` when the bridge rejects the request) so the Rack Manager knows whether to fix the request or retry it, see the status table in [7.5](#75-rack-manager-alert-and-telemetry-flow). In every non-`204` case nothing is written to STATE_DB. After a bridge-side failure or a bridge restart the Rack Manager re-reads `PowerState` before retrying a `ComputerSystem.Reset` ([7.4](#74-host-power-control-flow-computersystemreset-to-rack_manager_command)).
+- bmcweb separates client errors (`400` / `404` / `405`: malformed or oversized body, missing envelope, wrong URI or method) from bridge-side failures (`503` when the forward hits a D-Bus transport error, `502` when the bridge rejects the request) so the Rack Manager knows whether to fix the request or retry it, see the status table in [7.5](#75-rack-manager-alert-and-telemetry-flow). In every non-`204` case nothing is written to STATE_DB. After a bridge-side failure or a bridge restart the Rack Manager re-reads `PowerState` before retrying a `ComputerSystem.Reset` ([7.4](#74-host-power-control-flow-computersystemreset-to-rack_manager_command)).
 
 ### 7.8 Scalability and Performance Considerations
 
@@ -683,7 +716,7 @@ The state and `ResetType` tables are defined once in `sonic-dbus-bridge/include/
 | `/redfish/v1/Systems/{SystemId}`                                                    | `Manufacturer`       | FRU > CONFIG_DB (4)      | EEPROM TLV `0x2B` / `DEVICE_METADATA\|localhost` | `manufacturer`  | `/xyz/openbmc_project/inventory/system/system0` | `xyz.openbmc_project.Inventory.Decorator.Asset`      | `Manufacturer`          |
 | `/redfish/v1/Systems/{SystemId}`                                                    | `Model`              | FRU > CONFIG_DB (4)      | EEPROM TLV `0x2E` / `DEVICE_METADATA\|localhost` | `platform`      | `/xyz/openbmc_project/inventory/system/system0` | `xyz.openbmc_project.Inventory.Decorator.Asset`      | `Model`                 |
 | `/redfish/v1/Systems/{SystemId}`                                                    | `PowerState`         | STATE_DB (6)             | `HOST_STATE\|switch-host`            | `device_power_state`, `device_status` | `/xyz/openbmc_project/state/host0` | `xyz.openbmc_project.State.Host`                        | `CurrentHostState`      |
-| `/redfish/v1/Systems/{SystemId}/Actions/ComputerSystem.Reset`                       | `ResetType`          | STATE_DB (6) (write)     | `RACK_MANAGER_COMMAND\|CMD_<id>`     | `command`, `status`, `result`, `timestamp` | `/xyz/openbmc_project/state/host0` (`chassis0` for `ForceOff`) | `xyz.openbmc_project.State.Host` (`State.Chassis` for `ForceOff`) | `RequestedHostTransition` (`RequestedPowerTransition`) |
+| `/redfish/v1/Systems/{SystemId}/Actions/ComputerSystem.Reset`                       | `ResetType`          | STATE_DB (6) (write)     | `RACK_MANAGER_COMMAND\|CMD_<id>`     | `command`, `status`, `result`, `last_change_timestamp` | `/xyz/openbmc_project/state/host0` (`chassis0` for `ForceOff`) | `xyz.openbmc_project.State.Host` (`State.Chassis` for `ForceOff`) | `RequestedHostTransition` (`RequestedPowerTransition`) |
 | `/redfish/v1/Systems/{SystemId}/Actions/ComputerSystem.Reset`                       | command result       | STATE_DB (6) (read)      | `RACK_MANAGER_COMMAND\|CMD_<id>`     | `status`, `result` | `/xyz/openbmc_project/state/host0`               | `xyz.openbmc_project.State.Host`                         | (logged, releases the action slot) |
 | **FIRMWARE INVENTORY**                                                              |                      |                          |                                      |                  |                                                    |                                                          |                         |
 | `/redfish/v1/UpdateService/FirmwareInventory/switch`                                | `Version`            | STATE_DB (6)             | `BMC_FW_INVENTORY\|SONIC_OS`         | `version`        | `/xyz/openbmc_project/software/switch`             | `xyz.openbmc_project.Software.Version`                   | `Version` (`Purpose=Host`) |
@@ -696,9 +729,9 @@ The state and `ResetType` tables are defined once in `sonic-dbus-bridge/include/
 | `/redfish/v1/Chassis/{ChassisId}/LeakDetectors/{Id}`                                | `LeakDetectorType`   | STATE_DB (6)             | `LIQUID_COOLING_INFO\|{id}`          | `type`           | `/xyz/openbmc_project/sensors/leak/{id}`           | `xyz.openbmc_project.Inventory.Item.LeakDetector`        | `Type`                  |
 | `/redfish/v1/Chassis/{ChassisId}/LeakDetectors/{Id}`                                | `Status.Health`      | derived                  | -                                    | -                | `/xyz/openbmc_project/sensors/leak/{id}`           | derived from `DetectorState`                             | -                       |
 | **REDFISH EVENTS**                                                                  |                      |                          |                                      |                  |                                                    |                                                          |                         |
-| EventService -> Subscribers                                                         | `MessageId`          | -                        | -                                    | -                | `/xyz/openbmc_project/sensors/leak/{id}`           | D-Bus Signal: `PropertiesChanged`                        | `DetectorState` -> `Environmental.1.1.0.LeakDetected{Critical,Warning,Normal}` |
+| EventService -> Subscribers                                                         | `MessageId`          | -                        | -                                    | -                | `/xyz/openbmc_project/sensors/leak/{id}`           | D-Bus Signal: `PropertiesChanged`                        | `DetectorState` -> `Environmental.1.1.LeakDetected{Critical,Warning,Normal}` |
 | EventService -> Subscribers                                                         | `OriginOfCondition`  | -                        | -                                    | -                | -                                                  | `/redfish/v1/Chassis/chassis/ThermalSubsystem/LeakDetection/LeakDetectors/{id}` | -            |
-| EventService -> Subscribers                                                         | `MessageId`          | -                        | -                                    | -                | `/xyz/openbmc_project/state/host0`                 | D-Bus Signal: `PropertiesChanged`                        | `CurrentHostState` -> `ResourceEvent.1.3.0.ResourcePowering{On,Off}` / `ResourcePowered{On,Off}` |
+| EventService -> Subscribers                                                         | `MessageId`          | -                        | -                                    | -                | `/xyz/openbmc_project/state/host0`                 | D-Bus Signal: `PropertiesChanged`                        | `CurrentHostState` -> `ResourceEvent.1.3.ResourcePowering{On,Off}` / `ResourcePowered{On,Off}` |
 | EventService -> Subscribers                                                         | `OriginOfCondition`  | -                        | -                                    | -                | -                                                  | `/redfish/v1/Systems/system`                             | -                       |
 | **SONiC OEM RACK MANAGER**                                                          |                      |                          |                                      |                  |                                                    |                                                          |                         |
 | `/redfish/v1/Managers/{ManagerId}/Oem/SONiC/RackManager/Actions/SONiC.SubmitAlert`  | request body         | STATE_DB (6) (write)     | `RACK_MANAGER_ALERT\|<SensorName>`   | `severity` or `leak`, `timestamp` | `/com/sonic/RackManager`          | `com.sonic.RackManager`                                  | method `SubmitAlert(s)->b` |
@@ -716,16 +749,17 @@ The state and `ResetType` tables are defined once in `sonic-dbus-bridge/include/
 
 ## 8. Memory Consumption
 
-Memory usage is dominated by the sdbusplus connections and their object servers, the Redis connection contexts, the in-memory InventoryModel, FRU/platform JSON data and the D-Bus interface vtables. The footprint is expected to be small and stable: the only growable structures are the Rack Manager job queue and the host power action queue, which are both bounded, and the leak sensor list, which is fixed at startup. No unbounded data structures are used.
+Memory usage is dominated by the sdbusplus connections and their object servers, the Redis connection contexts, the in-memory InventoryModel, FRU/platform JSON data and the D-Bus interface vtables. The footprint is expected to be small and stable: the only growable structures are the Rack Manager job queue and the host power action queue, which are both bounded, and the leak sensor list, which has one entry per `LIQUID_COOLING_INFO|*` sensor. No unbounded data structures are used.
 
 ## 9. Restrictions / Limitations
 
 - `config.yaml` is installed and accepted on the command line, but the YAML parser is not implemented. The bridge runs with compiled-in defaults.
 - Runtime propagation is implemented for STATE_DB keys only. Identity changes in CONFIG_DB `DEVICE_METADATA|localhost` after startup require a bridge restart.
 - `CHASSIS_STATE|chassis0` is still read by the bridge and exported on the `Inventory.Manager` connection, but bmcweb resolves chassis power state through the `State.Chassis` bus name, where it is derived from the Switch-Host state. No platform daemon produces `CHASSIS_STATE` today.
+- No platform daemon writes `BMC_FW_INVENTORY|SONIC_OS` and `BMC_FW_INVENTORY|BIOS` today, so the `switch` and `bios` firmware inventory members report `N/A`.
 - `ResetType` values other than `On`, `ForceOff`, `GracefulShutdown` and `PowerCycle` are rejected with `400`. `ResetActionInfo` advertises the same four values.
 - One host power command is in flight at a time. Requests beyond the 10-entry queue are rejected, and a command that `bmcctld` never completes blocks the queue for up to 600 s.
-- Leak sensors are discovered once at startup. Sensors added to `LIQUID_COOLING_INFO` later require a bridge restart.
+- A `LeakDetector` is created for a `LIQUID_COOLING_INFO|*` row that appears after startup, but it is not removed when the row is deleted. Removing a detector requires a bridge restart.
 - The `OriginOfCondition` of leak events uses the deprecated nested `ThermalSubsystem/LeakDetection/LeakDetectors` URI rather than the canonical `Chassis/chassis/LeakDetectors/<id>` member. Both URIs are served.
 - Rack Manager alert and telemetry acceptance is fire-and-forget: `204` means the payload was parsed and queued, not persisted.
 - Assumes a reachable SONiC Redis instance with standard DB indices (4 and 6) and keyspace notifications enabled.
@@ -734,7 +768,8 @@ Memory usage is dominated by the sdbusplus connections and their object servers,
 
 - **YAML configuration parsing** in ConfigManager and a CONFIG_DB keyspace subscription for `DEVICE_METADATA|localhost`.
 - **Chassis state source**: retire the `CHASSIS_STATE` backed object in DBusExporter now that `State.Chassis` follows the Switch-Host state.
-- **Leak events**: use the canonical `LeakDetectors` member URI in `OriginOfCondition` and discover new `LIQUID_COOLING_INFO|*` sensors at runtime.
+- **Leak events**: use the canonical `LeakDetectors` member URI in `OriginOfCondition`.
+- **Rack Manager queue full**: answer `503` with `Retry-After` instead of `502 Base.OperationFailed` when the bridge queue is full.
 - **Rack Manager reachability** (`RACK_MANAGER_STATE|rack-manager`) derived from telemetry cadence.
 - **Extend the design** to cover sensors, fans(if any), PSUs and additional Redfish resources.
 - **Reconciliation after crash**: on restart the bridge rebuilds all D-Bus objects from Redis and seeds the host state from `HOST_STATE|switch-host`. A `RACK_MANAGER_COMMAND` row that was pending before the restart is no longer tracked by the bridge and is left to `bmcctld`. Verify behaviour of in-flight Redfish requests across a bridge restart.
