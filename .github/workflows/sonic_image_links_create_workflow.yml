@@ -14,7 +14,7 @@ jobs:
 
     # Steps represent a sequence of tasks that will be executed as part of the job
     steps:
-      - uses: actions/checkout@v2 
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7 
         
       - name: Run the script to build a json file with details about various builds for various platforms
         run: sh ./generate_sonic_image_links.sh
