@@ -507,6 +507,28 @@ repositories.
 The design is platform independent. It requires no ASIC vendor or platform SAI
 implementation.
 
+### 7.13 First Prototype Deviations
+
+The first prototype, [sonic-gnmi PR 984](https://github.com/sonic-net/sonic-gnmi/pull/984),
+is for a lab device only. It implements the Pathz track from 7.3 and 7.5. It
+differs from this design as follows. Each row is a prototype limit, not a
+change to the requirement.
+
+| Area | Design | Prototype | Effect |
+|------|--------|-----------|--------|
+| Policy loading (7.6, 7.11) | Index an immutable snapshot at activation; no `CONFIG_DB` read per request. | One Lua script scans both tables with `KEYS` and reads every row at each check: at RPC start, before every stream `Send`, and every minute per stream. At most 256 entries are read. | Consistent snapshot per decision. Latency and Redis load grow with request rate. No performance qualification. |
+| Reload and streams (7.6) | Terminate existing streams when a new snapshot activates. | A stream ends when its next `Send` or its one-minute recheck is denied. Other streams continue. | A revoked stream can stay open until its next sample or one minute. |
+| Readiness (5.1, 7.10, 14.4) | Each consumer exposes local readiness for its active snapshot. | None. Failures appear only in the server log. | An operator sees `UNAVAILABLE` and must read the log and `CONFIG_DB`. |
+| Invalid policy (7.9) | Stop protected traffic. | Same. Any invalid row or unreadable table returns `UNAVAILABLE` to every client, enrolled or not. | One bad row stops all Get, Set and Subscribe until it is fixed with `sonic-db-cli`. |
+| Target (9.3.3) | A rule can carry a `target`. | Enrolled clients can use only OpenConfig paths without a target. A rule with any `target`, or an origin other than `openconfig`, is invalid. | See the invalid-policy row. Native database paths cannot be permitted. |
+| Origin in a path (7.5) | An origin inside a request path is invalid when a prefix is present. | Rejected only if it differs from the prefix origin; an identical one is accepted. | None for a client that follows the gNMI conventions. |
+| No verified CN (5.2) | `UNAUTHENTICATED`. | `PERMISSION_DENIED`. | Unreachable: the server requires mutual TLS. |
+| `union_replace` (7.5) | Needs a permit for every affected resource. | `UNIMPLEMENTED` when a path policy is active. | Clients must use Replace and Update. |
+| Namespaces | Not specified. | Default namespace only. | Multi-ASIC is not handled. |
+| gNSI Pathz Rotate (7.7) | Rejected while `CONFIG_DB` is the source. | Same: `FAILED_PRECONDITION`. | None. |
+| File-based `-pathz_policy` (7.7) | Disabled while `CONFIG_DB` is the source. | The flags cannot be combined. Without the new flag, file-based behavior is unchanged from master. | None. |
+| Policy update (7.1) | One transaction. | The lab playbook writes rows with separate commands. | A reader can see a partial policy between commands. |
+
 ## 8. SAI API
 
 No SAI API change is required.
@@ -591,7 +613,6 @@ The following `config_db.json` fragment shows the canonical data shape:
     "GNMI_PATHZ_RULE": {
         "allow-interface-read": {
             "role": "reader",
-            "target": "default",
             "origin": "openconfig",
             "path": "/interfaces/interface[name=*]",
             "mode": "READ",
@@ -606,6 +627,13 @@ The following `config_db.json` fragment shows the canonical data shape:
     }
 }
 ```
+
+The example sets no `target`. A gNMI request for an OpenConfig path carries no
+target, and `default` is not a target value that the gNMI server assigns. A rule
+with `"target": "default"` therefore never matches an ordinary OpenConfig
+request, and the first prototype rejects it as invalid (see
+[7.13](#713-first-prototype-deviations)). Set `target` only when the consumer
+documents the target values it supports.
 
 The model has no policy metadata or activation table. Policy identity,
 freshness, and transaction signaling are runtime and configuration concerns
@@ -728,6 +756,11 @@ design.
 3. Decide whether a future revision needs independent role declarations or
    policy version and activation metadata.
 4. Define reload triggers and local readiness reporting for every authorization
-   consumer.
+   consumer. The first prototype has neither: it reads `CONFIG_DB` at each check
+   and reports no readiness (7.13).
 5. Confirm the canonical Pathz parser and precedence contract against runtime
-   consumer tests before implementation review.
+   consumer tests before implementation review. The first prototype's tests in
+   `internal/configpathz/policy_test.go` cover length, exact key,
+   wildcard, direct-principal, deny-tie, partial-overlap and default-deny
+   precedence. They also pin that a keyed rule never covers a keyless request.
+   Another consumer must pass the same cases before this item closes.
