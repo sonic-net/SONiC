@@ -19,6 +19,7 @@
   - [3.4 PORT_MEDIA_SETTINGS](#34-port_media_settings)
   - [3.5 List of standard TX RX SI parameters](#35-list-of-standard-tx-rx-si-parameters)
   - [3.6 Sample Optics SI setting file](#36-sample-optics-si-setting-file)
+  - [3.7 Module precoding](#37-module-precoding)
 - [4 High-Level Design](#4-high-level-design)
 - [5 SAI API](#5-sai-api)
 - [6 Configuration and management](#6-configuration-and-management)
@@ -34,6 +35,7 @@
 | Rev |     Date    |       Author                       | Change Description                  |
 |:---:|:-----------:|:----------------------------------:|-------------------------------------|
 | 0.1 | 05/05/2023  | Anoop Kamath                       | Initial version                       
+| 0.2 | 11/12/2026  | Pavan Kalyan Nakka                 | Add ModulePrecoding
 
 ### Definition
 
@@ -214,6 +216,32 @@ Default values can be platform defaults for multiple vendors in each section.
 }
 ```
 
+### 3.7 Module precoding
+Some modules provide a module-wide control for host-side precoding: TP1 precoding on the host input (pairs with the switch ASIC Tx precoding) and TP4 precoding on the host output (pairs with the switch ASIC Rx precoding). Module and ASIC must match for the link to come up, and different platforms can need different values for the same module, so the value can be set per vendor/part number in optics_si_settings.json with a ModulePrecoding block. It goes in the same vendor or Default entry as the SI parameters:
+
+```
+"200G_SPEED": {
+        "VENDOR-PN": {
+                "OutputAmplitudeTargetRx": {
+                        ...
+                },
+                "ModulePrecoding": {
+                        "TP1": false
+                }
+        }
+}
+```
+
+The ASIC side is configured separately, with per-lane `tx_precoding`/`rx_precoding` in `media_settings.json` (see the [ASIC SerDes precoding HLD](https://github.com/sonic-net/SONiC/blob/master/doc/pmon/precoding_via_media_settings_hld.md)). TP1 pairs with `tx_precoding` and TP4 pairs with `rx_precoding`. The platform must keep them consistent for each vendor/PN and speed; if they don't match, the link does not come up.
+
+- ModulePrecoding is a dict with optional keys TP1 and TP4, each true/false (or 1/0). Only the listed controls are changed; others keep the module value.
+- If the block is absent or removed, xcvrd writes nothing and the module keeps its current value. After a rollback that removes ModulePrecoding, the module keeps the value xcvrd wrote earlier until a module reset or power cycle restores the default. To return to the default without a reset, set the value explicitly (for example `"TP1": true`).
+- The control is not part of CMIS. It is applied only to modules whose xcvr API supports it (CmisApi.is_module_precoding_supported(); False by default, implemented by vendor-specific APIs selected by vendor name and part number).
+- Current implementation: `PinewaveCmisApi`, used for vendor `PINEWAVE` and part number `T-RH8ENH-NMT`. It uses lower memory byte 29 (0x1D): bit 3 = TP1, bit 2 = TP4. CMIS defines bytes 29-30 as Custom. The write is a read-modify-write of only the requested bits, followed by a read-back.
+- An invalid ModulePrecoding value is logged and ignored; the SI parameters in the same entry are still applied.
+- A vendor entry replaces the Default entry for that speed (no merge), so when adding ModulePrecoding for a vendor, copy the Default SI parameters into the vendor entry.
+- The control is module-wide: all subports of a module must resolve to the same ModulePrecoding value.
+
 ## 4 High-Level Design
 Please refer below points in line with flow diagram.
 
@@ -244,6 +272,10 @@ Reference Register: Upper page 10h byte 153 - 173 (desired Host defined SI setti
 7. Validate the config_status code, if the status is not config success, then force CMIS to reinit and retry. If the configuration fails after 3 retry attempts, print an error message and exit from initializing this port. If config_status is successful, then continue with the DP_INIT state in the CMIS state machine.  
 Reference Register: Upper Page 11h Byte 202-205 (config_status register)  
 
+8. Module precoding (section 3.7): in AP_CONFIG, ModulePrecoding is removed before staging and written directly to the module (it is not part of the Staged Control Set). EC = 1 only if SI parameters are present; an entry with only ModulePrecoding uses EC = 0. If set_module_precoding() fails (read or write error, or a read-back value that differs), CMIS reinits and retries, as for any other CMIS init failure (7). After 3 retries the port goes to CMIS_STATE_FAILED; set_application() and DPInit do not run, so the link stays down.
+
+9. In DP_PRE_INIT_CHECK, if the application is already active (e.g. xcvrd/pmon restart, config reload, warm reboot) and the module precoding value differs from the configured value, the datapath is re-initialized so AP_CONFIG writes it. This re-init takes the link down one time; ports whose value already matches are not re-initialized. The check is skipped during fast reboot (section 7). If xcvrd cannot read the module value, it logs `unable to read module precoding, skip check` (NOTICE), skips the check, and the port goes to READY; the check runs again at the next CMIS state machine run for the port. On module insertion, reset or cold boot the value is written during the normal initialization, without an extra re-init.
+
 CMIS FSM change:
 
 ![CMIS_FSM drawio (1)](https://github.com/AnoopKamath/SONiC/assets/115578705/36fc90a7-37f9-4c63-b073-034943daa517)
@@ -266,6 +298,11 @@ There are no changes to any CLI/YANG model or Config DB enhancements.
 ## 7 Warmboot and Fastboot Design Impact
 There is no impact to Warmboot and Fastboot design. This feature is invoked as part of exisiting CMIS manager flow only
 
+Module precoding (sections 3.7 and 4) has these rules:
+- Warm reboot: optics are not reset by a warm reboot, so they keep the value written before it. The mismatch check of step 9 runs during warm recovery. This is needed for a warm-reboot upgrade from an image without ModulePrecoding: the module still has its default value, and without the check it would keep it until a module reset or cold reboot. A port whose value differs is re-initialized once (one link flap); a port whose value matches is not touched.
+- The ASIC side (`tx_precoding`/`rx_precoding` in `media_settings.json`) is not re-sent during warm recovery. A change to the ASIC-side precoding therefore needs a cold reboot. An image that changes both the ASIC side and ModulePrecoding for the same module must not be deployed with a warm reboot; otherwise the module gets the new value, the ASIC keeps the old one, and the link goes down until a cold reboot.
+- Fast reboot: the mismatch check of step 9 is skipped. xcvrd reads the fast-reboot status once, when it starts. An xcvrd that starts during a fast reboot does not load optics_si_settings.json, for the life of that process. It writes no optics SI settings and no module precoding, so a module inserted or reset during this time keeps its default precoding; if that does not match the ASIC, the link does not come up. To recover, restart xcvrd after the fast-reboot finalization, then re-initialize the port datapath.
+
 ## 8 Restrictions or Limitations
 If transceiver is not present:
  - All the workflows mentioned above will not invoke
@@ -275,3 +312,10 @@ Modules that do not support CMIS and not part of CMIS state machine are not in t
 1. Check XCVRD/CMIS log if optics SI settings are succesfully applied for module which expect the SI settings.
 2. Check XCVRD/CMIS log if optics SI settings are ignored for modules that dont expect the SI settings.
 3. Validate no link flaps or link down once SI settings are applied
+4. Check XCVRD/CMIS log and module value if ModulePrecoding is applied at datapath initialization (including after a module reset), and no re-init or link flap when the module value already matches.
+5. Check XCVRD/CMIS log if an invalid ModulePrecoding value is ignored and the other SI settings are still applied.
+6. After a cold boot, xcvrd restart with a value that differs on an active port: one re-init, then the link comes up. At the next xcvrd restart: no re-init.
+7. Warm reboot with a value that differs: one re-init of that port, then the link comes up. Warm reboot with matching values: no re-init and no link flap.
+8. Fast reboot: xcvrd logs that it skips loading media_settings.json and optics_si_settings.json, and no precoding re-init happens. A module inserted after the fast reboot keeps its default value.
+9. A write that fails or does not stay in the module: 3 retries, then CMIS_STATE_FAILED.
+10. A module without support and a ModulePrecoding block (for example in Default): a NOTICE at each init, and no write.
