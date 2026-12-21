@@ -195,8 +195,6 @@ HWSFLOW uses the same `MIRROR_SESSION` and `PORT_MIRROR_SAMPLE` tables as sample
 | Sample rate and truncate size | On each binding | On the session |
 | PortChannel source | Member ports | The LAG object when the SAI supports it, else the member ports |
 
-HWSFLOW bindings and the sFlow feature (`SFLOW|global`) cannot be configured together, the same as sampled ERSPAN bindings. An HWSFLOW session without bindings can coexist with `SFLOW|global`. Switching between sFlow and HWSFLOW bindings needs the same `orchagent` restart as sampled ERSPAN.
-
 ### 3.1.1 Architecture Overview
 The following diagram shows the end-to-end control flow for sampled port mirroring with truncation:
 
@@ -449,7 +447,7 @@ Mirror Orchestration agent is modified to support this feature:
 
 MirrorOrch consumes `MIRROR_SESSION` for export configuration and `PORT_MIRROR_SAMPLE` for sampled source bindings. Each enabled binding applies its sampling policy and references the corresponding export session's SAI object. Disabled bindings retain their configuration without active sampling attachments.
 
-An enabled binding creates or acquires a compatible SamplePacket profile. Its direction selects the following port attributes:
+Each active binding has its own SamplePacket object. The binding's direction selects the following port attributes:
 
 - **rx**: `SAI_PORT_ATTR_INGRESS_SAMPLEPACKET_ENABLE` + `SAI_PORT_ATTR_INGRESS_SAMPLE_MIRROR_SESSION`.
 - **tx**: `SAI_PORT_ATTR_EGRESS_SAMPLEPACKET_ENABLE` + `SAI_PORT_ATTR_EGRESS_SAMPLE_MIRROR_SESSION`.
@@ -794,8 +792,8 @@ SONiC Yang model  and OpenConfig extension models will be introduced for this fe
      +--rw MIRROR_SESSION
      |  +--rw MIRROR_SESSION_LIST* [name]
      |     +--rw name         string
-     |     +--rw src_ip?      inet:ipv4-address
-     |     +--rw dst_ip?      inet:ipv4-address
+     |     +--rw src_ip?      inet:ip-address
+     |     +--rw dst_ip?      inet:ip-address
      |     +--rw gre_type?    string
      |     +--rw dscp?        uint8
      |     +--rw ttl?         uint8
@@ -830,9 +828,11 @@ SONiC Yang model  and OpenConfig extension models will be introduced for this fe
          +--rw truncate_size?   uint32 (64..9216)
 ```
 
-The `port` key is a union of leafrefs to `PORT/PORT_LIST/name` and `PORTCHANNEL/PORTCHANNEL_LIST/name` in their respective YANG modules. YANG validates source-port and mirror-session references, mandatory fields, and value ranges for both enabled and disabled bindings. A mirror session referenced by `PORT_MIRROR_SAMPLE` must have type `ERSPAN`. Each sampled binding specifies its source interface and direction through the `port` and `direction` keys. The referenced `MIRROR_SESSION` entry must not configure `src_port`.
+For sampled ERSPAN bindings, `sample_rate` is mandatory and `truncate_size` is optional.
 
-**Configuration exclusivity:** Explicit `SFLOW|global` configuration and `PORT_MIRROR_SAMPLE` entries are mutually exclusive system-wide. GCU/YANG validation rejects any candidate configuration containing both, regardless of port, direction, or admin state. Unsampled SPAN/ERSPAN is not subject to this restriction.
+Each sampled binding specifies its source interface and direction through the `port` and `direction` keys. The `port` key is a union of leafrefs to `PORT/PORT_LIST/name` and `PORTCHANNEL/PORTCHANNEL_LIST/name` in their respective YANG modules. YANG validates source-port and mirror-session references, mandatory fields, and value ranges for both enabled and disabled bindings.
+
+**Configuration exclusivity:** An explicit `SFLOW|global` entry and any `PORT_MIRROR_SAMPLE` binding are mutually exclusive within the same CONFIG_DB namespace. The CLI checks each target namespace before writing to CONFIG_DB. GCU validates the final candidate configuration independently for each namespace. Unsampled SPAN/ERSPAN is not subject to this restriction.
 
 **Runtime mode:** Once `orchagent` selects sFlow or sampled ERSPAN, it keeps that mode for the lifetime of the process. Even after the old configuration and its hardware resources have been removed, switching to the other mode requires an `orchagent` restart.
 
@@ -909,7 +909,7 @@ To change `sample_rate`, `truncate_size`, or `mirror_session`, remove and recrea
 
 **Switching between sFlow and sampled ERSPAN:**
 
-1. Remove the current mode's configuration. When leaving sampled ERSPAN, remove all `PORT_MIRROR_SAMPLE` bindings, including disabled ones. When leaving sFlow, remove the sFlow configuration, including `SFLOW|global`. Disabling the current mode is not sufficient.
+1. Remove the current mode's configuration from the affected CONFIG_DB namespace. When leaving sampled ERSPAN, remove all `PORT_MIRROR_SAMPLE` bindings, including disabled ones. When leaving sFlow, remove the sFlow configuration, including `SFLOW|global`. Disabling the current mode is not sufficient.
 2. Wait for `orchagent` to detach the old mode's sampling resources from the affected ports and remove its SamplePacket objects.
 3. Restart `orchagent`.
 4. Configure the new mode.
@@ -1269,13 +1269,13 @@ The following test cases validate the mirror capability discovery and validation
 | 27 | Verify enabled PORT_MIRROR_SAMPLE creation and removal, including SamplePacket and export-reference lifecycle |
 | 28 | Verify that truncation attributes (TRUNCATE_ENABLE, TRUNCATE_SIZE) are set on the SamplePacket when truncate_size > 0 |
 | 29 | Verify unsampled MIRROR_SESSION source bindings without sampling entries create no SamplePacket |
-| 30 | Verify two ports with different rates share an export OID and use distinct compatible SamplePacket profiles |
+| 30 | Verify two ports with different rates share an export OID and use distinct SamplePacket objects |
 | 31 | Verify that the sampled-mirror capabilities are published to STATE_DB (SWITCH_CAPABILITY) |
 | 32 | Verify TX direction: SamplePacket bound via EGRESS_SAMPLEPACKET_ENABLE + EGRESS_SAMPLE_MIRROR_SESSION, with no active ingress binding |
 | 33 | Verify sample_rate=1 is rejected, including when truncate_size is configured, and sample_rate=2 is accepted as the minimum valid value |
 | 34 | Verify that removing a sampled binding clears only its source-port/direction attributes |
 | 35 | Verify multiple source ports: each configured port is programmed with the sampled-mirror attributes |
-| 36 | Verify CLI both produces RX and TX attachments; equal-policy profile reuse preserves independent sampling |
+| 36 | Verify the CLI `both` option creates separate RX and TX bindings that use distinct SamplePacket objects when active |
 | 37 | Verify binding remove/add changes policy without disrupting other users of the shared export session |
 | 38 | Verify in-place down/up/down transitions preserve the binding configuration and policy, activate/clean up sampled attachments, and leave the shared export and other bindings unaffected; repeated enable/disable is idempotent |
 | 39 | Verify bypassed validation cannot overwrite conflicting sFlow resources; cleanup failure blocks activation |
@@ -1293,7 +1293,7 @@ The following test cases validate the mirror capability discovery and validation
 | 46 | Verify that mirrored packets are truncated to configured size |
 | 47 | Verify that a sampled mirror session is rejected when the platform does not support sampled mirroring or truncation |
 
-Additional configuration tests cover new-table field/reference validation, CLI `both` prevalidation, and rejection of explicit `SFLOW|global` plus sampled-binding entries in either configuration order, including disabled entries. A rejected request must leave CONFIG_DB unchanged.
+Additional configuration tests cover field and reference validation for `PORT_MIRROR_SAMPLE` and CLI prevalidation of `both`. Verify that `SFLOW|global` and sampled bindings are allowed in different CONFIG_DB namespaces but rejected in the same namespace, in either configuration order and even when disabled. A rejected request must leave the affected namespace's CONFIG_DB unchanged.
 
 ## 9.4 HWSFLOW Session Test Cases
 
@@ -1303,7 +1303,7 @@ Additional configuration tests cover new-table field/reference validation, CLI `
 | 2 | Swss mock: a PortChannel binding uses the LAG object when capable and the member ports otherwise; a binding on a member port is not programmed where the LAG is sampled |
 | 3 | Swss mock: an HWSFLOW session is rejected without `sample_rate`, with an ERSPAN-only field, or without a capability it needs; without `truncate_size` it truncates at 128 bytes if the platform supports truncation |
 | 4 | Swss mock: a binding takes its sample rate from the session; a binding with its own rate is not programmed |
-| 5 | YANG and CLI: field rules of the session and the binding. CLI: an HWSFLOW binding and `SFLOW|global` are rejected in both orders; an HWSFLOW session without bindings is accepted with `SFLOW|global` |
+| 5 | YANG and CLI: field rules of the session and the binding. CLI: reject an HWSFLOW binding and `SFLOW\|global` in the same CONFIG_DB namespace in either order; allow an HWSFLOW session without bindings to coexist with `SFLOW\|global` |
 | 6 | System: the collector receives sFlow version 5 datagrams with the session's agent address, UDP ports and sample rate; the sample count matches the rate; the sampled header has the truncate size |
 | 7 | System: two sessions with different rates, one port each; each port samples at the rate of its session |
 | 8 | System: a PortChannel source; packets received on each member are sampled at the session rate |
