@@ -4,7 +4,7 @@
 |---|---|
 | Target version | SONiC 202705 |
 | Status | Draft for review, 2026-11-15 |
-| Python baseline | sonic-buildimage `src/system-health` at https://github.com/sonic-net/sonic-buildimage/tree/def99013c17eee6cc51f759fa24f5979ba2b6659/src/system-health · sonic-utilities `show/system_health.py` at https://github.com/sonic-net/sonic-utilities/blob/0dee3fbed13ce69c9766c8e4b931910210f31f82/show/system_health.py |
+| Python baseline | sonic-buildimage `src/system-health` at https://github.com/sonic-net/sonic-buildimage/tree/2dc699ed202eba2736bc9ba5c9e820ba3d60a91c/src/system-health · sonic-utilities `show/system_health.py` at https://github.com/sonic-net/sonic-utilities/blob/0dee3fbed13ce69c9766c8e4b931910210f31f82/show/system_health.py |
 | Baseline HLDs | https://github.com/sonic-net/SONiC/blob/master/doc/system_health_monitoring/system-health-HLD.md · https://github.com/sonic-net/SONiC/blob/master/doc/system_health_monitoring/system-ready-HLD.md (outdated; the Python code is the reference) |
 
 ## 1. Motivation
@@ -52,12 +52,12 @@ DPUs; PSS on the same devices, before and after, is still to be measured.
 
 | ID | Requirement | Pri |
 |---|---|---|
-| R1 | Same results as Python at the baseline for the Services, Hardware and user-defined checks: object names, messages, `summary`. | P1 |
+| R1 | Same results as Python at the baseline for the Services, Hardware, BMC and user-defined checks: object names, messages, `summary`. | P1 |
 | R2 | Same system-ready as Python at the baseline: `ALL_SERVICE_STATUS`, one global `SYSTEM_READY\|SYSTEM_STATE`, console message. | P1 |
 | R3 | LED as in Python: normal color when OK; when Not OK, booting color during monit's start delay, then fault color. Set every daemon cycle and every CLI run. | P1 |
 | R4 | `show system-health summary\|detail\|monitor-list` output is unchanged. | P1 |
-| R5 | The same configuration files as Python, with the same keys and defaults. `/usr/share/sonic/device/<platform>/system_health_monitoring_config.json`: `polling_interval`, `services_to_ignore`, `devices_to_ignore`, `include_devices`, `user_defined_checkers`, `led_color` and `optional_containers`; checked at the start of every check cycle and every sysmonitor service scan, and re-read when it changes; an invalid file means the defaults; without the file healthd exits at start with status 0, as Python does, and `Restart=always` restarts it within systemd's start limit (§5). `/etc/monit/monitrc`: its `with start delay` sets how long a Not OK system shows the booting LED color (300s without it; §5 has two cases where Python's value differs). No new files or settings. | P1 |
-| R6 | Every command, Docker API call and platform API call after start has a 15s timeout; user-defined checks get the polling interval, but at least 60s. Building the vendor's chassis at start and Redis calls wait, as in Python. A timeout counts as that check failing, except that a container whose merged directory or `group:` members cannot be read in time is read again next cycle, as when `docker inspect` answers nothing; an optional container whose image check times out is not expected that cycle; a sysmonitor D-Bus call that times out is retried; a platform API call that times out is abandoned, and the LED is left alone until it returns. A timed-out systemd call in sysmonitor keeps the unit's last status. The result of each timeout is in §4. | P1 |
+| R5 | The same configuration files as Python, with the same keys and defaults. `/usr/share/sonic/device/<platform>/system_health_monitoring_config.json`: `polling_interval`, `services_to_ignore`, `devices_to_ignore`, `include_devices`, `user_defined_checkers`, `led_color` and `optional_containers`; checked at the start of every check cycle and every sysmonitor service scan, and re-read when it changes; an invalid file means the defaults; for a known platform without the file, healthd does no checks and stays up until it is stopped, so the unit stays active without restarts and without a change to the unit file (§5); without a platform name (no `PLATFORM`, no `machine.conf`, no platform in CONFIG_DB), healthd exits with status 1, as Python does, and systemd starts it again. `/etc/monit/monitrc`: its `with start delay` sets how long a Not OK system shows the booting LED color (300s without it; §5 has two cases where Python's value differs). No new files or settings. | P1 |
+| R6 | Every command, Docker API call and platform API call after start has a 15s timeout; user-defined checks get the polling interval, but at least 60s. The ping of the BMC has a 10s timeout. The read of the BMC's `SYSTEM_HEALTH_INFO` has a 5s timeout for the connect and for each socket call, and a 10s timeout for the whole read. Building the vendor's chassis at start and Redis calls wait, as in Python. A timeout counts as that check failing, except that a container whose merged directory or `group:` members cannot be read in time is read again next cycle, as when `docker inspect` answers nothing; an optional container whose image check times out is not expected that cycle; a sysmonitor D-Bus call that times out is retried; a platform API call that times out is abandoned, and the LED is left alone until it returns. A timed-out systemd call in sysmonitor keeps the unit's last status. The result of each timeout is in §4. | P1 |
 | R7 | `cargo test` runs in the package build. | P2 |
 
 R1 to R4 exclude the differences in §5. Until the image change merges, every change to the Python baseline is
@@ -72,6 +72,7 @@ ported into it, and the baseline moves with it.
  │ checker loop (polling_interval, default 60s)                                │
  │   Hardware     ← STATE_DB TEMPERATURE/FAN/PSU/LIQUID_COOLING_INFO           │──► STATE_DB SYSTEM_HEALTH_INFO
  │   Services     ← monit, Docker API, supervisorctl, CONFIG_DB FEATURE        │──► status LED (platform API, PyO3)
+ │   BMC          ← switch host: BMC link, the BMC's STATE_DB over TCP         │
  │   User-defined ← configured commands                                        │──► events
  │ sysmonitor                                                                  │──► STATE_DB ALL_SERVICE_STATUS|*,
  │   systemctl, systemd D-Bus job events, 15s rescan; STATE_DB FEATURE         │            SYSTEM_READY|SYSTEM_STATE
@@ -100,6 +101,11 @@ Rust packages of sonic-buildimage.
   processes, each with a `process-not-running` event; otherwise only the processes it lists are judged. When the Docker
   container list fails or times out, no container is known to run or to be stopped: the cycle reports one Not OK object,
   `docker`, and no result per container, only the `critical_processes` syntax errors already known (§5).
+- **BMC:** on a switch host (`switch_host=1` in `platform_env.conf`), as Python's BmcChecker since
+  https://github.com/sonic-net/sonic-buildimage/pull/30410: the link to the BMC (sysfs `operstate` of `bmc_if_name`,
+  then one ping of `bmc_addr`, from `/etc/sonic/bmc.json`), then the `SYSTEM_HEALTH_INFO` table that the BMC's own
+  healthd writes in the BMC's STATE_DB, read over TCP. Each object of the BMC is reported, with the time and the
+  interval of the BMC's last update, with Python's names and messages (§5 has the three differences).
 - **User-defined checks:** the vendor commands in `user_defined_checkers`, from the platform's root-owned configuration
   file only, run through the shell each cycle, and their output (a category line, then `object:message` lines) is parsed
   as in Python. Used by BlueField (CPU and DDR throttling), Pensando and Super Micro.
@@ -122,15 +128,20 @@ Rust packages of sonic-buildimage.
 - **Events:** `process-not-running` and `liquid-cooling-leak` from `sonic-events-host`. As in Python, a publisher is
   opened for each batch and closed after it. No YANG model defines `liquid-cooling-leak`: `sonic-events-host.yang`
   models `process-not-running`, but not this event; the gap predates this change (§9).
-- **Publisher:** `SYSTEM_HEALTH_INFO` is deleted and written anew every cycle (a reader can find it empty in between,
-  as with Python), and deleted when healthd stops.
+- **Publisher:** every cycle, `SYSTEM_HEALTH_INFO` gets every object, with an empty value when it is OK (a BMC object as
+  `BMC:<name>`; `BMC:BMC-LastUpdate` and `BMC:BMC-RefreshInterval` are OK and have their update messages, as in Python),
+  then `summary`, `last_updated` (UTC) and `polling_interval`, as in Python since
+  https://github.com/sonic-net/sonic-buildimage/pull/30410. healthd writes all fields in one `HSET`, then removes the
+  fields that the cycle did not write, with one `HDEL` for each field, because the swss-common C API removes one field
+  per call (§5, §9). The table is deleted when healthd stops.
 - **Redis errors:** healthd's connections are opened once and its CONFIG_DB reads do not reconnect, and a restarted
   Redis has lost what healthd wrote, `SYSTEM_READY` among it. So when a Redis call fails, healthd makes the same call on
   a new connection. If that call works (the old connection was lost), or no new connection can be made (Redis is down),
   healthd does not act on that cycle or scan (no LED, no `SYSTEM_HEALTH_INFO`, no system state or console message),
-  exits with status 1, and systemd (`Restart=always`) starts it again, waiting for Redis. The new process removes any
-  `SYSTEM_READY` an earlier healthd left (a killed one leaves it too), so it starts as at boot: it writes
-  `SYSTEM_HEALTH_INFO` anew, and `SYSTEM_READY` once the system is up. If the call on the new connection fails too, the
+  exits with status 1, and systemd (`Restart=always`) starts it again, waiting for Redis. The new process writes
+  `SYSTEM_HEALTH_INFO` anew. A `SYSTEM_READY` that an earlier healthd left (a killed one leaves it too) stays during the
+  first scan, as in Python; that scan writes UP again when the system is up, and removes it when the system is down, as
+  at boot. If the call on the new connection fails too, the
   error comes from the data (a key of the wrong type, for instance): it is reported in the results, and healthd goes on,
   as Python did. `healthcheck` reports any Redis error in its results, as the Python CLI did.
 - **sysmonitor:** unit properties from `systemctl show`, unit changes from systemd's `JobRemoved` signal over D-Bus
@@ -150,10 +161,12 @@ Rust packages of sonic-buildimage.
 | Docker container list (15s) | Service `docker` Not OK: "Failed to retrieve the running container list"; no result per container that cycle. |
 | Docker image check of an optional container (15s) | The container is not expected that cycle. |
 | `docker inspect` for the merged directory (15s) | The container's processes are not judged that cycle; read again next cycle. |
-| `supervisorctl status` in a container (15s) | Each critical process Not OK: "Process '<process>' in container '<container>' is not running", with a `process-not-running` event each. |
+| `supervisorctl status` in a container (15s) | Each critical process Not OK: "Process '\<process>' in container '\<container>' is not running", with a `process-not-running` event each. |
 | `supervisorctl status` for a `group:` line (15s) | The container's processes are not judged that cycle; read again next cycle. |
-| User-defined command (polling interval, at least 60s) | `UserDefine` object `UserDefinedChecker - <command>` Not OK: "Failed to get output of command "<command>"". |
+| User-defined command (polling interval, at least 60s) | `UserDefine` object `UserDefinedChecker - <command>` Not OK: "Failed to get output of command "\<command>"". |
 | Platform API call (15s) | The CLI shows the LED as N/A; healthd leaves the LED until the call returns. |
+| Ping of the BMC (10s) | `BMC-Connectivity` Not OK: "\<interface> peer \<address> unreachable". |
+| Read of the BMC's `SYSTEM_HEALTH_INFO` (connect and each socket call 5s, the whole read 10s) | `BMC-Connectivity` Not OK: "Cannot connect to BMC Redis: ..." or "Error reading BMC health data: ..."; the next cycle tries again. |
 | `systemctl show` in sysmonitor (15s) | The unit keeps its last status. |
 | D-Bus connection and subscription of sysmonitor (15s) | Retried after 5s; the 15s rescans go on. |
 
@@ -203,7 +216,7 @@ the error.
 | `polling_interval` is not a number | The main loop ends with `TypeError` after its first cycle; as in the Redis row, sysmonitor's thread keeps the process up, so no health check runs any more and systemd does not restart it. | The default, 60s. |
 | `polling_interval` is too large to wait for | The wait raises `OverflowError`; the main loop ends, and the process stays up as in the Redis row. | The longest wait there is. |
 | The LED cannot be set (the vendor's method raises) | "Failed to set system led due to - " and the exception's `repr()`, for example `OSError('...')`. | The same text with the exception's message only: the platform API passes no exception type. |
-| A checker fails (an `Internal` entry) | "Failed to perform health check for <checker> due to exception - " and the exception's `repr()`. | The same text with the error's message. |
+| A checker fails (an `Internal` entry) | "Failed to perform health check for \<checker> due to exception - " and the exception's `repr()`. | The same text with the error's message. |
 | When sysmonitor first scans | After its systemd and FEATURE subscriptions are up (it waits up to 60s). | At once; a unit job that ends before the subscriptions are up is found by the next 15s rescan. |
 | How the CLI builds the chassis | `sonic_platform.chassis.Chassis()` | `Platform().get_chassis()`, as the daemon does; on Mellanox, `Platform()` builds `SmartSwitchChassis` or `ModularChassis` where they apply. |
 | The CLI's `get_status_led()` raises | A traceback. | The LED shows as N/A. |
@@ -211,8 +224,11 @@ the error.
 | The fan message | "target speed date" | "target speed data" |
 | A unit that both targets want, named in `services_to_ignore` | It is listed twice and only one copy is removed, so it is still checked. | It is listed once, and ignored. |
 | `show system-health monitor-list` | Sets and initializes the LED. | Also reads it: the CLI runs the same cycle for all three commands. |
-| No `system_health_monitoring_config.json` | The daemon builds the vendor's chassis, then exits with status 0 (with 1 when `sonic_platform` is missing too), and systemd restarts it. | healthd exits with status 0 before it loads the vendor's platform. A start this fast reaches systemd's default start limit (5 starts in 10s) and leaves the unit failed, where Python's slower start may keep it restarting. |
-| healthd starts after one that was killed, or exited on a Redis error | The `SYSTEM_READY` the earlier daemon wrote stays until the state changes: an UP can stay while the system is down. | Removed at start; written again once the system is up. |
+| No `system_health_monitoring_config.json` for a known platform | The daemon builds the vendor's chassis, then exits with status 0 (with 1 when `sonic_platform` is missing too), and systemd (`Restart=always`) starts it again and again. | healthd logs the warning once and does not load the vendor's platform. It runs no checks and no sysmonitor, and it waits until SIGTERM or SIGINT stops it (status 0). The unit stays active without restarts, so systemd's start limit (5 starts in 10s) cannot leave it failed. |
+| How `SYSTEM_HEALTH_INFO` is written | One `MULTI`/`EXEC` transaction: `DEL`, then an `HSET` for each field. A reader sees the old table or the new one. | One `HSET` of all fields, then one `HDEL` for each field that went away: the swss-common C API has no `MULTI`/`EXEC`, and it removes one field per call. A reader never sees the table empty or with only some new fields, but until the last `HDEL` it can see the new fields with those of objects that the cycle no longer has: for that moment, a fault that has cleared reads as Not OK, also to the BMC check of a switch host. |
+| The link check of the BMC | `chassis.get_bmc_if_link_status()`, which a vendor can override. | A copy of the default `ChassisBase.get_bmc_if_link_status()` (sysfs `operstate`, then one ping): the platform API facade does not have this method (https://github.com/sonic-net/sonic-platform-common/issues/862). No vendor overrides it. |
+| The read of the BMC's `SYSTEM_HEALTH_INFO` | A swss-common `DBConnector` over TCP. Its connect and reads have a 5s timeout, but the `SELECT` in its constructor comes before `setTimeout` and has no limit. | healthd's own small Redis client, because the C API has no read timeout: the connect and each socket call wait at most 5s, and the whole read at most 10s, so every read ends and the next cycle tries again. A reply has a budget of 16 MiB (its bytes, and the memory of each parsed element). The address resolution has no limit, as in Python, but the check waits for it at most 0.5s more. |
+| healthd starts after one that was killed, or exited on a Redis error | The `SYSTEM_READY` the earlier daemon wrote stays until the state changes: an UP can stay while the system is down. | Kept during the first scan, as in Python; that scan writes UP again when the system is up, and removes it when the system is down. |
 | A container's `critical_processes` file cannot be read (the container stopped meanwhile) | The error ends the Services check: one `Internal` entry and no Services results. | A warning; the file is read again next cycle. |
 | A STATE_DB read fails after a sensor started leaking, in the same cycle | The cycle ends with an `Internal` entry before the leak event is sent, and later cycles do not send it. | The leak event is sent, then the `Internal` entry. |
 | The console does not take output (flow control) | sysmonitor's thread waits for it; the checks go on. | The write fails at once, and the message goes to syslog as a NOTICE. |
@@ -223,15 +239,16 @@ the error.
 
 | Repository | Change |
 |---|---|
-| sonic-buildimage: https://github.com/sonic-net/sonic-buildimage/pull/30514 | Add `src/sonic-system-health-rs` and its rules: one deb, `sonic-system-health`, with `healthd` and `healthcheck`, installed in every image; `system-health.service` starts `/usr/bin/healthd` and has no cache directory (D6). Remove `src/system-health` (the Python daemon and `health_checker`) and its wheel; the telemetry sidecar stops shipping its copy of `service_checker.py`. `src/sonic-rs-common`: boot gate, `multi_asic`, `device_info`. |
+| sonic-buildimage: https://github.com/sonic-net/sonic-buildimage/pull/30514 | Add `src/sonic-system-health-rs` and its rules: one deb, `sonic-system-health`, with `healthd` and `healthcheck`, installed in every image; `system-health.service` starts `/usr/bin/healthd` and has no cache directory (D6). Remove `src/system-health` (the Python daemon and `health_checker`) and its wheel. `src/sonic-rs-common`: boot gate, `multi_asic`, `device_info`. |
 | sonic-utilities: https://github.com/sonic-net/sonic-utilities/pull/5015 | `show/system_health.py` runs `healthcheck --json`; without the binary, the Python package as today. |
 
 **Merge first.** The sonic-buildimage change depends on these:
 
 1. The platform API facade and its PyO3 bridge, sonic-platform-common:
-   https://github.com/sonic-net/sonic-platform-common/pull/768, merged on 2026-10-30, and the bridge on PyO3 0.29,
-   which the deb uses: https://github.com/sonic-net/sonic-platform-common/pull/801, merged on 2026-11-11. The
-   sonic-buildimage master pin of `src/sonic-platform-common` has both.
+   https://github.com/sonic-net/sonic-platform-common/pull/768, merged on 2026-10-30, and the bridge on PyO3 0.30,
+   which the deb uses: https://github.com/sonic-net/sonic-platform-common/pull/801 (PyO3 0.29), merged on
+   2026-11-11, and https://github.com/sonic-net/sonic-platform-common/pull/804 (PyO3 0.30), merged on 2026-11-17. The
+   sonic-buildimage master pin of `src/sonic-platform-common` has all three.
 2. The sonic-utilities change: https://github.com/sonic-net/sonic-utilities/pull/5015. It keeps the Python path where
    the binary is missing, so it can merge first; the image change merges once the `src/sonic-utilities` pin includes
    it.
@@ -271,9 +288,11 @@ Out of scope: new checks, per-ASIC system-ready, YANG or CONFIG_DB changes.
 ## 9. Restrictions and limitations
 
 - `liquid-cooling-leak` has no YANG model, as before this change.
-- `SYSTEM_HEALTH_INFO` is deleted and rewritten every cycle, as in Python, so a reader can find it empty in between
-  (Python, which writes it field by field, can also show it partial). Writing it in one `MULTI`/`EXEC` transaction would
-  close that window; it is not part of this change.
+- `SYSTEM_HEALTH_INFO` is not written in one transaction, as Python writes it since
+  https://github.com/sonic-net/sonic-buildimage/pull/30410, because the swss-common C API has no `MULTI`/`EXEC`. The
+  `HSET` of all fields and the `HDEL` of each field that went away leave a short window in which a reader sees fields of
+  objects that the cycle no longer has (§5). With `MULTI`/`EXEC` in the C API, healthd can write the table as Python
+  does.
 
 ## 10. Warm and fast boot impact
 
