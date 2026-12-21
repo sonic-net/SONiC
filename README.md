@@ -38,11 +38,11 @@ This repository contains documentation, Wiki, master project management, and web
 
 ## Architecture
 
-SONiC is built on a modular architecture where each network function runs in its own Docker container. This design provides:
+SONiC follows a modular, container-based architecture in which networking services are organized into Docker containers based on their functionality. A container can host multiple related processes, while some components run directly on the Linux host. This organization provides:
 - Better fault isolation
 - Easier debugging and troubleshooting
 - Simplified upgrades and maintenance
-- Enhanced scalability
+- Modularity and Scalability
 
 ## Getting Started
 
