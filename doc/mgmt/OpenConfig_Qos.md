@@ -24,8 +24,8 @@
     * [3.1 Overview](#31-overview)
       * [3.1.1 SONiC Feature YANG and CONFIG_DB](#311-sonic-feature-yang-and-config_db)
       * [3.1.2 OpenConfig Modules](#312-openconfig-modules)
-      * [3.1.3 UMF Translation (REST/gNMI to CONFIG_DB)](#313-umf-translation-restgnmi-to-config_db)
-      * [3.1.4 Southbound Programming](#314-southbound-programming)
+      * [3.1.3 UMF Translation (REST/gNMI GET/SUBSCRIBE)](#313-umf-translation-restgnmi-getsubscribe)
+      * [3.1.4 Southbound Counter Data](#314-southbound-counter-data)
       * [3.1.5 Mapping Table and Unit Tests](#315-mapping-table-and-unit-tests)
     * [3.2 DB Changes](#32-db-changes)
       * [3.2.1 CONFIG DB](#321-config-db)
@@ -67,6 +67,7 @@ OpenConfig to SONiC mapping tables: [Section 4](#4-openconfig-to-sonic-mapping-t
 | Rev | Date | Author | Change Description |
 |:---:|:-----------:|:---------------------:|-----------------------------------|
 | 0.1 | 09/17/2026 | Anukul Verma | Initial version. |
+| 0.2 | 12/22/2026 | Anukul Verma | Clarified the COUNTERS_DB data flow. |
 
 # About this Manual
 This document provides general information about the OpenConfig management of **QoS queue egress counters** in SONiC corresponding to the openconfig-qos.yang module. It describes how those counters are read from COUNTERS_DB over REST and gNMI. Current HLD and implementation scope is **GET and Subscribe only** (SAMPLE) of per-queue egress stats. It is **not** a full OpenConfig QoS policy model: classifiers, forwarding-groups, global queues, scheduler-policies, buffer-allocation-profiles, queue-management-profiles, packet-trim, interface input, and output scheduler/classifiers are not supported.
@@ -181,7 +182,7 @@ OpenConfig clients never write these tables. COUNTERS_DB examples are in [§3.2.
 | openconfig-qos-annot.yang | sonic-mgmt-common | XPath to COUNTERS_DB / PORT bindings |
 | openconfig-qos-deviation.yang | sonic-mgmt-common | `not-supported` deviations |
 
-### 3.1.3 UMF Translation (REST/gNMI to CONFIG_DB)
+### 3.1.3 UMF Translation (REST/gNMI GET/SUBSCRIBE)
 OpenConfig GET/SUBSCRIBE requests for `/qos` are handled by translib and the **transformer** common app. Annotation YANG binds `/qos/interfaces/interface` to CONFIG_DB `PORT` and `/output/queues/queue` to COUNTERS_DB. Queue list GET enumerates `COUNTERS_QUEUE_NAME_MAP` and fills counters from `COUNTERS:<oid>`.
 
 ![Management Framework Architecture diagram](images/Mgmt_Frmk_Arch.jpg)
@@ -197,7 +198,7 @@ OpenConfig GET/SUBSCRIBE requests for `/qos` are handled by translib and the **t
 | **3. UMF annotations** | `openconfig-qos-annot.yang` | XPath → PORT / COUNTERS_DB bindings |
 | **4. UMF transformers** | QoS transformers | DbToYang / Subscribe for interface-ref and queues |
 | **5. COUNTERS_DB** | `COUNTERS_QUEUE_NAME_MAP`, `COUNTERS` | Queue OID map and SAI stats |
-| **6. qosorch / syncd** | QoS / SAI agents | Populate queue OIDs and counters |
+| **6. Counter producer** | SONiC counter producer | Maintains queue OID mappings and counter values in COUNTERS_DB |
 
 ```mermaid
 flowchart LR
@@ -205,16 +206,16 @@ flowchart LR
   XFMR[QoS transformer]
   CDB[(COUNTERS_DB)]
   PDB[(CONFIG_DB PORT)]
-  ORCH[qosorch / syncd]
+  PRODUCER[Counter producer]
 
-  ORCH --> CDB
+  PRODUCER --> CDB
   PDB --> XFMR
   CDB --> XFMR
   XFMR --> OC
 ```
 
-### 3.1.4 Southbound Programming
-qosorch and syncd program ASIC queues and publish `COUNTERS_QUEUE_NAME_MAP` plus `COUNTERS:<oid>` in COUNTERS_DB when **queue flex-counter polling** is enabled. This `/qos` OpenConfig module **reads** those tables only; it does not program schedulers, WRED, or maps. If queue flex-counter polling is disabled, `COUNTERS_QUEUE_NAME_MAP` / `COUNTERS:<oid>` are empty and GET of `/qos` looks empty — clients cannot distinguish “no QoS queues” from “counters not being collected.”
+### 3.1.4 Southbound Counter Data
+While **queue flex-counter polling** is enabled, SONiC's counter producer maintains `COUNTERS_QUEUE_NAME_MAP` and `COUNTERS:<oid>` in COUNTERS_DB. This `/qos` OpenConfig mapping **reads** those tables only; it does not program schedulers, WRED, or queue maps. If queue flex-counter polling is disabled, `COUNTERS_QUEUE_NAME_MAP` / `COUNTERS:<oid>` are empty and GET of `/qos` looks empty — clients cannot distinguish “no QoS queues” from “counters not being collected.”
 
 ### 3.1.5 Mapping Table and Unit Tests
 - **OpenConfig → SONiC mapping:** [Section 4](#4-openconfig-to-sonic-mapping-table).
