@@ -67,10 +67,11 @@ OpenConfig to SONiC mapping tables: [Section 4](#4-openconfig-to-sonic-mapping-t
 # Revision
 | Rev | Date | Author | Change Description |
 |:---:|:-----------:|:---------------------:|-----------------------------------|
+| 0.2 | 12/22/2026 | Anukul Verma | Add LACP mode, fallback timeout, and member counter mappings. |
 | 0.1 | 09/17/2026 | Anukul Verma | Initial version. |
 
 # About this Manual
-This document provides general information about the OpenConfig management of LACP in SONiC corresponding to the openconfig-lacp.yang module. It describes how OpenConfig **per-aggregate LACP operational state** is read from STATE_DB, and how interface **`config/system-id-mac`, `config/interval`, and `config/fallback`** are written to CONFIG_DB `PORTCHANNEL`, over REST and gNMI. Creating PortChannel interfaces is not done through `/lacp` (use the OpenConfig interfaces model).
+This document describes the OpenConfig management contract for SONiC LACP, including configuration of system MAC, interval, activity mode, fallback, and fallback timeout; interface and member operational state; and supported member LACP counters. Creating PortChannel interfaces and configuring membership are handled through the OpenConfig interfaces model, not `/lacp`.
 
 LACP is configured and queried under:
 /lacp
@@ -82,11 +83,11 @@ LACP is configured and queried under:
 
 # Scope
 - This document describes the high level design of OpenConfig **LACP** mapping in SONiC.
-- **In scope:** REST and gNMI GET, gNMI Subscribe (ON_CHANGE), and PATCH/DELETE of interface `config/system-id-mac`, `config/interval`, and `config/fallback`, on supported `/lacp` YANG paths. Interface list membership is every CONFIG_DB `PORTCHANNEL` row. Every PortChannel runs LACP in active mode; `sonic-portchannel.yang` used here has no static (non-LACP) LAG option. Interface operational state is STATE_DB `LAG_TABLE`. Members are STATE_DB `LAG_MEMBER_TABLE` (not CONFIG_DB `PORTCHANNEL_MEMBER`).
-- **Out of scope:** SONiC KLISH CLI and native SONiC CLI for LACP; creating or deleting PortChannel objects through `/lacp`; `/lacp/config` and `/lacp/state`; interface config `lacp-mode`, `fallback-timeout`, `system-priority`; interface state `system-priority`, `fallback-timeout`; member config `port-priority`; member state `oper-key`, `partner-key`, `port-priority`, `partner-port-priority`, `last-change`, and `counters`; OpenConfig if-aggregate `lag-speed` / `min-links` (interfaces model, not `/lacp`).
+- **In scope:** REST and gNMI GET, gNMI Subscribe (ON_CHANGE), and PATCH/DELETE of interface `config/system-id-mac`, `config/interval`, `config/lacp-mode`, `config/fallback`, and `config/fallback-timeout`, on supported `/lacp` YANG paths. Interface config and state are backed by CONFIG_DB `PORTCHANNEL` and STATE_DB `LAG_TABLE`. Member state and supported counters are backed by STATE_DB `LAG_MEMBER_TABLE` (not CONFIG_DB `PORTCHANNEL_MEMBER`). The `/lacp` model applies to LACP-controlled aggregates; static aggregates are not represented as LACP interfaces. Where the native schema exposes aggregate type, the interface list must exclude rows marked `STATIC`; schemas without a type field represent PortChannels as LACP-controlled.
+- **Out of scope:** SONiC KLISH CLI and native SONiC CLI for LACP; creating or deleting PortChannel objects through `/lacp`; `/lacp/config` and `/lacp/state`; interface config/state `system-priority`; member config `port-priority`; member state `oper-key`, `partner-key`, `port-priority`, `partner-port-priority`, `last-change`, and counters other than `lacp-in-pkts`, `lacp-out-pkts`, and `lacp-rx-errors`; OpenConfig if-aggregate `lag-speed` / `min-links` (interfaces model, not `/lacp`).
 - OpenConfig xpath root:
   `/lacp`
-- Supported attributes in OpenConfig YANG tree (reflecting current UMF implementation):
+- Supported attributes in the OpenConfig YANG tree covered by this design:
 
 ```
 module: openconfig-lacp
@@ -97,14 +98,17 @@ module: openconfig-lacp
          +--rw config
          |  +--rw name?            oc-if:base-interface-ref
          |  +--rw interval?        enumeration
+         |  +--rw lacp-mode?       enumeration
          |  +--rw system-id-mac?   oc-yang:mac-address
          |  +--rw fallback?        boolean
+         |  +--rw fallback-timeout? uint16
          +--ro state
          |  +--ro name?            oc-if:base-interface-ref
          |  +--ro interval?        enumeration
          |  +--ro lacp-mode?       enumeration
          |  +--ro system-id-mac?   oc-yang:mac-address
          |  +--ro fallback?        boolean
+         |  +--ro fallback-timeout? uint16
          +--rw members
             +--rw member* [interface]
                +--rw interface    -> ../config/interface
@@ -122,6 +126,10 @@ module: openconfig-lacp
                   +--ro partner-id?         oc-yang:mac-address
                   +--ro port-num?           uint16
                   +--ro partner-port-num?   uint16
+                  +--ro counters
+                     +--ro lacp-in-pkts?    oc-yang:counter64
+                     +--ro lacp-out-pkts?   oc-yang:counter64
+                     +--ro lacp-rx-errors?  oc-yang:counter64
 ```
 
 # Definition/Abbreviation
@@ -139,19 +147,20 @@ module: openconfig-lacp
 ## 1.1 Requirements
 ### 1.1.1 Functional Requirements
 1. Expose OpenConfig LACP interface and member operational state for PortChannels over REST and gNMI GET.
-2. Support PATCH and DELETE of interface `config/system-id-mac`, `config/interval`, and `config/fallback` on an existing CONFIG_DB `PORTCHANNEL` row.
+2. Support PATCH and DELETE of interface `config/system-id-mac`, `config/interval`, `config/lacp-mode`, `config/fallback`, and `config/fallback-timeout` on an existing CONFIG_DB `PORTCHANNEL` row.
+5. Expose member counters `lacp-in-pkts`, `lacp-out-pkts`, and `lacp-rx-errors` from STATE_DB over REST and gNMI GET/Subscribe.
 3. Support gNMI Subscribe ON_CHANGE on the mapped `/lacp` trees.
-4. Omit individual state leaves whose STATE_DB field is absent (do not invent defaults).
+4. Return documented defaults for interval, activity mode, fallback, and counters when their source fields are absent; omit other optional state leaves whose source is absent.
 
 ### 1.1.2 Configuration and Management Requirements
-LACP PortChannel membership is existing CONFIG_DB `PORTCHANNEL`. OpenConfig `/lacp` does not create PortChannels. Get and Subscribe are supported on the mapped paths. The writable `/lacp` leaves are interface `config/system-id-mac`, `config/interval`, and `config/fallback`. Other configuration leaves under `/lacp` return an error.
+LACP PortChannel membership is existing CONFIG_DB `PORTCHANNEL`. OpenConfig `/lacp` does not create PortChannels. Get and Subscribe are supported on the mapped paths. The writable `/lacp` leaves are interface `config/system-id-mac`, `config/interval`, `config/lacp-mode`, `config/fallback`, and `config/fallback-timeout`. Other configuration leaves under `/lacp` return an error. Member LACP packet counters are read-only.
 
 ### 1.1.3 Scalability Requirements
 The number of OpenConfig interface list entries tracks CONFIG_DB `PORTCHANNEL` rows. Member list entries track STATE_DB `LAG_MEMBER_TABLE` keys `{lag}|{member}`.
 
 ## 1.2 Design Overview
 ### 1.2.1 Basic Approach
-UMF maps `/lacp` to CONFIG_DB `PORTCHANNEL` for list membership and the `system_mac`, `fast_rate`, and `fallback` fields, and to STATE_DB `LAG_TABLE` / `LAG_MEMBER_TABLE` for live LACP state. Member actor flags are decoded from the LACPDU actor-state bitmask.
+UMF maps `/lacp` configuration to CONFIG_DB `PORTCHANNEL` fields `system_mac`, `fast_rate`, `active`, `fallback`, and `fallback_timeout`, and operational state to STATE_DB `LAG_TABLE` / `LAG_MEMBER_TABLE`. Member actor flags are decoded from the LACPDU actor-state bitmask; member counters are read from teamd statistics published in `LAG_MEMBER_TABLE`.
 
 ### 1.2.2 Container
 Implementation is in **sonic-mgmt-common** (REST server in the Management Framework container; gNMI server in the gnmi container).
@@ -164,7 +173,7 @@ Implementation is in **sonic-mgmt-common** (REST server in the Management Framew
 
 # 3 Design
 ## 3.1 Overview
-This HLD follows Management Framework.md. The design covers: PORTCHANNEL / LAG STATE_DB schema, OpenConfig modules, UMF translation, mapping tables (Section 4), and unit tests (Section 7).
+This HLD follows Management Framework.md. The design covers PORTCHANNEL / LAG STATE_DB schema, OpenConfig modules, UMF translation, mapping tables (Section 4), and unit tests (Section 7). Native schema and runtime producers must expose `active`, `fallback_timeout`, and the member counter fields before clients can use those mappings end to end.
 
 ### 3.1.1 SONiC Feature YANG and CONFIG_DB
 Writable OpenConfig LACP configuration uses existing `sonic-portchannel.yang`. Live LACP state has no dedicated SONiC YANG model:
@@ -172,10 +181,10 @@ Writable OpenConfig LACP configuration uses existing `sonic-portchannel.yang`. L
 | Item | Detail |
 |------|--------|
 | CONFIG_DB table | `PORTCHANNEL` (`sonic-portchannel.yang`) |
-| Mapped CONFIG_DB fields | `system_mac` ← `/lacp/.../config/system-id-mac`; `fast_rate` ← `config/interval`; `fallback` ← `config/fallback` |
+| Mapped CONFIG_DB fields | `system_mac` ← `config/system-id-mac`; `fast_rate` ← `config/interval`; `active` ← `config/lacp-mode`; `fallback` ← `config/fallback`; `fallback_timeout` ← `config/fallback-timeout` |
 | STATE_DB tables | `LAG_TABLE` (key: PortChannel name); `LAG_MEMBER_TABLE` (key: `{lag}\|{member}`) — no SONiC YANG model |
-| Mapped LAG_TABLE fields | `runner.fast_rate`, `runner.active`, `runner.fallback`, `team_device.ifinfo.dev_addr` |
-| Mapped LAG_MEMBER_TABLE fields | `runner.actor_lacpdu_info.state` (bitmask), `runner.actor_lacpdu_info.system`, `runner.actor_lacpdu_info.port`, `runner.partner_lacpdu_info.system`, `runner.partner_lacpdu_info.port` |
+| Mapped LAG_TABLE fields | `runner.fast_rate`, `runner.active`, `runner.fallback`, `runner.fallback_timeout`, `team_device.ifinfo.dev_addr` |
+| Mapped LAG_MEMBER_TABLE fields | `runner.actor_lacpdu_info.state` (bitmask), actor/partner identity and port fields, and LACP counters `runner.statistics.lacpdu_rx_stats`, `runner.statistics.lacpdu_tx_stats`, `runner.statistics.lacpdu_illegal_pkts` (with legacy `runner.counters.*` readback keys where present) |
 
 OpenConfig clients never create `PORTCHANNEL` through `/lacp`. STATE_DB examples are in [§3.2.3](#323-state-db).
 
@@ -223,7 +232,7 @@ flowchart LR
 ### 3.1.4 Southbound Programming
 teamsyncd (teamd) publishes `LAG_TABLE` and `LAG_MEMBER_TABLE` in STATE_DB. orchagent programs the SAI LAG from CONFIG_DB `PORTCHANNEL`. OpenConfig SET of `system-id-mac` writes `PORTCHANNEL.system_mac`. **teammgr** consumes that field and applies it as the LAG system MAC in the kernel (`setLagSysmac`). Invalid MACs are rejected by YANG type `yang:mac-address` (SONiC `sonic-portchannel.yang`). Changing `system-id-mac` on a **live** LAG can cause LACP to renegotiate and can drop traffic. DELETE of the leaf clears `system_mac` from CONFIG_DB; it does not delete the PortChannel.
 
-OpenConfig SET of `interval` writes `PORTCHANNEL.fast_rate` and SET of `fallback` writes `PORTCHANNEL.fallback`. teammgr reads `fast_rate` and `fallback` only when it creates the LAG. On an existing PortChannel, a SET of either leaf updates CONFIG_DB and `config` GET, but the running LAG keeps its current rate and fallback until the PortChannel is created again (for example after config reload). `state/interval` and `state/fallback` show the running values from `LAG_TABLE`, so they can differ from `config` until then.
+OpenConfig SET of `interval` writes `PORTCHANNEL.fast_rate` and SET of `fallback` writes `PORTCHANNEL.fallback`. teammgr reads these fields when it creates the LAG. On an existing PortChannel, a SET updates CONFIG_DB and config GET while the running LAG retains its current interval and fallback until recreation. `lacp-mode` and `fallback-timeout` are stored in `PORTCHANNEL.active` and `PORTCHANNEL.fallback_timeout`; the runtime publisher reports their active values in STATE_DB. `state/interval`, `state/lacp-mode`, `state/fallback`, and `state/fallback-timeout` describe runtime state and can differ from config until the runtime applies the change.
 
 ### 3.1.5 Mapping Table and Unit Tests
 - **OpenConfig → SONiC mapping:** [Section 4](#4-openconfig-to-sonic-mapping-table).
@@ -241,11 +250,13 @@ PORTCHANNEL|PortChannel0
   admin_status: up
   mtu:          9100
   system_mac:   00:44:33:22:11:11
-  fast_rate:    true
-  fallback:     true
+  fast_rate:       true
+  active:          false
+  fallback:        true
+  fallback_timeout: 30
 ```
 
-DELETE of `config/system-id-mac` removes `system_mac`. DELETE of `config/interval` sets `fast_rate` to `false` (default `SLOW`). DELETE of `config/fallback` removes `fallback`. DELETE of the `config` container removes `fast_rate`, `fallback`, and `system_mac`. None of these deletes the PortChannel.
+DELETE of `config/system-id-mac` removes `system_mac`. DELETE of `config/interval` restores `fast_rate` to `false` (default `SLOW`). DELETE of `config/lacp-mode` restores the default active mode. DELETE of `config/fallback` removes `fallback`; DELETE of `config/fallback-timeout` removes the configured timeout. DELETE of the `config` container removes the mapped optional fields, but does not delete the PortChannel.
 
 ### 3.2.2 APP DB
 No APP DB tables are used for OpenConfig `/lacp`.
@@ -274,7 +285,7 @@ LAG_MEMBER_TABLE|PortChannel0|Ethernet0
 No ASIC DB tables are used for OpenConfig `/lacp`.
 
 ### 3.2.5 COUNTER DB
-No COUNTER DB tables are used. Member `counters` under `/lacp` are not supported.
+No COUNTER_DB table is used for the supported LACP member counters; they are read from STATE_DB `LAG_MEMBER_TABLE` teamd statistics.
 
 # 4 OpenConfig to SONiC Mapping Table
 **CONFIG_DB table:** `PORTCHANNEL`  
@@ -293,7 +304,7 @@ No COUNTER DB tables are used. Member `counters` under `/lacp` are not supported
 ```
 | OpenConfig leaf | DB Name | Table:Field | Notes |
 |-----------------|---------|-------------|-------|
-| name (list key) | CONFIG_DB | PORTCHANNEL:`<lag>` | Listed for every PORTCHANNEL row |
+| name (list key) | CONFIG_DB | PORTCHANNEL:`<lag>` | Listed for LACP-controlled PortChannels; rows explicitly marked `STATIC` must be excluded |
 | name (config/state) | CONFIG_DB | PORTCHANNEL key | Mirrored from the list key on GET |
 
 GET of `interface[name=<lag>]` when the PortChannel is not in CONFIG_DB is not found, even if `LAG_TABLE` has a row.
@@ -306,11 +317,13 @@ GET of `interface[name=<lag>]` when the PortChannel is not in CONFIG_DB is not f
 | OpenConfig leaf | DB Name | Table:Field | Notes |
 |-----------------|---------|-------------|-------|
 | name | CONFIG_DB | PORTCHANNEL key | List-key mirror |
-| interval | CONFIG_DB | PORTCHANNEL:`fast_rate` | `FAST` → `true`; `SLOW` → `false`. DELETE writes `false`. GET returns `FAST` when `true`, otherwise `SLOW` (including when the field is absent). Applied by teammgr only when the LAG is created |
+| interval | CONFIG_DB | PORTCHANNEL:`fast_rate` | `FAST` → `true`; `SLOW` → `false`. DELETE writes `false`. GET returns `FAST` when `true`, otherwise `SLOW` (including when the field is absent) |
+| lacp-mode | CONFIG_DB | PORTCHANNEL:`active` | `ACTIVE` → `true`; `PASSIVE` → `false`; absent defaults to `ACTIVE` |
 | system-id-mac | CONFIG_DB | PORTCHANNEL:`system_mac` | PATCH writes the field; DELETE clears it. Format must be `yang:mac-address`. teammgr applies it to the live LAG; a change on an up LAG can renegotiate LACP and drop traffic |
-| fallback | CONFIG_DB | PORTCHANNEL:`fallback` | `true`/`false`; DELETE removes the field; absent → omit. Applied by teammgr only when the LAG is created |
+| fallback | CONFIG_DB | PORTCHANNEL:`fallback` | `true`/`false`; DELETE removes the field; absent → `false` default |
+| fallback-timeout | CONFIG_DB | PORTCHANNEL:`fallback_timeout` | uint16 seconds, range 1–300; valid only when fallback is enabled; DELETE removes the configured timeout; absent → teamd default (90 seconds) |
 
-`lacp-mode`, `fallback-timeout`, and `system-priority` under config are not supported.
+`system-priority` under config is not supported.
 
 ## 4.3 Interface State
 **OpenConfig path:**
@@ -321,11 +334,12 @@ GET of `interface[name=<lag>]` when the PortChannel is not in CONFIG_DB is not f
 |-----------------|---------|-------------|-------|
 | name | CONFIG_DB | PORTCHANNEL key | List-key mirror |
 | interval | STATE_DB | LAG_TABLE:`runner.fast_rate` | `true` → `FAST`; other non-empty → `SLOW`; absent → omit |
-| lacp-mode | STATE_DB | LAG_TABLE:`runner.active` | `true` → `ACTIVE`; other non-empty → `PASSIVE`; absent → omit. Every PortChannel runs LACP in active mode, so this is `ACTIVE` once `LAG_TABLE` is published |
+| lacp-mode | STATE_DB | LAG_TABLE:`runner.active` | `true` → `ACTIVE`; `false` → `PASSIVE`; absent → `ACTIVE` default |
 | system-id-mac | STATE_DB | LAG_TABLE:`team_device.ifinfo.dev_addr` | Live actor MAC; not `PORTCHANNEL.system_mac` |
-| fallback | STATE_DB | LAG_TABLE:`runner.fallback` | `true`/`false`; absent → omit |
+| fallback | STATE_DB | LAG_TABLE:`runner.fallback` | `true`/`false`; absent → `false` default |
+| fallback-timeout | STATE_DB | LAG_TABLE:`runner.fallback_timeout` | uint16 seconds; zero/absent → omit |
 
-`system-priority` and `fallback-timeout` under state are not supported.
+`system-priority` under state is not supported. When their source fields are absent, interval defaults to `SLOW`, mode to `ACTIVE`, and fallback to `false`.
 
 ## 4.4 Member
 **OpenConfig path:**
@@ -362,8 +376,11 @@ OpenConfig defines this list as the member interfaces and their status for a LAC
 | partner-id | STATE_DB | `runner.partner_lacpdu_info.system` | Partner system MAC |
 | port-num | STATE_DB | `runner.actor_lacpdu_info.port` | uint16 |
 | partner-port-num | STATE_DB | `runner.partner_lacpdu_info.port` | uint16 |
+| counters/lacp-in-pkts | STATE_DB | `runner.statistics.lacpdu_rx_stats` or legacy `runner.counters.lacp-in-packets` | Counter64, received LACPDUs; missing source → `0` |
+| counters/lacp-out-pkts | STATE_DB | `runner.statistics.lacpdu_tx_stats` or legacy `runner.counters.lacp-out-packets` | Counter64, transmitted LACPDUs; missing source → `0` |
+| counters/lacp-rx-errors | STATE_DB | `runner.statistics.lacpdu_illegal_pkts` or legacy `runner.counters.lacp-rx-errors` | Counter64, received LACPDU errors; missing source → `0` |
 
-Bitmask integer `63` (all six bits set) is a fully synced active member. Integer `0` is passive, long timeout, not aggregatable, out of sync, not collecting, not distributing. A missing, empty, or non-numeric bitmask omits the six flag leaves; other present fields (for example `port-num`) still appear on container GET.
+Bitmask integer `63` (all six bits set) is a fully synced active member. Integer `0` is passive, long timeout, not aggregatable, out of sync, not collecting, not distributing. A missing actor-state bitmask yields the default member values: passive activity, long timeout, not aggregatable, out of sync, not collecting, and not distributing. Other present fields (for example `port-num`) still appear on container GET.
 
 # 5 User Interface
 ## 5.1 Data Models
@@ -400,7 +417,8 @@ Example GET `/state` body:
     "interval": "SLOW",
     "lacp-mode": "ACTIVE",
     "system-id-mac": "52:54:00:ab:cd:ef",
-    "fallback": false
+    "fallback": false,
+    "fallback-timeout": 30
   }
 }
 ```
@@ -424,7 +442,12 @@ Example GET member `/state` (actor bitmask `63`):
     "system-id": "52:54:00:ab:cd:ef",
     "partner-id": "1e:af:77:fc:79:ee",
     "port-num": 1,
-    "partner-port-num": 2
+    "partner-port-num": 2,
+    "counters": {
+      "lacp-in-pkts": 120,
+      "lacp-out-pkts": 118,
+      "lacp-rx-errors": 0
+    }
   }
 }
 ```
@@ -444,7 +467,7 @@ Not supported. PortChannel objects are not created or replaced through `/lacp`.
 Not supported.
 
 ### 5.2.4 PATCH
-Supported for interface `config/system-id-mac`, `config/interval`, and `config/fallback`, and for the `config` container carrying those leaves, on an existing PORTCHANNEL row.
+Supported for interface `config/system-id-mac`, `config/interval`, `config/lacp-mode`, `config/fallback`, and `config/fallback-timeout`, and for the `config` container carrying those leaves, on an existing PORTCHANNEL row.
 
 ```
 curl -X PATCH -k "https://<device>/restconf/data/openconfig-lacp:lacp/interfaces/interface=PortChannel0/config/system-id-mac" \
@@ -455,11 +478,11 @@ curl -X PATCH -k "https://<device>/restconf/data/openconfig-lacp:lacp/interfaces
 ```
 curl -X PATCH -k "https://<device>/restconf/data/openconfig-lacp:lacp/interfaces/interface=PortChannel0/config" \
   -H "Content-Type: application/yang-data+json" \
-  -d '{"openconfig-lacp:config": {"interval": "FAST", "fallback": true}}'
+  -d '{"openconfig-lacp:config": {"interval": "FAST", "lacp-mode": "PASSIVE", "fallback": true, "fallback-timeout": 30}}'
 ```
 
 ### 5.2.5 DELETE
-Supported for interface `config/system-id-mac`, `config/interval`, `config/fallback`, and the `config` container. The PortChannel row remains (see [§3.2.1](#321-config-db) for the per-leaf effect).
+Supported for interface `config/system-id-mac`, `config/interval`, `config/lacp-mode`, `config/fallback`, `config/fallback-timeout`, and the `config` container. The PortChannel row remains (see [§3.2.1](#321-config-db) for the per-leaf effect).
 
 ```
 curl -X DELETE -k "https://<device>/restconf/data/openconfig-lacp:lacp/interfaces/interface=PortChannel0/config/system-id-mac"
@@ -485,7 +508,7 @@ gnmic -a <device>:<port> --insecure --target OC-YANG get \
 ```
 
 ### 5.3.2 SET
-Supported (update) for interface `config/system-id-mac`, `config/interval`, and `config/fallback`.
+Supported (update) for interface `config/system-id-mac`, `config/interval`, `config/lacp-mode`, `config/fallback`, and `config/fallback-timeout`.
 
 ```
 gnmic -a <device>:<port> --insecure --target OC-YANG set \
@@ -500,7 +523,7 @@ gnmic -a <device>:<port> --insecure --target OC-YANG set \
 ```
 
 ### 5.3.3 DELETE
-Supported for interface `config/system-id-mac`, `config/interval`, `config/fallback`, and the `config` container.
+Supported for interface `config/system-id-mac`, `config/interval`, `config/lacp-mode`, `config/fallback`, `config/fallback-timeout`, and the `config` container.
 
 ```
 gnmic -a <device>:<port> --insecure --target OC-YANG set \
@@ -527,8 +550,8 @@ gnmic -a <device>:<port> --insecure --target OC-YANG subscribe \
 - GET of a member that is not in `LAG_MEMBER_TABLE` is rejected (not found).
 - GET of a mapped state leaf whose STATE_DB field is missing, empty, or (for the actor bitmask) non-numeric is rejected (not found). Container GET of `/state` returns only present leaves (`name` / `interface` still mirrored).
 - PATCH or DELETE of `config/system-id-mac` when the PortChannel is not in CONFIG_DB is rejected (not found).
-- PUT/POST of `/lacp` objects, and SET of unmapped config leaves (`lacp-mode`, `fallback-timeout`, `system-priority`, member `port-priority`), are not supported (`not-supported` deviations).
-- Unmapped state containers (member `counters`, `oper-key`, `partner-key`, and others listed in Scope) are not supported.
+- PUT/POST of `/lacp` objects and SET of unmapped config leaves (`system-priority`, member `port-priority`) are not supported (`not-supported` deviations).
+- Unmapped state leaves and counter fields (including `oper-key`, `partner-key`, and counter leaves other than the three listed in Section 4.5) are not supported.
 
 # 7 Unit Test Cases
 Section 7 summarizes generic functional and negative scenarios for REST and gNMI paths under `/lacp`.
@@ -545,6 +568,7 @@ Section 7 summarizes generic functional and negative scenarios for REST and gNMI
 
 - GET a fully synced member (bitmask `63`) and a defaulted member (bitmask `5`).
 - GET bitmask `0` (all flags off) and bitmask `63` (all flags on).
+- GET member counters from STATE_DB, including preference for current teamd statistics keys and fallback to legacy counter keys; absent counter values return zero.
 - GET individual member leaves (`activity`, `timeout`, `synchronization`, `aggregatable`, `collecting`, `distributing`, `system-id`, `partner-id`, `port-num`, `partner-port-num`).
 
 **system-id-mac write**
@@ -555,6 +579,10 @@ Section 7 summarizes generic functional and negative scenarios for REST and gNMI
 **interval and fallback write**
 
 - PATCH `config/interval` `FAST` then `SLOW`; `fast_rate` is `true` then `false`; GET returns the written value.
+- PATCH `config/lacp-mode` `PASSIVE` then `ACTIVE`; `active` is `false` then `true`.
+- PATCH fallback and fallback-timeout together; timeout in range 1–300 is accepted only while fallback is enabled and is returned from CONFIG_DB.
+- GET state fallback-timeout from `runner.fallback_timeout`; zero or absent is omitted.
+- GET `lacp-in-pkts`, `lacp-out-pkts`, and `lacp-rx-errors` from the member state counters.
 - DELETE `config/interval` writes `fast_rate` `false`; GET returns `SLOW`.
 - PATCH `config/fallback` `true` then `false`; GET returns the written value. DELETE `config/fallback` removes `fallback`.
 - PATCH the `config` container with `interval` `FAST` and `fallback` `true`; DELETE of the container removes `fast_rate` and `fallback`, and GET `interval` returns `SLOW`.
