@@ -68,9 +68,10 @@ OpenConfig to SONiC mapping tables: [Section 4](#4-openconfig-to-sonic-mapping-t
 | Rev | Date | Author | Change Description |
 |:---:|:-----------:|:---------------------:|-----------------------------------|
 | 0.1 | 09/17/2026 | Anukul Verma | Initial version. Documents the existing UMF OpenConfig mapping (implementation already present; no prior HLD). |
+| 0.2 | 12/22/2026 | Anukul Verma | Clarify current interface read-back, subscription, ordering, collector-key, and DELETE behavior. |
 
 # About this Manual
-This document provides general information about the OpenConfig configuration and management of sFlow in SONiC corresponding to the openconfig-sampling-sflow.yang module. It describes how OpenConfig models are translated to SONiC CONFIG_DB (and APPL_DB for interface GET) entries. Current HLD and implementation scope is **configuration only**; corresponding OpenConfig `state` nodes are replicas of `config`. Packet counters (`packets-sent`, `packets-sampled`) are not supported. The OpenConfig-to-SONiC mapping documented here has been implemented in UMF for some time; this HLD is added now as the missing design reference.
+This document describes the OpenConfig configuration and management of sFlow in SONiC corresponding to `openconfig-sampling-sflow.yang`. Global and collector GET responses are built from CONFIG_DB. Interface GET and Subscribe responses, including requests under both `config` and `state`, are built from APPL_DB applied sessions. Direct CONFIG_DB read-back for interface `config` is not implemented in the current transformer and remains a follow-up. Packet counters (`packets-sent`, `packets-sampled`) are not supported. The OpenConfig-to-SONiC mapping documented here is implemented in UMF; this HLD records its current behavior.
 
 sFlow is configured under:
 /sampling/sflow
@@ -82,7 +83,7 @@ sFlow is configured under:
 
 # Scope
 - This document describes the high level design of OpenConfig **sFlow** configuration in SONiC.
-- **In scope:** REST and gNMI — Get, Set (POST/PUT/PATCH), Delete, and Subscribe on supported sFlow YANG paths. Scope is **configuration only**; OpenConfig `state` nodes are replicas of the corresponding `config` nodes. Global and collector GET use CONFIG_DB; interface GET/Subscribe use APPL_DB `SFLOW_SESSION_TABLE` (applied session, same config-shaped leaves).
+- **In scope:** REST and gNMI — Get, Set (POST/PUT/PATCH), Delete, and Subscribe on supported sFlow YANG paths. Global and collector GET use CONFIG_DB. Interface GET and Subscribe use APPL_DB `SFLOW_SESSION_TABLE` for both `config` and `state` paths, so they report the applied session using config-shaped leaves. Direct CONFIG_DB read-back for interface `config` remains a follow-up.
 - **Out of scope:** SONiC KLISH CLI and native SONiC CLI for sFlow; global `sampling-rate`, `source-address`, and `sample-size`; collector `packets-sent`; interface `packets-sampled`; SONiC-only `sample_direction`.
 - OpenConfig xpath root:
   `/sampling/sflow`
@@ -141,7 +142,7 @@ module: openconfig-sampling-sflow
 ## 1.1 Requirements
 ### 1.1.1 Functional Requirements
 1. Expose SONiC sFlow configuration through standard OpenConfig YANG models under `/sampling/sflow`.
-2. Support configuration of global enable, polling interval, and agent interface; GET `state` returns the same configured values as `config`.
+2. Support configuration of global enable, polling interval, and agent interface; global and collector GET `state` mirrors the corresponding CONFIG_DB configuration.
 3. Support sFlow collectors (address, port, network-instance) and per-interface enable and sampling-rate.
 4. Provide REST Get, Post, Put, Patch, and Delete, and gNMI Get, Set, Delete, and Subscribe on mapped sFlow paths.
 
@@ -193,7 +194,7 @@ OpenConfig clients never write CONFIG_DB directly; UMF transformers populate the
 | openconfig-sampling-sflow-deviation.yang | sonic-mgmt-common | `not-supported` deviations for unsupported OC leaves |
 
 ### 3.1.3 UMF Translation (REST/gNMI to CONFIG_DB)
-OpenConfig SET/GET/SUBSCRIBE requests are handled by translib and the **transformer** common app. Annotation YANG binds sFlow, collector, and interface containers to subtree transformers that map leaves to CONFIG_DB (and APPL_DB for interface GET).
+OpenConfig SET/GET/SUBSCRIBE requests are handled by translib and the **transformer** common app. Annotation YANG binds sFlow, collector, and interface containers to subtree transformers. SET writes CONFIG_DB. Global and collector GET read CONFIG_DB; interface GET and Subscribe read APPL_DB `SFLOW_SESSION_TABLE`, including when the requested interface path is under `config`.
 
 ![Management Framework Architecture diagram](images/Mgmt_Frmk_Arch.jpg)
 
@@ -207,7 +208,7 @@ OpenConfig SET/GET/SUBSCRIBE requests are handled by translib and the **transfor
 | **2. OpenConfig modules** | `openconfig-sampling-sflow.yang` | Northbound client model |
 | **3. UMF annotations** | `openconfig-sampling-sflow-annot.yang` | XPath → subtree transformer binding |
 | **4. UMF transformers** | sFlow transformers | YangToDb / DbToYang / Subscribe for global, collectors, and interfaces |
-| **5. CONFIG_DB / APPL_DB** | `SFLOW`, `SFLOW_COLLECTOR`, `SFLOW_SESSION`; APPL_DB `SFLOW_SESSION_TABLE` | Runtime configuration store; applied interface session for GET |
+| **5. CONFIG_DB / APPL_DB** | `SFLOW`, `SFLOW_COLLECTOR`, `SFLOW_SESSION`; APPL_DB `SFLOW_SESSION_TABLE` | CONFIG_DB stores requested configuration; APPL_DB supplies applied interface values for GET and Subscribe |
 | **6. sFlow agent** | sFlow orchagent | Programs hardware sampling from CONFIG_DB |
 
 ```mermaid
@@ -222,6 +223,7 @@ flowchart LR
   OC --> ANN
   ANN --> XFMR
   XFMR --> CDB
+  CDB --> XFMR
   CDB --> AG
   ADB --> XFMR
 ```
@@ -258,7 +260,7 @@ SFLOW_SESSION|Ethernet0
 `admin_state` stores `up` for OpenConfig `enabled=true` and `down` for `enabled=false`.
 
 ### 3.2.2 APP DB
-APPL_DB `SFLOW_SESSION_TABLE|{ifname}` is read for OpenConfig interface GET and Subscribe (`admin_state`, `sample_rate`). SET writes CONFIG_DB `SFLOW_SESSION`.
+SET writes interface configuration to CONFIG_DB `SFLOW_SESSION`. APPL_DB `SFLOW_SESSION_TABLE|{ifname}` supplies both interface `config` and `state` GET responses and Subscribe updates (`admin_state`, `sample_rate`). The APPL_DB values represent the applied session and may lag the CONFIG_DB request.
 
 ### 3.2.3 STATE DB
 No STATE DB tables are used for sFlow OpenConfig configuration.
@@ -271,13 +273,13 @@ No COUNTER DB tables are used. Collector `packets-sent` and interface `packets-s
 
 # 4 OpenConfig to SONiC Mapping Table
 **CONFIG_DB tables:** `SFLOW`, `SFLOW_COLLECTOR`, `SFLOW_SESSION`  
-**APPL_DB table:** `SFLOW_SESSION_TABLE` (interface GET/Subscribe)  
+**APPL_DB table:** `SFLOW_SESSION_TABLE` (interface GET/Subscribe for both `config` and `state` paths)<br>
 **Key patterns:** `SFLOW` — `global`; `SFLOW_COLLECTOR` — `{address}_{port}_{network-instance}`; `SFLOW_SESSION` / `SFLOW_SESSION_TABLE` — `{ifname}`
 
 **Conventions:**
 - Each subsection maps one OpenConfig container or list. Paths are shown as an indented tree; placeholders: `<address>`, `<port>`, `<ni>`, `<ifname>`.
 - Global and collector GET `state` is a replica of `config` from CONFIG_DB.
-- Interface SET writes CONFIG_DB `SFLOW_SESSION`. Interface GET/Subscribe (both `config` and `state`) reads APPL_DB `SFLOW_SESSION_TABLE` (applied session; same config-shaped leaves).
+- Interface SET writes CONFIG_DB `SFLOW_SESSION`. Interface GET/Subscribe reads APPL_DB `SFLOW_SESSION_TABLE` for both `config` and `state` paths; the returned leaves describe the applied session.
 
 ## 4.1 sFlow Global
 **OpenConfig path:**
@@ -292,7 +294,7 @@ No COUNTER DB tables are used. Collector `packets-sent` and interface `packets-s
 | polling-interval | CONFIG_DB | SFLOW:polling_interval | uint16; SONiC range `0` or `5..300` |
 | agent | CONFIG_DB | SFLOW:agent_id | Port, LAG, management port, or VLAN interface |
 
-GET `state` returns the same CONFIG_DB values as `config`. DELETE of `/sampling/sflow/config` is not supported. DELETE of `config/agent` and `config/polling-interval` is supported.
+GET `state` returns the same CONFIG_DB values as `config`. DELETE of `/sampling/sflow/config` is not supported. DELETE of `config/agent` and `config/polling-interval` is supported. After either optional leaf is deleted, a GET of the config container omits it; a GET addressed to the absent leaf returns no value.
 
 ## 4.2 Collector
 **OpenConfig path:**
@@ -313,6 +315,8 @@ GET `state` returns the same CONFIG_DB values as `config`. DELETE of `/sampling/
 
 GET `state` returns the same CONFIG_DB values as `config`. Maximum two collectors. DELETE of a collector list entry is supported; DELETE of collector `config` container is not supported.
 
+Collector Redis keys use the address text, port, and network-instance in `{address}_{port}_{network-instance}` form. The transformer does not canonicalize IPv6 text, so equivalent IPv6 spellings can produce different keys. The OpenConfig model declares port `6343` as its default and the GET transformer supplies it when the DB field is empty; the list key still includes `port`.
+
 ## 4.3 Interface
 **OpenConfig path:**
 ```
@@ -322,20 +326,20 @@ GET `state` returns the same CONFIG_DB values as `config`. Maximum two collector
           state
 ```
 
-Global sFlow must be enabled before creating interface sessions. DELETE of an interface list entry is supported; DELETE of the `interfaces` container without a name is not supported.
+Interface rows may be configured while global sFlow is disabled. The configuration manager retains those CONFIG_DB rows and publishes applied APPL_DB sessions when global sFlow is enabled. Disabling global sFlow removes the applied APPL_DB sessions while leaving the interface configuration in CONFIG_DB. A single gNMI SET can update global enable and interface configuration without an ordering precondition in the management mapping. DELETE of an interface list entry is supported; DELETE of the `interfaces` container without a name is not supported.
 
 ### 4.3.1 Interface config
-SET writes CONFIG_DB `SFLOW_SESSION`. GET of these leaves returns the applied APPL_DB session (same fields as §4.3.2).
+SET writes CONFIG_DB `SFLOW_SESSION`. GET of these leaves reads the applied APPL_DB session, just like the `state` path; it does not read back the CONFIG_DB row. Direct CONFIG_DB read-back for interface `config` remains a follow-up.
 
 | OpenConfig leaf | DB Name | Table:Field | Notes |
 |-----------------|---------|-------------|-------|
 | name (list key) | CONFIG_DB | SFLOW_SESSION:key `{ifname}` | |
 | name | CONFIG_DB | SFLOW_SESSION:key `{ifname}` | Same as list key |
 | enabled | CONFIG_DB | SFLOW_SESSION:admin_state | `true`→`up`, `false`→`down` |
-| sampling-rate | CONFIG_DB | SFLOW_SESSION:sample_rate | Per-interface; SONiC range `256..8388608` |
+| sampling-rate | CONFIG_DB | SFLOW_SESSION:sample_rate | Per-interface; SONiC range `256..8388608`; SET/DELETE update this CONFIG_DB field |
 
 ### 4.3.2 Interface state
-GET and Subscribe read APPL_DB `SFLOW_SESSION_TABLE`. Leaves match `config`; this is the applied session, not a second schema.
+GET and Subscribe read APPL_DB `SFLOW_SESSION_TABLE`. These leaves describe the applied session and can differ from the requested CONFIG_DB row. After deleting `sampling-rate`, an empty APPL_DB field is currently converted to `0` by the GET transformer; this is not an applied default. A missing APPL_DB interface row returns not found.
 
 | OpenConfig leaf | DB Name | Table:Field | Notes |
 |-----------------|---------|-------------|-------|
@@ -436,6 +440,7 @@ curl -X DELETE -k "https://<device>/restconf/data/openconfig-sampling-sflow:samp
 Use `--target OC-YANG`.
 
 ### 5.3.1 GET
+The current gNMI server accepts GetRequest type `ALL`; type `CONFIG` is unsupported. Clients can request an OpenConfig `/config` path with type `ALL`. For interfaces, that path still reads APPL_DB `SFLOW_SESSION_TABLE` as described in Section 4.3.1.
 
 ```
 gnmic -a <device>:<port> --insecure --target OC-YANG get \
@@ -462,7 +467,7 @@ gnmic -a <device>:<port> --insecure --target OC-YANG set \
 ```
 
 ### 5.3.4 SUBSCRIBE
-Subscribe is supported on global `config`/`state` (on-change), collectors, and interfaces.
+Subscribe is supported on global `config`/`state`, collectors, and interfaces. For `TargetDefined` subscriptions, translib resolves sFlow paths to `ON_CHANGE` by default; clients can explicitly request `SAMPLE`. The global callback explicitly enables on-change, and no sFlow mapping disables it.
 
 ```
 gnmic -a <device>:<port> --insecure --target OC-YANG subscribe \
@@ -475,6 +480,7 @@ gnmic -a <device>:<port> --insecure --target OC-YANG subscribe \
 - DELETE of the `interfaces` container without an interface name is rejected.
 - DELETE of collector `config` container is rejected.
 - GET of a missing collector or interface session is rejected (not found).
+- GET after deleting global `agent` or `polling-interval` omits the optional leaf. Interface `config` GET continues to read APPL_DB; an empty `sample_rate` is currently returned as `0` by the transformer.
 - Collector count greater than two, `network-instance` other than `default`/`mgmt`, `mgmt` without management VRF, invalid `polling-interval`, invalid `sample_rate`, or nonexistent `agent` interface is rejected by schema validation.
 - Global `sampling-rate`, `source-address`, `sample-size`, collector `packets-sent`, and interface `packets-sampled` are `not-supported`.
 
@@ -493,11 +499,11 @@ Section 7 summarizes generic functional and negative scenarios for REST and gNMI
 
 **Interfaces**
 
-- POST interface `enabled` and `sampling-rate` (global sFlow enabled first); GET interface `state` from APPL_DB `SFLOW_SESSION_TABLE`; PUT `enabled`; PATCH `sampling-rate`; DELETE interface list entry.
+- POST interface `enabled` and `sampling-rate`; GET interface `config` and `state` from APPL_DB `SFLOW_SESSION_TABLE`; PUT `enabled`; PATCH `sampling-rate`; DELETE interface list entry. The configuration manager applies or removes APPL_DB sessions as global sFlow is enabled or disabled.
 
 **Subscribe**
 
-- gNMI Subscribe on `/sampling/sflow/config` (on-change); collectors and interfaces Subscribe supported.
+- gNMI Subscribe on global, collector, and interface paths. `TargetDefined` defaults to `ON_CHANGE`; explicit `SAMPLE` is supported.
 
 ## 7.2 Negative Test Cases
 
