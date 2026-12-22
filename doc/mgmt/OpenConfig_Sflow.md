@@ -87,7 +87,7 @@ sFlow is configured under:
 - **Out of scope:** SONiC KLISH CLI and native SONiC CLI for sFlow; global `sampling-rate`, `source-address`, and `sample-size`; collector `packets-sent`; interface `packets-sampled`; SONiC-only `sample_direction`.
 - OpenConfig xpath root:
   `/sampling/sflow`
-- Supported attributes in OpenConfig YANG tree (reflecting current UMF implementation):
+- Supported attributes in OpenConfig YANG tree covered by this HLD:
 
 ```
 module: openconfig-sampling-sflow
