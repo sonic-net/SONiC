@@ -197,18 +197,26 @@ sequenceDiagram
     participant S as SAI Switch API (sairedis)
 
     C->>C: Resolve configured profile names
-    C->>T: Create/update CSIG TAM object with TAM INT list
-    T-->>C: CSIG TAM object OID
-    C->>R: Register owner and OID
-    R->>S: Set union of all registered TAM OIDs
-    S-->>R: Result
-    alt success
-        R-->>C: Registered
-    else failure
-        R-->>C: Failed, registry cache restored
-        C->>T: Remove new TAM object or restore old INT list
+    alt CSIG TAM object does not exist
+        C->>T: Create CSIG TAM object with TAM INT list
+        T-->>C: CSIG TAM object OID
+        C->>R: Register owner and OID
+        R->>S: Set union of all registered TAM OIDs
+        S-->>R: Result
+        alt success
+            R-->>C: Registered
+        else failure
+            R-->>C: Failed, registry cache restored
+            C->>T: Remove new TAM object
+        end
+    else CSIG TAM object exists
+        C->>T: Set TAM INT list on existing CSIG TAM object
     end
 ```
+
+Changing the selected profiles while CSIG is enabled only replaces the TAM INT
+list on the already-registered CSIG TAM object; the switch TAM object list is
+unchanged.
 
 The owner registry is required because the SAI switch attribute represents a
 complete list. Writing a singleton for CSIG would remove HFTel or sFlow TAM
