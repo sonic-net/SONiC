@@ -90,6 +90,8 @@ Check is on demand. Healthz telemetry is not supported on this platform, so the 
 
 Check uses the Healthz path that already exists. The Healthz server runs in the gNMI container and does not run the dump programs itself. It calls the `debug_info` module of the host service over D-Bus, the same path used by `Get`, `Artifact` and `Acknowledge`.
 
+![Healthz Check architecture](images/healthz-check-flow.png)
+
 ```mermaid
 flowchart LR
   C[Controller] -->|"Check / Artifact / Acknowledge"| G["gNMI container: Healthz server"]
