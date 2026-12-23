@@ -66,8 +66,6 @@
 
     * [Configuration and management](#configuration-and-management)
 
-      * [Manifest](#manifest)
-
       * [CLI/YANG Model Enhancements](#cliyang-model-enhancements)
 
         * [Config commands](#config-commands)
@@ -80,7 +78,6 @@
 
       * [Unit Test cases](#unit-test-cases)
 
-    * [Open/Action items](#openaction-items)
 
 ### Revision
 
@@ -100,14 +97,10 @@ Table 1: Abbreviations
 | Abbreviation  | Description                                                                                                         |
 | :------------ | :------------------------------------------------------------------------------------------------------------------ |
 | VRRP          | Virtual Router Redundancy Protocol                                                                                  |
-| ARP           | Address Resolution Protocol                                                                                         |
-| FRR           | Free Range Routing Stack                                                                                            |
-| CLI           | Command Line Interface                                                                                              |
 | VMAC          | Virtual MAC address                                                                                                 |
 | VIP           | Virtual IP address                                                                                                  |
 | VRID          | Virtual Router Identifier                                                                                           |
 | VRRP Instance | An instance of VRRP state machine on an interface. Multiple VRRP state machines can be configured on an interface.  |
-| VRRP Owner    | VRRP owner (of a VRRP instance) is the router whose virtual IP address is the same as the real interface IP address |
 
 ### Overview
 
@@ -146,7 +139,7 @@ Suppose that the IPv4 and IPv6 addresses you want to back up are 10.0.2.16 and 2
 If you are using iproute2, the configuration is as follows:
 
 ```
-ip link add vrrp4-2-1 link eth0 addrgenmode random type macvlan mode bridge
+ip link add vrrp4-500000f link eth0 addrgenmode random type macvlan mode bridge
 ip link set dev vrrp4-500000f address 00:00:5e:00:01:05
 ip addr add 10.0.2.16/24 dev vrrp4-500000f
 ip link set dev vrrp4-500000f up
@@ -161,7 +154,7 @@ The created interfaces will look like this:
 
 ```
 $ ip addr show vrrp4-500000f
-5: vrrp4-2-1@eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue state UP group default qlen 1000
+5: vrrp4-500000f@eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue state UP group default qlen 1000
     link/ether 00:00:5e:00:01:05 brd ff:ff:ff:ff:ff:ff
     inet 10.0.2.16/24 scope global vrrp4-500000f
        valid_lft forever preferred_lft forever
@@ -169,7 +162,7 @@ $ ip addr show vrrp4-500000f
        valid_lft forever preferred_lft forever
 
 $ ip addr show vrrp6-500000f
-8: vrrp6-2-1@eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue state UP group default qlen 1000
+8: vrrp6-500000f@eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue state UP group default qlen 1000
  link/ether 00:00:5e:00:02:05 brd ff:ff:ff:ff:ff:ff
  inet6 2001:db8::370:7334/64 scope global
     valid_lft forever preferred_lft forever
@@ -262,10 +255,13 @@ Since support for placing macvlan devices into protodown was not added to Linux 
 vrrpcfgd:
 
 * Subscribes to CONFIG\_DB tables, parsing configurations and passes to vrrpd by using FRR CLI commands.
-  vrrpd:
+
+
+vrrpd:
 
 * Responsible for all VRRP protocol related calculations. VRRP packets are sent and received in vrrpd and states are updated accordingly.
-  vrrpmgrd:
+
+vrrpmgrd:
 
 * Listens to VRRP create, delete and parameter change in CONFIG\_DB. Complete the following tasks:
 
@@ -276,7 +272,8 @@ vrrpcfgd:
   * Add/del VIP to Macvlan device;
 
   * Upadate VRRP instance configuration to the APPL DB.
-    vrrpsyncd:
+  
+vrrpsyncd:
 
 * Complete the following tasks:
 
@@ -290,7 +287,7 @@ vrrpcfgd:
 
 ##### SWSS container
 
-Vrrporch:
+vrrporch:
 
 * Subscribes to APPL\_DB tables, responsible for updating the ASIC DB. Creating/deleting Virtual RIF object via SAI API.
 
@@ -529,9 +526,6 @@ SAI_ROUTER_INTERFACE_ATTR_IS_VIRTUAL,
 
 ### Configuration and management
 
-#### Manifest
-
-N/A
 
 #### CLI/YANG Model Enhancements
 
@@ -705,9 +699,6 @@ Unit test cases for this specification are as listed below:
 | <br />                       | Enable interface tracking in a VRRP group with priority, bring down the port and ensure VRRP session priority comes down and session transition from Master to Backup State | <br />                                       |
 | <br />                       | Enable the tracked interface and check if session priority gets restored and session becomes master                                                                         | <br />                                       |
 
-### Open/Action items
-
-N/A
 
 
 #### Limitations
