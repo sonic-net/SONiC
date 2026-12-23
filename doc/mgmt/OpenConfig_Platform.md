@@ -350,6 +350,8 @@ The following sections provide detailed mapping between OpenConfig YANG paths an
 **Key Pattern:** "CPU*" (e.g., "CPU0")  
 **Component Type:** openconfig-platform-types:CPU
 
+Platform component names use the `CPU` prefix to identify the component type (for example, `CPU0`). The numeric suffix maps to the `CPU_STATS` key (`CPU0` maps to key `0`). In the System CPU list, the same processor is identified by its numeric `state/index` (`0` maps to `CPU_STATS|0`); the `ALL` index maps to the aggregate key `all`.
+
 | OpenConfig YANG Path | SONiC DB Table | SONiC DB Field | Notes |
 |---------------------|----------------|----------------|--------|
 | `/components/component/state/type` | - | - | Fixed: CPU |
