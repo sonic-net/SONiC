@@ -39,7 +39,7 @@ unless explicitly configured).
 
 | Term | Meaning |
 |------|---------|
-| BUM  | Broadcast, Unknown-unicast, Multicast traffic |
+| BUM  | Broadcast, Unknown-unicast, Unknown-multicast traffic |
 | FDB  | Forwarding Database (MAC address table) |
 | GCU  | Generic Config Updater (`config apply-patch`) |
 | RIF  | Router interface |
@@ -90,6 +90,13 @@ All three are already defined by SAI (`saivlan.h`, `saifdb.h`); no SAI change:
 | VLAN BUM flood disable | `SAI_VLAN_ATTR_UNKNOWN_UNICAST_FLOOD_CONTROL_TYPE`, `..._UNKNOWN_MULTICAST_...`, `..._BROADCAST_...` = `SAI_VLAN_FLOOD_CONTROL_TYPE_NONE` |
 | Static FDB | `SAI_FDB_ENTRY_TYPE_STATIC` (already programmed by `fdborch`) |
 
+Support for `NONE` and `LEARN_DISABLE` is optional. `PortsOrch` queries it at start-up
+(`sai_query_attribute_enum_values_capability` for each of the three flood-control
+attributes, `sai_query_attribute_capability` for `SAI_VLAN_ATTR_LEARN_DISABLE`). When the
+platform reports a value as unsupported, a `disabled` setting is refused with an error
+log instead of being sent to SAI. If a query is not answered, the setting is programmed
+as before.
+
 ## 6. Architecture
 
 Two independent, config-driven paths, both landing on existing SAI objects
@@ -125,47 +132,57 @@ Per-VLAN static FDB
 - **cfgmgr**: `vlanmgr` propagates `mac_learning` from CONFIG_DB `VLAN` to APPL_DB `VLAN_TABLE`.
 - **orchagent**: `PortsOrch` owns SAI VLAN objects (`PortsOrch::addVlan`, which today sets only `SAI_VLAN_ATTR_VLAN_ID`). Set `SAI_VLAN_ATTR_LEARN_DISABLE = (mac_learning == "disabled")` on VLAN create and on change. `SAI_VLAN_ATTR_LEARN_DISABLE` is not set anywhere in swss today, so there is no existing owner to coordinate with.
 - Disabling learning stops new learning only; MACs already learned on the VLAN are not flushed and age out normally (or can be cleared with `sonic-clear fdb`).
+- On a platform that reports `SAI_VLAN_ATTR_LEARN_DISABLE` as not settable, `mac_learning: disabled` is refused with an error (see §5).
 
 ### 7.2 Per-VLAN BUM flood disable
 
 Writers of the three `SAI_VLAN_ATTR_*_FLOOD_CONTROL_TYPE` attributes:
 - `PortsOrch::addVlan` sets the baseline `ALL` (tracked in `Port::m_vlan_info`; this
   feature adds `umc_flood_type` so all three are tracked).
-- VXLAN/EVPN sets unknown-unicast + broadcast to `COMBINED` via an L2MC flood group
-  (`PortsOrch::addVlanFloodGroups`) and back when the last remote VTEP leaves
-  (`PortsOrch::removeVlanEndPointIp`).
+- VXLAN/EVPN owns unknown-unicast + broadcast while remote VTEPs are present on the VLAN,
+  in either tunnel peer mode:
+  - **P2MP**: an L2MC flood group sets them to `COMBINED` (`PortsOrch::addVlanFloodGroups`)
+    and releases them when the last remote VTEP leaves (`PortsOrch::removeVlanEndPointIp`).
+  - **P2P**: each remote VTEP is a plain VLAN member and floods through the VLAN's own
+    flood control, so `PortsOrch` holds them at `ALL` while any VXLAN tunnel port is a
+    member (`addVlanMember`) and releases them when the last one leaves (`removeVlanMember`).
 - `proxy_arp` sets broadcast + unknown-multicast to `NONE`. Today this is written from
   `IntfsOrch::setIntfVlanFloodType`, which bypasses the `PortsOrch` cache; this feature
   moves it to `PortsOrch::setVlanProxyArpFloodType` (the `IntfsOrch` helper is removed) so
   `PortsOrch` is the single owner of all three attributes and its cache matches the ASIC.
 - This feature: the configured per-VLAN value (`NONE` for `disabled`, `ALL` for `enabled`).
 
-**Ownership and precedence (per attribute):** VXLAN/EVPN flood group (`COMBINED`) >
-`proxy_arp` (`NONE`) > per-VLAN config. `PortsOrch` always records the configured value
+**Ownership and precedence (per attribute):** VXLAN/EVPN remote VTEPs > `proxy_arp`
+(`NONE`) > per-VLAN config. `PortsOrch` always records the configured value
 (`cfg_*` in `m_vlan_info`) and programs the highest-precedence owner's value:
 
-| Attribute | VXLAN/EVPN group | `proxy_arp` | Per-VLAN config |
-|-----------|------------------|-------------|-----------------|
-| unknown-unicast | `COMBINED` | — | applied unless a VXLAN/EVPN group owns it |
+| Attribute | VXLAN/EVPN remote VTEPs | `proxy_arp` | Per-VLAN config |
+|-----------|-------------------------|-------------|-----------------|
+| unknown-unicast | `COMBINED` (P2MP) / `ALL` (P2P) | — | applied unless remote VTEPs own it |
 | unknown-multicast | — | `NONE` | applied unless `proxy_arp` is on |
-| broadcast | `COMBINED` | `NONE` | applied unless either owns it |
+| broadcast | `COMBINED` (P2MP) / `ALL` (P2P) | `NONE` | applied unless either owns it |
+
+One exception keeps existing EVPN behavior: with P2P remote VTEPs, `proxy_arp` still sets
+broadcast to `NONE` as it does today (ARP suppression towards the remote VTEPs). Only the
+P2MP flood group keeps `COMBINED`, because overwriting it would orphan the L2MC group.
 
 - **Config while a higher owner is active** is recorded and **deferred**, not dropped
   (logged), and is applied when that owner releases the attribute.
 - **Higher owner released:** disabling `proxy_arp` restores the configured
-  broadcast/unknown-multicast values; removing the last remote VTEP restores the configured
-  unknown-unicast value and the configured broadcast value, or `NONE` if `proxy_arp` is
-  still on. With no per-VLAN config this is `ALL`, the same as today.
+  broadcast/unknown-multicast values (broadcast stays `ALL` while P2P remote VTEPs are
+  present); removing the last remote VTEP restores the configured unknown-unicast value and
+  the configured broadcast value, or `NONE` if `proxy_arp` is still on. With no per-VLAN
+  config this is `ALL`, the same as today.
 - **Behavior change for an existing combination:** with `proxy_arp` on a VLAN that also has
   a VXLAN/EVPN flood group, `proxy_arp` no longer overwrites a `COMBINED` attribute with
   `NONE` (which left the L2MC flood group orphaned); the VXLAN/EVPN group keeps it, and
   `proxy_arp` applies when the group is removed.
 
 > **Non-goal:** merging semantics *within* an attribute. A per-VLAN `disabled` does not
-> suppress VXLAN/EVPN flooding while the flood group exists (the group owns the
-> attribute), and `enabled` does not override `proxy_arp`. The static-L2 isolation VLANs
-> this feature targets run neither a VXLAN/EVPN overlay nor `proxy_arp`, so the precedence
-> only matters when the features are combined or toggled.
+> suppress VXLAN/EVPN flooding while remote VTEPs are present, in either peer mode (the
+> overlay owns the attribute), and `enabled` does not override `proxy_arp`. The static-L2
+> isolation VLANs this feature targets run neither a VXLAN/EVPN overlay nor `proxy_arp`, so
+> the precedence only matters when the features are combined or toggled.
 
 Design:
 - **CONFIG_DB** `VLAN` table: new fields `unknown_unicast_flood`,
@@ -173,12 +190,12 @@ Design:
   default `"enabled"` (single `bum_flooding` convenience flag: open question).
 - **YANG**: `sonic-vlan.yang` leaves in `VLAN_LIST`.
 - **orchagent (`PortsOrch`)**: applied in `doVlanTask` on VLAN create and on change,
-  per the precedence above. `addVlanFloodGroups` is unchanged; `removeVlanEndPointIp`
-  restores the configured values instead of a hard-coded `ALL`.
-- **Field removal:** removing a flood field (or `mac_learning`) from CONFIG_DB leaves the
-  last programmed value in place; `vlanmgr` merges fields into APPL_DB, so a removed field
-  is not propagated. To go back to the default, set the field to `"enabled"` explicitly;
-  `config reload` also restores it.
+  per the precedence above, skipping the SAI call when the value is already programmed.
+  `addVlanFloodGroups` is unchanged; `removeVlanEndPointIp` restores the configured values
+  instead of a hard-coded `ALL`.
+- **Field removal:** `vlanmgr` publishes every flood field (and `mac_learning`) to APPL_DB
+  on each VLAN update, using `"enabled"` for a field that is absent from CONFIG_DB. Removing
+  a field therefore returns it to the default at once, the same result as `config reload`.
 
 ### 7.3 Static FDB via config
 
@@ -193,7 +210,8 @@ Design:
 - **YANG**: new `sonic-fdb.yang` modeling the `FDB` table.
 - **cfgmgr**: add a consumer of CONFIG_DB `FDB` in `vlanmgr`, which already owns the
   APPL `FDB_TABLE` producer (`m_appFdbTableProducer`), so it writes APPL_DB `FDB_TABLE`
-  with `type=static` + `port`. No new manager is needed.
+  with `type=static` + `port`. No new manager is needed. Multicast and broadcast MACs are
+  rejected (also by the YANG), and the VLAN name is normalized from its VLAN ID.
 - **orchagent**: **no change** — `FdbOrch` already programs APPL static FDB as
   `SAI_FDB_ENTRY_TYPE_STATIC`.
 - **CLI** (sonic-utilities): follow the approved #379 precedent —
@@ -232,8 +250,11 @@ state required.
 - **swss**: mock/VS tests asserting orchagent programs `SAI_VLAN_ATTR_LEARN_DISABLE`,
   the flood-control attrs, and static FDB entries.
 - **swss flood precedence (mock)**: config deferred and later applied across `proxy_arp`
-  enable/disable and VXLAN/EVPN flood-group add/remove, in both orders; with no per-VLAN
-  config, removing the flood group still restores `ALL`.
+  enable/disable and VXLAN/EVPN remote VTEP add/remove in both P2MP and P2P mode, in both
+  orders; with no per-VLAN config, removing the remote VTEPs still restores `ALL`.
+- **swss capability and field removal (mock)**: `disabled` refused when the platform
+  reports `NONE`/`LEARN_DISABLE` as unsupported; a removed field resets to `enabled`;
+  repeated values make no SAI calls.
 - **End-to-end attribute (VS + HW)**: `config apply-patch`/gNMI → CONFIG_DB → APPL_DB →
   ASIC_DB, confirming the SAI attributes are programmed (VLAN learn-disable, the three
   `*_FLOOD_CONTROL_TYPE`, and the static FDB entry as `SAI_FDB_ENTRY_TYPE_STATIC`).
