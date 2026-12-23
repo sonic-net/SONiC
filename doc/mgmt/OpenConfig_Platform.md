@@ -429,7 +429,7 @@ The following sections provide detailed mapping between OpenConfig YANG paths an
 | `/components/component/state/oper-status` | FAN_INFO | presence, status | Derived from presence + status fields |
 | `/components/component/state/empty` | FAN_INFO | presence | Negation of presence field |
 | `/components/component/state/removable` | FAN_INFO | is_replaceable | From is_replaceable field |
-| `/components/component/fan/state/speed` | FAN_INFO | speed_in_rpm | Fan speed in RPM |
+| `/components/component/fan/state/speed` | FAN_INFO | speed_rpm | Fan speed in RPM |
 | `/components/component/fan/state/speed-percentage` | FAN_INFO | speed | Fan speed as percentage |
 | `/components/component/fan/state/direction` | FAN_INFO | direction | Fan airflow direction |
 
