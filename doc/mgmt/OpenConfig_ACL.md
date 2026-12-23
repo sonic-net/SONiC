@@ -41,6 +41,7 @@
     * [4.5 Transport Match](#45-transport-match)
     * [4.6 Actions](#46-actions)
     * [4.7 Interface Bindings](#47-interface-bindings)
+    * [4.8 Current Behavior and Enhancement Points](#48-current-behavior-and-enhancement-points)
   * [5 User Interface](#5-user-interface)
     * [5.1 Data Models](#51-data-models)
     * [5.2 REST API Support](#52-rest-api-support)
@@ -70,9 +71,10 @@ OpenConfig to SONiC mapping tables: [Section 4](#4-openconfig-to-sonic-mapping-t
 | Rev | Date | Author | Change Description |
 |:---:|:-----------:|:---------------------:|-----------------------------------|
 | 0.1 | 09/17/2026 | Anukul Verma | Initial version. Documents the existing UMF OpenConfig mapping (implementation already present; no prior HLD). |
+| 0.2 | 12/22/2026 | Anukul Verma | Clarify current UMF behavior, unsupported counter leaves, shared-table limits, and enhancement points. |
 
 # About this Manual
-This document provides general information about the OpenConfig configuration and management of ACLs in SONiC corresponding to the openconfig-acl.yang module. It describes how OpenConfig models are translated to SONiC CONFIG_DB `ACL_TABLE` and `ACL_RULE` entries. Current HLD and implementation scope is **configuration only**; corresponding OpenConfig `state` nodes are replicas of `config`, except `matched-packets` and `matched-octets`, which are always returned as `0`. The OpenConfig-to-SONiC mapping documented here has been implemented in UMF for some time; this HLD is added now as the missing design reference.
+This document describes the currently implemented UMF OpenConfig mapping for ACL configuration in SONiC. It explains how supported OpenConfig paths are translated to CONFIG_DB `ACL_TABLE` and `ACL_RULE` entries. The supported scope is configuration only; `state` values for mapped leaves mirror their corresponding configuration values. The HLD records existing behavior and lists enhancement points separately so they can be considered in future implementation work.
 
 ACLs are configured under:
 /acl
@@ -84,8 +86,8 @@ ACLs are configured under:
 
 # Scope
 - This document describes the high level design of OpenConfig **ACL** configuration in SONiC.
-- **In scope:** REST and gNMI — Get, Set (POST/PUT/PATCH), Delete, and Subscribe on supported ACL YANG paths. Scope is **IPv4 and IPv6 ACL sets** (`ACL_IPV4`, `ACL_IPV6`), ACL entries, and ingress/egress interface bindings. OpenConfig `state` nodes for mapped config leaves are replicas of `config`. Entry `matched-packets` / `matched-octets` are returned as `0`.
-- **Out of scope:** SONiC KLISH CLI and native SONiC CLI for ACLs; `ACL_L2` and `ACL_MIXED`; rule `description`; `log-action`; IPv4/IPv6 `hop-limit`, `identity`, and fragment match; MAC/`l2` match; `input-interface`; global `counter-capability`; live hardware ACL counters.
+- **In scope:** REST and gNMI — Get, Set (POST/PUT/PATCH), Delete, and Subscribe on supported ACL YANG paths. Scope is **IPv4 and IPv6 ACL sets** (`ACL_IPV4`, `ACL_IPV6`), ACL entries, and ingress/egress interface bindings. OpenConfig `state` nodes for mapped configuration leaves mirror their corresponding `config` values.
+- **Out of scope:** SONiC KLISH CLI and native SONiC CLI for ACLs; `ACL_L2` and `ACL_MIXED`; per-entry `matched-packets` and `matched-octets` counters (not supported by the current UMF mapping); rule `description`; `log-action`; IPv4/IPv6 `hop-limit`, `identity`, and fragment match; MAC/`l2` match; `input-interface`; global `counter-capability`; live hardware ACL counters.
 - OpenConfig xpath root:
   `/acl`
 - Supported attributes in OpenConfig YANG tree (reflecting current UMF implementation):
@@ -112,8 +114,6 @@ module: openconfig-acl
    |           |  +--rw sequence-id?   uint32
    |           +--ro state
    |           |  +--ro sequence-id?      uint32
-   |           |  +--ro matched-packets?  oc-yang:counter64
-   |           |  +--ro matched-octets?   oc-yang:counter64
    |           +--rw ipv4
    |           |  +--rw config
    |           |  |  +--rw source-address?        oc-inet:ipv4-prefix
@@ -177,8 +177,6 @@ module: openconfig-acl
          |           +--ro sequence-id    -> ../state/sequence-id
          |           +--ro state
          |              +--ro sequence-id?      uint32
-         |              +--ro matched-packets?  oc-yang:counter64
-         |              +--ro matched-octets?   oc-yang:counter64
          +--rw egress-acl-sets
             +--rw egress-acl-set* [set-name type]
                +--rw set-name    -> ../config/set-name
@@ -194,8 +192,6 @@ module: openconfig-acl
                      +--ro sequence-id    -> ../state/sequence-id
                      +--ro state
                         +--ro sequence-id?      uint32
-                        +--ro matched-packets?  oc-yang:counter64
-                        +--ro matched-octets?   oc-yang:counter64
 ```
 
 # Definition/Abbreviation
@@ -265,6 +261,8 @@ OpenConfig clients never write CONFIG_DB directly; UMF populates these tables fr
 
 ### 3.1.3 UMF Translation (REST/gNMI to CONFIG_DB)
 OpenConfig SET/GET/SUBSCRIBE requests for `/acl` are handled by translib and the **ACL application** registered at that xpath. The application maps ACL sets, entries, and interface bindings to CONFIG_DB `ACL_TABLE` and `ACL_RULE`.
+
+The ACL application processes the CONFIG_DB tables and fields mapped in this HLD. Other ACL tables, fields, or records that are not mapped here are not processed by this UMF mapping. UMF support can expand as additional SONiC YANG and translation mappings are implemented.
 
 ![Management Framework Architecture diagram](images/Mgmt_Frmk_Arch.jpg)
 
@@ -342,7 +340,7 @@ No STATE DB tables are used for ACL OpenConfig configuration.
 No ASIC DB tables are used for ACL OpenConfig configuration.
 
 ### 3.2.5 COUNTER DB
-No COUNTER DB tables are used. OpenConfig `matched-packets` and `matched-octets` are always returned as `0`.
+Per-entry packet and byte counters are not supported by the current UMF mapping. No COUNTERS_DB values are exposed through the supported ACL paths.
 
 # 4 OpenConfig to SONiC Mapping Table
 **CONFIG_DB tables:** `ACL_TABLE`, `ACL_RULE`  
@@ -350,7 +348,7 @@ No COUNTER DB tables are used. OpenConfig `matched-packets` and `matched-octets`
 
 **Conventions:**
 - Each subsection maps one OpenConfig container or list. Paths are shown as an indented tree; placeholders: `<name>`, `<type>`, `<seq>`, `<ifname>`.
-- GET `state` for mapped config leaves is a replica of `config` from the same CONFIG_DB tables. APPL_DB is not used. `matched-packets` / `matched-octets` are always `0`.
+- GET `state` for mapped config leaves is a replica of `config` from the same CONFIG_DB tables. APPL_DB is not used.
 
 ## 4.1 ACL Set
 **OpenConfig path:**
@@ -362,7 +360,7 @@ No COUNTER DB tables are used. OpenConfig `matched-packets` and `matched-octets`
 ```
 | OpenConfig leaf | DB Name | Table:Field | Notes |
 |-----------------|---------|-------------|-------|
-| name (list key) | CONFIG_DB | ACL_TABLE:key `{name}_{type}` | Spaces and hyphens in `name` become `_` |
+| name (list key) | CONFIG_DB | ACL_TABLE:key `{name}_{type}` | Spaces and hyphens in `name` become `_`; distinct names can normalize to the same key |
 | type (list key) | CONFIG_DB | ACL_TABLE:type | `ACL_IPV4`→`L3`; `ACL_IPV6`→`L3V6`; encoded in Redis key as `ACL_IPV4` / `ACL_IPV6` |
 | name | CONFIG_DB | ACL_TABLE:key | Same as list key |
 | type | CONFIG_DB | ACL_TABLE:type | Same as list key |
@@ -381,11 +379,9 @@ No COUNTER DB tables are used. OpenConfig `matched-packets` and `matched-octets`
 | OpenConfig leaf | DB Name | Table:Field | Notes |
 |-----------------|---------|-------------|-------|
 | sequence-id (list key) | CONFIG_DB | ACL_RULE:key `RULE_{seq}` | Redis key second component |
-| sequence-id | CONFIG_DB | ACL_RULE:PRIORITY | `PRIORITY = 65536 - sequence-id`; SONiC range `1..65535` |
-| matched-packets | — | — | GET always `0`; not from COUNTER DB |
-| matched-octets | — | — | GET always `0`; not from COUNTER DB |
+| sequence-id | CONFIG_DB | ACL_RULE:PRIORITY | Current UMF mapping is `PRIORITY = 65536 - sequence-id`; the rule key is `RULE_{sequence-id}` |
 
-On ACL create, UMF also writes a hidden `DEFAULT_RULE` with `PRIORITY=1`, `PACKET_ACTION=DROP`, `IP_TYPE=ANY`. That rule is omitted from OpenConfig GET. Rule `description` is accepted on SET but is not stored and is omitted on GET.
+Current UMF behavior: on ACL create, UMF writes a hidden `DEFAULT_RULE` with `PRIORITY=1`, `PACKET_ACTION=DROP`, `IP_TYPE=ANY`. It drops unmatched traffic and is omitted from OpenConfig GET. Rule `description` is accepted on SET but is not stored and is omitted on GET. Sequence ID `65535` maps to priority `1`, the same priority as the hidden default rule.
 
 DELETE of `/acl-entries` removes user rules and keeps the ACL set. PUT of an `acl-set` replaces the full rule list.
 
@@ -417,7 +413,7 @@ IPv4 rules also set `IP_TYPE=IPV4ANY`. DELETE of `ipv4/config` or `protocol` is 
 | source-address | CONFIG_DB | ACL_RULE:SRC_IPV6 | IPv6 prefix |
 | destination-address | CONFIG_DB | ACL_RULE:DST_IPV6 | IPv6 prefix |
 | dscp | CONFIG_DB | ACL_RULE:DSCP | 0..63 |
-| protocol | CONFIG_DB | ACL_RULE:IP_PROTOCOL | Same identity/numeric mapping as IPv4 |
+| protocol | CONFIG_DB | ACL_RULE:IP_PROTOCOL | Current UMF behavior uses the same identity map as IPv4 (`IP_ICMP`→`1`); a numeric `uint8` is stored as supplied, including `58` |
 
 IPv6 rules also set `IP_TYPE=IPV6ANY`. DELETE of `ipv6/config` is not supported.
 
@@ -467,9 +463,19 @@ DELETE of `forwarding-action` is not supported. `log-action` is not mapped.
 | set-name | CONFIG_DB | ACL_TABLE:key | Must match an existing ACL set |
 | type | CONFIG_DB | ACL_TABLE:type | Same `ACL_IPV4` / `ACL_IPV6` mapping as §4.1 |
 | stage | CONFIG_DB | ACL_TABLE:stage | Ingress binding → `INGRESS`; egress binding → `EGRESS`. An ACL is bound as ingress **or** egress, not both |
-| acl-entry sequence-id (binding) | CONFIG_DB | ACL_RULE | Read-only list of bound ACL entries; counters always `0` |
+| acl-entry sequence-id (binding) | CONFIG_DB | ACL_RULE | Read-only list of bound ACL entries |
 
-Multiple interfaces may bind the same ACL (ports leaf-list). DELETE of `/acl/interfaces` removes all bindings (`stage` and `ports` cleared). Invalid interface names are rejected.
+Multiple interfaces may bind the same ACL (ports leaf-list). An ACL table has one stage, so that ACL cannot be bound as both ingress and egress. DELETE of `/acl/interfaces` removes all bindings (`stage` and `ports` cleared). Deleting an ACL set deletes its ACL_TABLE row and ACL_RULE entries, including the binding stored in that row. Invalid interface names are rejected.
+
+## 4.8 Current Behavior and Enhancement Points
+This HLD documents current UMF support. The following are enhancement points for future implementation work; they are not part of current UMF behavior:
+
+- Add ACL entry packet and byte counter support.
+- Map the IPv6 `IP_ICMP` identity to the ICMPv6 protocol number. Currently the shared identity mapping writes `1`; numeric protocol `58` can be supplied directly.
+- Detect ACL names that collide after spaces and hyphens are normalized to underscores.
+- Define and validate the supported sequence-ID range, including the priority shared with `DEFAULT_RULE`, and define round-trip behavior for ACL rules created with non-UMF names.
+- Define behavior when multiple ACL sets are bound to one interface, and document which interface types are supported.
+- Expand UMF handling to ACL tables, fields, and records that are not mapped in this HLD.
 
 # 5 User Interface
 ## 5.1 Data Models
@@ -659,7 +665,6 @@ gnmic -a <device>:<port> --insecure --target OC-YANG subscribe \
 - `ACL_L2` / `ACL_MIXED` types are not supported.
 - DELETE of `ipv4/config`, `ipv6/config`, `protocol`, or `forwarding-action` is rejected.
 - Invalid `PRIORITY` values planted in CONFIG_DB (non-numeric or duplicate) are skipped on GET rather than rendered as ACL entries.
-- `matched-packets` / `matched-octets` are always `0`; they are not live counters.
 
 # 7 Unit Test Cases
 Section 7 summarizes generic functional and negative scenarios for REST and gNMI paths under `/acl`.
