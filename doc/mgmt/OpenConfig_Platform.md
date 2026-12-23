@@ -296,7 +296,7 @@ The following existing STATE DB tables are utilized for platform component infor
 - FAN_DRAWER_INFO
 - CHASSIS_INFO
 - CPU_STATS (new table; sonic-host-services will have changes to populate this)
-- PORT_TABLE
+- PORT_TABLE (used to include port-only Ethernet keys during component enumeration; no leaf values are read from this table)
 - NODE_CFG
 - NODE_INFO
 - PCIE_DEVICE
@@ -327,6 +327,8 @@ Openconfig-platform.yang and its submodules will be used as user interfacing mod
 
 ### 3.3.2 Database Table and Field Mapping
 The following sections provide detailed mapping between OpenConfig YANG paths and SONiC STATE DB tables and fields for each component type.
+
+`id` is mapped only for the system EEPROM, from the EEPROM product name. EEPROM `location` is fixed to `Slot 1`. PSU, fan, fan tray, and temperature sensor `location` is read from `PHYSICAL_ENTITY_INFO.position_in_parent`; the value is returned as stored, with no fallback or conversion of `-1`. Other component types have no `id` or `location` mapping in the current implementation.
 
 #### 3.3.2.1 Chassis Component Mapping
 **Database Table:** CHASSIS_INFO  
@@ -490,7 +492,6 @@ Platform component names use the `CPU` prefix to identify the component type (fo
 | `/components/component/state/mfg-name` | TRANSCEIVER_INFO | manufacturer | Manufacturer name |
 | `/components/component/state/model-name` | TRANSCEIVER_INFO | model | Model name |
 | `/components/component/state/parent` | PHYSICAL_ENTITY_INFO | parent_name | Parent component |
-| `/components/component/state/location` | PHYSICAL_ENTITY_INFO | position_in_parent | Location information |
 | `/components/component/state/oper-status` | - | - | Fixed: ACTIVE |
 | `/components/component/state/empty` | - | - | Fixed: false |
 | `/components/component/state/removable` | TRANSCEIVER_INFO | is_replaceable | From is_replaceable field |
@@ -541,9 +542,9 @@ Platform component names use the `CPU` prefix to identify the component type (fo
 |---------------------|----------------|----------------|--------|
 | `/transceiver/physical-channels/channel[index=N]/state/index` | - | - | Channel index (0-based) |
 | `/transceiver/physical-channels/channel[index=N]/state/description` | - | - | Generated: "Physical Channel {N} for {component key}" |
-| `/transceiver/physical-channels/channel[index=N]/state/input-power/instant` | TRANSCEIVER_DOM_SENSOR | rx{N}power | RX power for channel N |
-| `/transceiver/physical-channels/channel[index=N]/state/output-power/instant` | TRANSCEIVER_DOM_SENSOR | tx{N}power | TX power for channel N |
-| `/transceiver/physical-channels/channel[index=N]/state/laser-bias-current/instant` | TRANSCEIVER_DOM_SENSOR | tx{N}bias | TX bias current for channel N |
+| `/transceiver/physical-channels/channel[index=N]/state/input-power/instant` | TRANSCEIVER_DOM_SENSOR | rx{N+1}power | RX power; OpenConfig index N maps to SONiC field index N+1 |
+| `/transceiver/physical-channels/channel[index=N]/state/output-power/instant` | TRANSCEIVER_DOM_SENSOR | tx{N+1}power | TX power; OpenConfig index N maps to SONiC field index N+1 |
+| `/transceiver/physical-channels/channel[index=N]/state/laser-bias-current/instant` | TRANSCEIVER_DOM_SENSOR | tx{N+1}bias | TX bias; OpenConfig index N maps to SONiC field index N+1 |
 
 #### 3.3.2.9 Chassis Utilization Resources Mapping
 **Database Table:** CRM|STATS (COUNTERS_DB)  
