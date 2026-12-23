@@ -313,7 +313,7 @@ Because deployed switch motherboards rely on vendor UEFI firmware whose `db` var
 
 1. **Build-Time Dual Signing:**
    - **Layer 1 (UEFI-compatible classical signature):** Continue Authenticode signing for `shim`, `grub`, and `vmlinuz` and generating the primary CMS signature using RSA-4096 (or RSA-3072+) + SHA-384/SHA-512 (banning RSA-2048 and P-256 signing keys).
-   - **Layer 2 (PQC CMS signature):** Append a second detached CMS signature (`sig_pqc.cms`, or multi-SignerInfo CMS bundle per RFC 9629 / RFC 9882) signed with ML-DSA-87 or SLH-DSA-SHA2-128s/256s via OpenSSL 3.5 CMS signing. Store the PQC trust anchor certificate(s) in `/etc/sonic/pqc_image_trust/` (and mirror into UEFI `db` once hardware UEFI firmware supports PQC `EFI_CERT_X509_GUID` entries).
+   - **Layer 2 (PQC CMS signature):** Append a second detached CMS signature (`sig_pqc.cms`, or multi-SignerInfo CMS bundle per RFC 9882 / RFC 9814) signed with ML-DSA-87 or SLH-DSA-SHA2-128s/256s via OpenSSL 3.5 CMS signing. Store the PQC trust anchor certificate(s) in `/etc/sonic/pqc_image_trust/` (and mirror into UEFI `db` once hardware UEFI firmware supports PQC `EFI_CERT_X509_GUID` entries).
 2. **Install-Time Verification:**
    - During transition, verify Layer 1 (existing UEFI `db` CMS check) and, if a Layer 2 PQC signature is present, verify via OpenSSL 3.5 CMS verification against the PQC trust store and log verification status.
    - Once dual-signed images and PQC trust anchors are deployed, require both Layer 1 (for UEFI chain compatibility) and Layer 2 (ML-DSA-87 / SLH-DSA) CMS verification via installer/build configuration before `sonic-installer install` proceeds.
@@ -554,11 +554,35 @@ The following system test suites run in `sonic-mgmt` across virtual switch and h
 
 ## 15. References
 
+### SONiC High-Level Designs
+
 - [SONiC OpenSSL FIPS 140-3 HLD](../fips/SONiC-OpenSSL-FIPS-140-3.md)
 - [SONiC gNSI HLD](../mgmt/gnmi/gnsi.md)
 - [SONiC SSH Configuration HLD](../ssh_config/ssh_config.md)
 - [SONiC Secure Boot HLD](../secure_boot/hld_secure_boot.md)
-- NIST FIPS 203 (ML-KEM), NIST FIPS 204 (ML-DSA), NIST FIPS 205 (SLH-DSA)
-- NSA CNSA 2.0 and NSA Cybersecurity Advisory PP-26-4956 (December 2026)
-- RFC 9881 (ML-DSA in X.509 PKI), RFC 9882 (ML-DSA in CMS), RFC 9629 (CMS KEMRecipientInfo), RFC 9887 (TACACS+ over TLS 1.3), RFC 6614 (RadSec), RFC 5925 (TCP-AO)
-- OpenConfig gNSI (`openconfig/gnsi`) Certz and Credentialz specifications
+
+### NIST and NSA PQC Standards and Guidance
+
+- [NIST FIPS 203 — Module-Lattice-Based Key-Encapsulation Mechanism Standard (ML-KEM)](https://csrc.nist.gov/pubs/fips/203/final)
+- [NIST FIPS 204 — Module-Lattice-Based Digital Signature Standard (ML-DSA)](https://csrc.nist.gov/pubs/fips/204/final)
+- [NIST FIPS 205 — Stateless Hash-Based Digital Signature Standard (SLH-DSA)](https://csrc.nist.gov/pubs/fips/205/final)
+- [NSA CNSA 2.0 — Announcing the Commercial National Security Algorithm Suite 2.0 (PDF)](https://media.defense.gov/2022/Sep/07/2003071834/-1/-1/0/CSA_CNSA_2.0_ALGORITHMS_.PDF)
+- [NSA CNSA 2.0 and Quantum Computing FAQ (PDF)](https://media.defense.gov/2022/Sep/07/2003071836/-1/-1/0/CSI_CNSA_2.0_FAQ_.PDF)
+- [NSA Cybersecurity Advisory PP-26-4956 — Immediate Actions to Push Toward Post-Quantum (PDF, Dec 2026)](https://media.defense.gov/2026/Dec/01/2004039413/-1/-1/0/CSA_Immediate_Actions_Push_Toward_PQC.PDF) ([NSA Press Release](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/))
+
+### IETF RFCs
+
+- [RFC 5652 — Cryptographic Message Syntax (CMS)](https://www.rfc-editor.org/rfc/rfc5652.html)
+- [RFC 5925 — The TCP Authentication Option (TCP-AO)](https://www.rfc-editor.org/rfc/rfc5925.html)
+- [RFC 6614 — Transport Layer Security (TLS) Encryption for RADIUS (RadSec)](https://www.rfc-editor.org/rfc/rfc6614.html)
+- [RFC 8907 — The Terminal Access Controller Access-Control System Plus (TACACS+) Protocol](https://www.rfc-editor.org/rfc/rfc8907.html)
+- [RFC 9814 — Use of the SLH-DSA Signature Algorithm in the Cryptographic Message Syntax (CMS)](https://www.rfc-editor.org/rfc/rfc9814.html)
+- [RFC 9881 — Internet X.509 Public Key Infrastructure: Algorithm Identifiers for ML-DSA](https://www.rfc-editor.org/rfc/rfc9881.html)
+- [RFC 9882 — Use of the ML-DSA Signature Algorithm in the Cryptographic Message Syntax (CMS)](https://www.rfc-editor.org/rfc/rfc9882.html)
+- [RFC 9887 — Terminal Access Controller Access-Control System Plus (TACACS+) over TLS 1.3](https://www.rfc-editor.org/rfc/rfc9887.html)
+
+### OpenConfig Specifications
+
+- [OpenConfig gNSI Repository (`openconfig/gnsi`)](https://github.com/openconfig/gnsi)
+- [OpenConfig gNSI Certz Specification](https://github.com/openconfig/gnsi/tree/main/certz)
+- [OpenConfig gNSI Credentialz Specification](https://github.com/openconfig/gnsi/tree/main/credentialz)
