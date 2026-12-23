@@ -76,7 +76,7 @@ At startup, the NVIDIA offload implementation checks that SAI supports the requi
 
 Orchagent validates a direct CONFIG_DB write before programming SAI. A single timer, an out-of-range value, or an invalid action causes an error log. Invalid values at startup leave monitoring disabled. During operation, the last valid settings stay in effect. Removing both timers is a valid request to stop monitoring.
 
-Orchagent programs both timers and the action before it enables queues. If a SAI SET fails partway through an update, it retries. If a policy was already active, orchagent first tries to restore that policy. If restoration fails, it attempts to disable the affected queues before the next retry.
+Orchagent sets the detection time, restoration time and packet action in that order before it enables queues. If the first SET fails, orchagent keeps the current policy and retries the update. If a later SET fails, orchagent restores only the timers that changed under the active policy. If rollback fails, it attempts to disable the affected queues before retrying the update.
 
 ### 4.2 Detect and recover from a storm
 
@@ -107,6 +107,8 @@ During mitigation, `drop` discards packets for the affected queue. With `forward
 | Change GLOBAL timers or action | The CLI stores valid values. Orchagent applies the update after the last stormed queue recovers. |
 | Remove GLOBAL settings | The CLI rejects removal while any monitored queue is in a storm. If a direct CONFIG_DB write removes both timers, orchagent waits for all stormed queues to recover before disabling monitoring. |
 | Disable a port | The CLI rejects a stop if that port has a stormed queue. If a direct CONFIG_DB write deletes `PFC_WD\|<port>`, orchagent waits for recovery on that port. Other ports can be disabled independently. |
+| Disable RX PFC for some priorities | In GLOBAL mode, orchagent reads the current priority-to-queue map for the port. If a queue loses its last enabled RX priority, orchagent marks the storm as interrupted and the queue as operational. DLDR stays enabled. |
+| Disable all RX PFC priorities | Orchagent ends all active storms on that port without reading the map. A TX-only change has no effect on storm state. |
 
 CONFIG_DB holds the requested settings. During a storm, the new settings can therefore appear in `show pfcwd config` before they take effect.
 
@@ -130,7 +132,7 @@ show pfcwd stats
 
 ## 6. SAI API
 
-DLDR means PFC deadlock detection and recovery. During NVIDIA hardware offload initialization, orchagent calls `sai_query_attribute_capability()` for every SET attribute below. Each query must succeed and report `set_implemented`. The two range attributes use GET.
+DLDR means PFC deadlock detection and recovery. During NVIDIA hardware offload initialization, orchagent calls `sai_query_attribute_capability()` for every SET attribute below. Each query must succeed and report `set_implemented`. Orchagent reads the timer ranges at startup. It logs the configured timer values without reading them back after each SET.
 
 | SAI attribute | Operation | Purpose in GLOBAL mode |
 | --- | --- | --- |
@@ -141,6 +143,8 @@ DLDR means PFC deadlock detection and recovery. During NVIDIA hardware offload i
 | `SAI_QUEUE_ATTR_ENABLE_PFC_DLDR` | SET | Enable or disable monitoring for one lossless queue. |
 | `SAI_SWITCH_ATTR_PFC_TC_DLD_INTERVAL_RANGE` | GET | Read the minimum and maximum detection times in milliseconds. |
 | `SAI_SWITCH_ATTR_PFC_TC_DLR_INTERVAL_RANGE` | GET | Read the minimum and maximum restoration times in milliseconds. |
+| `SAI_PORT_ATTR_QOS_PFC_PRIORITY_TO_QUEUE_MAP` | GET | Get the map ID when some RX PFC priorities are disabled on a port with an active storm. |
+| `SAI_QOS_MAP_ATTR_MAP_TO_VALUE_LIST` | GET | Identify all PFC priorities mapped to each affected queue. |
 
 SAI represents each switch timer as a map indexed by traffic class. Orchagent writes the same value to all eight entries in each map. It programs only switch timers on this path. Other platforms can continue to program port timers through their own orchestration path.
 
@@ -177,7 +181,7 @@ Orchagent publishes startup state at `PFC_WD_STATE_TABLE|PFC_WD`.
 | --- | --- |
 | `HW_CAPABLE` | `GLOBAL` indicates support for switch-wide hardware recovery. `NONE` indicates software recovery. `UNAVAILABLE` indicates a failed required capability check. Other vendors do not need to publish this field. |
 | `RECOVERY_MECHANISM` | `SOFTWARE` or `HARDWARE` after successful initialization. An `UNAVAILABLE` result takes precedence over a retained value. |
-| `DETECTION_TIME_MIN`, `DETECTION_TIME_MAX`, `RESTORATION_TIME_MIN`, `RESTORATION_TIME_MAX` | Hardware limits in milliseconds. If either GET fails, orchagent clears all four fields and logs a warning. |
+| `DETECTION_TIME_MIN`, `DETECTION_TIME_MAX`, `RESTORATION_TIME_MIN`, `RESTORATION_TIME_MAX` | Hardware limits in milliseconds. If either range GET fails at startup, orchagent logs a warning and leaves all four fields absent. |
 | `DLR_PACKET_ACTION` | Switch packet action after programming. |
 
 `show pfcwd config` and its `--json` form report the mode and the configured values. If the capability check fails, they report the initialization error. If only a range read fails, the CLI reports that the hardware range is unavailable.
@@ -199,7 +203,8 @@ The warm reboot script uses `pfcwd show stats --check-storm`. A confirmed storm 
 ## 9. Restrictions
 
 - A port entry cannot override a switch timer or the recovery action in GLOBAL mode. GLOBAL supports two mitigation actions, drop and forward.
-- Hardware timer granularity can round the detection time up. SAI timer readback gives the configured value. Recovery latency includes the time to sample the pause counters.
+- Hardware timer granularity can round the detection time up. Recovery latency includes the time to sample the pause counters.
+- If orchagent cannot read the map during a partial RX PFC disable, it logs an error and keeps the storm state. It does not retry the read. If SAI sends no `RECOVERED` notification, the queue can remain marked as stormed.
 
 ## 10. Test plan
 
@@ -208,9 +213,11 @@ The warm reboot script uses `pfcwd show stats --check-storm`. A confirmed storm 
 | Shared settings | Configure GLOBAL first, then enable Ethernet0 and Ethernet4. Change the GLOBAL restoration time once and verify the new time on both ports. Change one port's stored timer and verify that both ports still use the GLOBAL time. |
 | Port and GLOBAL lifecycle | Enable both ports first. Verify that monitoring starts only after both GLOBAL timers are set. Disable one port and verify that the other stays active. Remove GLOBAL, then set it again. Verify that monitoring resumes only on the port that still has an entry. |
 | NVIDIA hardware offload | Check the switch timer maps and packet action in SAI. Verify that DLDR is enabled only on eligible queues of selected ports. Check that a failed required SET capability query produces `UNAVAILABLE` and that a failed range GET leaves GLOBAL mode active with YANG limits. |
+| GLOBAL SET failures | Fail the first SET and verify that monitoring continues without rollback. Fail a later SET and verify that orchagent restores the changed timers. If rollback fails, verify that orchagent attempts to disable the affected queues. |
 | Compatibility | On other vendors' software and per-port hardware platforms, verify existing startup, port commands, and recovery. Verify that per-port hardware rejects `global set` before writing CONFIG_DB. |
 | Validation and defaults | Test each timer boundary and a value outside each limit. Reject a single GLOBAL timer and GLOBAL alert. Verify that an invalid direct write leaves monitoring off at startup and preserves the active policy at runtime. Run `start_default` before and after GLOBAL mode is published. |
 | Detection and recovery | Inject a sustained pause on a lossless queue for drop and forward. Check traffic, status, events, and TX deltas. Stop the pause, wait for recovery, and repeat. Each storm must add one detection and one recovery to that queue. |
+| RX PFC changes | Map two priorities to one queue. Disable one priority and verify that the storm continues. Disable the last priority and verify one recovery. Simulate a failed map read and check the error log and unchanged storm state. |
 | Changes during storms | Storm two ports. Check CLI removal and port-stop rejection. Change GLOBAL and delete a port entry directly. Recover one port, then the other. Check that each operation takes effect at the boundary specified in section 4.3. |
 | Scale | Use as many PFC-enabled ports as the testbed supports. Measure detection and restoration latency and CPU use for orchagent, syncd, and Redis. Compare idle CPU use with a software-release baseline on the same switch. |
 | Upgrade and warm reboot | Upgrade a port-only configuration and enable GLOBAL. Check software-state cleanup and hardware counter retention. Verify warm reboot rejection during a confirmed storm and the warning path when current storm status is unavailable. |
