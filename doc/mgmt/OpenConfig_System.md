@@ -846,7 +846,7 @@ gnmic -a <ip:port> -u <user> -p <passwd> \
 | config/timezone-name | sonic-device_metadata.yang | CONFIG_DB | DEVICE_METADATA:timezone |
 | **cpus** | | | |
 | cpu/state | - | STATE_DB | CPU_STATS |
-| index | - | - | `<table-key>` (numeric or "ALL") |
+| index | - | STATE_DB | Numeric CPU key (for example, `0`); `all` maps to OpenConfig `ALL` |
 | total/instant | - | - | total (latest value) |
 | total/avg | - | - | total (calculated average) |
 | total/min | - | - | total (calculated minimum) |
@@ -942,10 +942,10 @@ gnmic -a <ip:port> -u <user> -p <passwd> \
 | state/source-address | sonic-ntp.yang | CONFIG_DB | NTP:src_intf |
 | state/key-id | sonic-ntp.yang | CONFIG_DB | key |
 | state/stratum | - | STATE_DB | stratum |
-| state/root-delay | - | STATE_DB | root_delay |
-| state/root-dispersion | - | STATE_DB | root_dispersion |
-| state/offset | - | STATE_DB | offset |
-| state/poll-interval | - | STATE_DB | poll_interval |
+| state/root-delay | - | STATE_DB | root_delay (nanoseconds) |
+| state/root-dispersion | - | STATE_DB | root_dispersion (nanoseconds) |
+| state/offset | - | STATE_DB | offset (nanoseconds) |
+| state/poll-interval | - | STATE_DB | poll_interval (currently the chrony poll exponent; see Translation Notes) |
 | **ssh-server** | | | |
 | config/timeout | sonic-ssh-server.yang | CONFIG_DB | SSH_SERVER:login_timeout |
 | state | - | STATE_DB | CREDENTIALS |
@@ -1063,12 +1063,16 @@ Translation Notes:
    i. Server version - Only 3 and 4 are supported in SONiC  
    ii. Server association-type - Only SERVER & POOL are supported in SONiC  
    iii. Key-type - Only MD5 is supported as per Openconfig  
-   iv. Server network-instance & source-address - Only a single value is supported across servers, as SONiC support these nodes in global table, not per server.  
+   iv. Server network-instance & source-address - SONiC stores one global VRF and source interface for all NTP servers. When servers are configured, a request that conflicts with the existing global value returns an error; it is not silently overwritten.\
    v. Server source-address - SONiC has src_intf support instead of source-address in NTP configurations. Translib will fetch src_intf for given address.  
                               So user must configure IP on Ports properly, before NTP configuration.  
-   vi. GET of server `state` leaves association-type, iburst, network-instance, source-address, and key-id is a replica of config from CONFIG_DB (`NTP_SERVER` / `NTP|global`). Live STATE_DB fields are port, version, stratum, root_delay, root_dispersion, offset, and poll_interval.  
-   vii. Deleting the last NTP server also clears `NTP|global` `src_intf` and `vrf`.  
-4. system/cpus - CPU statistics are fetched from STATE_DB.CPU_STATS table. Data is collected every 10 seconds. Timestamp is in timeticks64 format. Calculations (instant, avg, min, max, min-time, max-time, interval) are performed using 6 sample references.
+   vi. GET of server `state` returns association-type, iburst, network-instance, source-address, and key-id from CONFIG_DB (`NTP_SERVER` / `NTP|global`). Live STATE_DB fields are port, version, stratum, root_delay, root_dispersion, offset, and poll_interval. If live state is absent, these state leaves are omitted while available config-derived leaves remain.\
+   vii. Deleting the last NTP server also clears `NTP|global` `src_intf` and `vrf`.\
+   viii. `procdockerstatsd` refreshes STATE_DB `NTP_SERVER` rows every 120 seconds using `chronyc -c -n ntpdata`. It clears existing rows before collecting data. If chronyd is unavailable or the command fails, live state rows are absent until a later successful refresh.\
+   ix. NTP `root-delay`, `root-dispersion`, and `offset` values are represented in nanoseconds. Chrony reports poll interval as a base-2 exponent (for example, `6` means 64 seconds); the current producer stores that exponent directly, so the current `poll-interval` mapping does not meet OpenConfig's seconds unit.\
+   x. For a POOL entry, chrony reports resolved peer addresses and the producer writes live state rows keyed by those numeric addresses. The current mapping does not correlate multiple resolved peers back to the configured pool hostname; live state for pool hostnames is therefore not defined by this implementation.\
+   xi. A GET for an NTP server key that is not configured in CONFIG_DB returns an error. The HLD does not specify a transport-specific status code.\
+4. system/cpus - CPU statistics are fetched from STATE_DB `CPU_STATS`. Numeric CPU keys (for example, `0`) identify individual CPUs, and key `all` maps to OpenConfig index `ALL`. The Platform component name (for example, `CPU0`) identifies the OpenConfig component; its backing `CPU_STATS` row uses the numeric key `0`. The System CPU and Platform CPU component views use the same row for a physical CPU. Each row can contain both CPU identity fields (`vendor_id`, `model_name`) and usage fields. Samples and timestamps are stored as JSON arrays in STATE_DB and updated every 10 seconds, with at most 6 samples retained. The transformer calculates statistics from the samples available: after startup this can be fewer than 6. Sample values are rounded to 2 decimal places by the producer and truncated to integer percentages by the transformer. `min-time` and `max-time` use the timestamp of the matching sample; `interval` is the time between the first and last available samples, and is zero when only one sample is available. Timestamp values use `timeticks64` format.
 5. system/mount-points - `inodes-available`, `inodes-total`, `inodes-utilized`, and `read-only` are base OpenConfig 3.3.0 leaves (STATE_DB `MOUNT_POINTS`). `inodes-utilized` is derived as `InodeTotal - InodeAvailable`.
 6. logging & messages severity - EMERGENCY, ALERT & CRITICAL, all these three are translated to SONiC critical level
 7. logging facility - Only ALL is supported currently
@@ -1088,7 +1092,7 @@ REST - POST/PATCH/DELETE/PUT/GET
 5. Verify that operations supported for gNMI/REST works fine for NTP nodes.
    - 5.1 Verify NTP server configuration (address, version, association-type, iburst)
    - 5.2 Verify NTP server state retrieval (stratum, offset, root-delay, root-dispersion, poll-interval)
-   - 5.3 Verify NTP server state reflects actual ntpd synchronization status
+   - 5.3 Verify NTP server state reflects values reported by chronyd; state may be absent when no STATE_DB row is available
    - 5.4 Verify gNMI subscription for NTP server state changes (ON_CHANGE, SAMPLE)
 6. Verify that operations supported for gNMI/REST works fine for ssh-server nodes.
 7. Verify that operations supported for gNMI/REST works fine for logging and messages nodes.
@@ -1125,4 +1129,4 @@ REST - POST/PATCH/DELETE/PUT/GET
 13. Verify that GET on grpc-servers/gnmi-pathz-policy-counters with non-existing path returns an empty data.
 14. Verify that GET on grpc-servers/authz-policy-counters with non-existing rpc returns an empty data.
 15. Verify that GET on gnmi-pathz-policies with non-existing instance returns an empty data.
-16. Verify that GET on non-existent NTP server returns appropriate error.
+16. Verify that GET on an NTP server not present in CONFIG_DB returns an error rather than an empty server payload. For a configured server with no STATE_DB row, config-derived state leaves remain available and live state leaves are omitted.
