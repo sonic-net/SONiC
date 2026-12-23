@@ -95,6 +95,7 @@
 |  | sonic-nexthop-maintainer | Lotus Fenn (Nexthop) | lotus-nexthop | Requested on 8/24/2026 |
 |  | sonic-buildimage-maintainer | Rita Hui (Microsoft) | rlhui | enabled |
 |  | sonic-buildimage-maintainer | Abhishek Dosi (Microsoft) | abdosi | Self-nominated on 11/14/2026; pending approval |
+|  | sonic-buildimage-maintainer | Deepak Singhal (Microsoft) | deepak-singhal0408 | Self-nominated on 12/23/2026; pending approval |
 |  | sonic-buildimage-maintainer | bingwang-ms | bingwang-ms | GitHub team membership verified 2026-11-04 |
 |  | sonic-buildimage-maintainer | Eddie Ruan | eddieruan-alibaba | GitHub team membership verified 2026-11-04 |
 |  | sonic-buildimage-maintainer | Storm Liang (Microsoft） | StormLiangMS | GitHub team membership verified 2026-11-04 |
