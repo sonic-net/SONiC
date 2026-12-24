@@ -292,7 +292,9 @@ Only the first two are required.
 | ------ | ------- | ------- |
 | `--enable-clickhouse` | off | Start the export |
 | `--clickhouse-endpoint` | | HTTPS URL of the server |
-| `--clickhouse-user`, `--clickhouse-password` | `default`, none | Account. The password can also come from the environment variable `CLICKHOUSE_PASSWORD` |
+| `--clickhouse-user` | `default` | Account |
+| `--clickhouse-password-file` | | File that contains the password |
+| `--clickhouse-password` | | The password itself, instead of a file. It can also come from the environment variable `CLICKHOUSE_PASSWORD`. See [Security](#12-security) |
 | `--clickhouse-ca-file` | | Additional CA certificate to trust |
 | `--clickhouse-connect-addr` | | Connect to this address instead of resolving the host name |
 | `--clickhouse-source` | host name | Name of the switch in the tables |
@@ -722,17 +724,24 @@ clickhouse-client --query "GRANT INSERT ON hft.samples TO countersyncd"
     }
     ```
 
-2. Select the output in `/etc/sonic/hft/hft.env`. Every option of `countersyncd` can be set this way:
+2. Save the password of the account in a file that only root can read. Its name has to end in `.key`, see [Security](#12-security):
+
+    ```sh
+    sudo install -D -m 600 /dev/null /etc/sonic/hft/clickhouse.key
+    sudo vi /etc/sonic/hft/clickhouse.key
+    ```
+
+3. Select the output in `/etc/sonic/hft/hft.env`. Every option of `countersyncd` can be set this way:
 
     ```sh
     COUNTERSYNCD_ENABLE_CLICKHOUSE=true
     COUNTERSYNCD_CLICKHOUSE_ENDPOINT=https://clickhouse.example:8443
     COUNTERSYNCD_CLICKHOUSE_USER=countersyncd
-    COUNTERSYNCD_CLICKHOUSE_PASSWORD=<password>
+    COUNTERSYNCD_CLICKHOUSE_PASSWORD_FILE=/etc/sonic/hft/clickhouse.key
     COUNTERSYNCD_CLICKHOUSE_TRANSPORT_ERROR_POLICY=drop-and-reconnect
     ```
 
-3. Start the `hft` container, which is disabled by default:
+4. Start the `hft` container, which is disabled by default:
 
     ```sh
     sudo config feature state hft enabled
@@ -765,7 +774,7 @@ The buffer of the netlink socket comes on top. It only takes memory while messag
 
 - The export only accepts HTTPS endpoints, and checks the certificate of the server. The switch opens no port.
 - The account of the switch can only insert into two tables. It cannot read, change or delete data.
-- The [settings file](#93-switch) turns the password into a command-line option, which every user of the switch can see in the process list. The environment variable `CLICKHOUSE_PASSWORD` avoids this, but has to be set for the container, because the settings file does not accept it. See [Open/Action items](#15-openaction-items).
+- The password has its own file, which only root can read. `show techsupport` collects `/etc` and the process list, but no files with a name like `*.key`. Do not put the password into the [settings file](#93-switch). It would become a command-line option there, so every user of the switch could see it in the process list, and the archive of `show techsupport` would contain it.
 
 ## 13. Restrictions/Limitations
 
@@ -808,7 +817,6 @@ A generator on the switch sent IPFIX messages through netlink. This covers every
 
 ## 15. Open/Action items
 
-- Read the password from a file, so that it does not appear in the process list.
 - Run a server with physical disks at the full design load for at least one hour.
 - Measure the size of queue and buffer counters.
 - Replication, backup, and more than one server.
