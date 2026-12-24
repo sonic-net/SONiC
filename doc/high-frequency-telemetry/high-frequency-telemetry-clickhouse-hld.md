@@ -817,7 +817,7 @@ A generator on the switch sent IPFIX messages through netlink. This covers every
 
 | Repository | Pull request | Content |
 | ---------- | ------------ | ------- |
-| sonic-swss | To be added | Export to ClickHouse, `tables.sql`, and faster receiving and decoding |
+| sonic-swss | [#5284](https://github.com/sonic-net/sonic-swss/pull/5284) | Export to ClickHouse, `tables.sql`, and faster receiving and decoding |
 | sonic-swss | [#4873](https://github.com/sonic-net/sonic-swss/pull/4873) | Local storage |
 | sonic-buildimage | [#30211](https://github.com/sonic-net/sonic-buildimage/pull/30211) | The `hft` container |
 
