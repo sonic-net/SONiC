@@ -92,17 +92,6 @@ Check uses the Healthz path that already exists. The Healthz server runs in the 
 
 ![Healthz Check architecture](images/healthz-check-flow.png)
 
-```mermaid
-flowchart LR
-  C[Controller] -->|"Check / Artifact / Acknowledge"| G["gNMI container: Healthz server"]
-  G -->|"D-Bus: start_check, check_status, check_ack"| H["Host service: debug_info"]
-  H --> D["diag_collect: one job at a time"]
-  D -->|"runs one after another"| X["Collectors: techsupport, ASIC techsupport, ASIC dump"]
-  X -->|"write"| V["/var/dump: raw collector output"]
-  V -->|"copy"| T["/tmp/dump: archive id is the file path"]
-  T -.->|"read-only mount /mnt/host/tmp/dump"| G
-```
-
 The host service runs the collectors because they need the host filesystem and, for the ASIC collectors, access to the switch software stack. A worker thread in the host module `diag_collect` runs them one after another. They write under `/var/dump`, as they do from the CLI. The host then copies each result to `/tmp/dump/<host>_<timestamp>_<kind>.tar.gz`. The copy is written to a temporary name and renamed when complete, so a reader never opens a partial archive.
 
 The gNMI container already sees `/tmp` through the existing `/tmp:/mnt/host/tmp:rw` mount. This design adds a second, read-only bind mount of `/tmp/dump` at `/mnt/host/tmp/dump`. `Artifact` reads archives through that mount. Because it is read-only, the container cannot delete or modify an archive. Only the host service deletes archives, when `Acknowledge` asks it to over D-Bus.
