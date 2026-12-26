@@ -10,7 +10,7 @@
 - [Architecture Design](#architecture-design)
 - [High-Level Design](#high-level-design)
   - [Proposed upstream pull requests](#proposed-upstream-pull-requests)
-  - [Global custom LLDP TLVs](#global-custom-lldp-tlvs)
+  - [Custom LLDP TLVs](#custom-lldp-tlvs)
   - [Neighbor and local chassis state](#neighbor-and-local-chassis-state)
   - [LLDP statistics](#lldp-statistics)
   - [Enhanced Click CLI](#enhanced-click-cli)
@@ -36,6 +36,7 @@
 | Rev |     Date    | Author              | Change Description |
 |:---:|:-----------:|:-------------------:|--------------------|
 | 0.1 | 11/27/2026  | Govindaraj Haridass | Initial version    |
+| 0.2 | 12/26/2026  | Govindaraj Haridass | Custom TLVs are defined once and then selected globally or per port; Click and Klish selection commands |
 
 ### Scope
 
@@ -43,11 +44,11 @@ This document describes the high-level design for **SONiC-native** LLDP enhancem
 
 **In scope**
 
-- Global organizationally-specific (type 127) **custom TLVs** (`CONFIG_DB`, `lldpmgrd`).
+- Organizationally-specific (type 127) **custom TLVs**: definitions, and their selection for all ports or for individual ports (`CONFIG_DB`, `lldpmgrd`).
 - **Extended neighbor and local chassis** fields in `APPL_DB` (`lldp_syncd`).
 - **LLDP statistics** in `COUNTERS_DB` and `show lldp statistics`.
-- **Click CLI additions** in `sonic-utilities` for custom TLVs, statistics and effective config, reusing the `config lldp global`, `config lldp-port` and `show lldp global|port` commands from #4969 without duplicating them.
-- **Klish CLI** extensions in `sonic-mgmt-framework` for statistics, global config, management-interface, and custom TLVs (REST via Management Framework).
+- **Click CLI additions** in `sonic-utilities` for custom TLVs, statistics and effective config, building on the LLDP commands from #4969.
+- **Klish CLI** extensions in `sonic-mgmt-framework` for statistics, global config, management-interface, and custom TLV definition and selection (REST via Management Framework).
 
 ### Definitions/Abbreviations
 
@@ -63,17 +64,17 @@ This document describes the high-level design for **SONiC-native** LLDP enhancem
 
 ### Overview
 
-SONiC ships `lldpd`, `lldpmgrd`, and `lldp_syncd` with core neighbor identity in `APPL_DB` `LLDP_ENTRY_TABLE`. The baseline PRs (#30154, #4969) add configurable global/per-port LLDP settings and the Management Address TLV source. This HLD proposes enhancements on top of them: operational visibility (PVID, MED, aggregation, remote custom TLVs, TTL, statistics), global custom TLV configuration, and richer Click and Klish CLIs.
+SONiC ships `lldpd`, `lldpmgrd`, and `lldp_syncd` with core neighbor identity in `APPL_DB` `LLDP_ENTRY_TABLE`. The baseline PRs (#30154, #4969) add configurable global/per-port LLDP settings and the Management Address TLV source. This HLD proposes enhancements on top of them: operational visibility (PVID, MED, aggregation, remote custom TLVs, TTL, statistics), custom TLV configuration (global and per port), and richer Click and Klish CLIs.
 
 These items should be upstreamed as one PR per repository that **builds on** SONiC PR #2557 without duplicating it. New YANG and CLI use the `mgmt_addr_interface` leafref defined in #30154, and the Management Address TLV continues to use the address derivation implemented in #30154.
 
 ### Requirements
 
-1. Persist global custom TLVs in `CONFIG_DB`; `lldpmgrd` advertises them via `lldpcli configure lldp custom-tlv`.
+1. Persist custom TLV definitions in `CONFIG_DB`, and let the operator select them for all ports and for individual ports. A port advertises the global selection plus its own. `lldpmgrd` advertises the selected TLVs through `lldpcli`.
 2. Expose extended neighbor/chassis fields in `APPL_DB` for SNMP, automation, and diagnostics.
 3. Mirror `lldpcli show statistics` into `COUNTERS_DB` and surface via `show lldp statistics`.
-4. Add Click commands for custom TLVs, statistics and effective-config display, reusing the #4969 `lldp global` / `lldp-port` command groups for baseline settings.
-5. Extend **Klish** so operators can show statistics/config/custom TLVs and set/clear management-interface and custom TLVs through the same OpenConfig REST paths as gNMI, without duplicating business logic in the actioner.
+4. Add Click commands for custom TLV definition and selection, statistics and effective-config display, building on the #4969 commands for baseline settings.
+5. Extend **Klish** so operators can show statistics/config/custom TLVs and set/clear management-interface and custom TLVs through the Management Framework REST server, using the same OpenConfig paths as gNMI wherever OpenConfig has a leaf, without duplicating business logic in the actioner.
 
 ### Architecture Design
 
@@ -91,7 +92,7 @@ LLDP data-plane control stays in the **lldp** and **dbsyncd** containers. Config
                             \-> COUNTERS_DB (LLDP_STATISTICS:*)
 ```
 
-Klish does **not** write Redis directly. Configure-mode commands invoke `sonic-cli-lldp.py`, which uses `cli_client.ApiClient` against the local REST server; translib maps OpenConfig LLDP to `CONFIG_DB` (see [Management Framework HLD](../mgmt/Management%20Framework.md)). Show commands for statistics read OpenConfig counter leaves populated from `COUNTERS_DB` via the transformer; neighbor shows read operational data from `APPL_DB`.
+Klish does **not** write Redis directly. Configure-mode commands invoke `sonic-cli-lldp.py`, which uses `cli_client.ApiClient` against the local REST server; translib maps OpenConfig LLDP to `CONFIG_DB` (see [Management Framework HLD](../mgmt/Management%20Framework.md)). The one exception is the global custom TLV selection, which has no OpenConfig leaf and uses the SONiC `sonic-lldp` REST path. Show commands for statistics read OpenConfig counter leaves populated from `COUNTERS_DB` via the transformer; neighbor shows read operational data from `APPL_DB`.
 
 | Component | Repository / image |
 |-----------|-------------------|
@@ -109,33 +110,66 @@ The subsections below describe the design per feature. Implementation is deliver
 
 | PR | Repository | Subsections implemented | Depends on |
 |----|------------|-------------------------|------------|
-| **PR-1** | sonic-buildimage | [Global custom LLDP TLVs](#global-custom-lldp-tlvs): `LLDP_CUSTOM_TLV` YANG, `lldpmgrd` apply, YANG and `lldpmgrd` unit tests for custom TLVs only | SONiC PR #2557 / #30154 YANG |
+| **PR-1** | sonic-buildimage | [Custom LLDP TLVs](#custom-lldp-tlvs): `LLDP_CUSTOM_TLV` YANG, `custom_tlv_names` selection, `lldpmgrd` apply, YANG and `lldpmgrd` unit tests for custom TLVs only | SONiC PR #2557 / #30154 YANG |
 | **PR-2** | sonic-dbsyncd | [Neighbor and local chassis state](#neighbor-and-local-chassis-state) and [LLDP statistics](#lldp-statistics) (`lldp_syncd`, parsers, tests) | [sonic-dbsyncd#88](https://github.com/sonic-net/sonic-dbsyncd/pull/88) |
 | **PR-3** | sonic-utilities | [Enhanced Click CLI](#enhanced-click-cli): `show lldp statistics`, `show lldp config`, custom-TLV config/show, docs, tests | SONiC PR #2557; #4969; PR-1; PR-2 |
 | **PR-4** | sonic-mgmt-framework | [Klish CLI](#klish-cli) show/config for statistics, config, custom TLV, management-interface, global LLDP leaves and per-port enable | OpenConfig LLDP in sonic-mgmt-common; PR-1; PR-2 |
 
-#### Global custom LLDP TLVs
+#### Custom LLDP TLVs
 
 Implemented in **PR-1** (sonic-buildimage).
 
-**YANG:** Add `LLDP_CUSTOM_TLV` / `LLDP_CUSTOM_TLV_LIST` keyed by `name` with `type` (default 127), `oui`, `oui_subtype`, optional `value`. Update `tests/yang_model_tests/tests/lldp.json` and `tests_config/lldp.json`.
+A TLV is first **defined** in `LLDP_CUSTOM_TLV` and then **selected** by name. Defining a TLV does not advertise it.
+
+| Selection | Config DB field | Effect |
+|-----------|-----------------|--------|
+| Global | `LLDP\|GLOBAL` `custom_tlv_names` | Advertised on every port, including ports created later |
+| Per port | `LLDP_PORT\|<ifname>` `custom_tlv_names` | Advertised on that port **in addition to** the global ones |
+
+A port cannot opt out of a globally selected TLV. To send a TLV on a few ports only, select it on those ports and not globally.
+
+**YANG:**
+
+- Add `LLDP_CUSTOM_TLV` / `LLDP_CUSTOM_TLV_LIST` keyed by `name` with `type` (default 127), `oui`, `oui_subtype`, optional `value`.
+- Add the leaf-list `custom_tlv_names` to `LLDP|GLOBAL` and `LLDP_PORT`. Each item is a leafref to `LLDP_CUSTOM_TLV_LIST/name`, so a name that is not defined cannot be selected and a selected definition cannot be deleted.
+- `unique "oui oui_subtype"` across all definitions.
+- Update `tests/yang_model_tests/tests/lldp.json` and `tests_config/lldp.json`.
 
 **lldpmgrd**
 
-- Subscribe to `LLDP_CUSTOM_TLV` (`SubscriberStateTable`).
-- On change: `apply_custom_tlv_config()` — `unconfigure lldp custom-tlv`, then per entry `configure lldp custom-tlv add oui … subtype … [oui-info …]`.
+- Subscribe to `LLDP_CUSTOM_TLV` (`SubscriberStateTable`) and use the existing `LLDP` and `LLDP_PORT` subscriptions. After any of these events `apply_custom_tlv_config()` re-reads `CONFIG_DB`.
+- If the global set changed: `unconfigure lldp custom-tlv`, then `configure lldp custom-tlv add oui … subtype … [oui-info …]` per global TLV. Ports with their own TLVs are then applied again.
+- If only a port's selection changed, only that port is touched: `unconfigure ports <ifname> lldp custom-tlv`, then `configure ports <ifname> lldp custom-tlv add …` for the global and port TLVs.
+- Per-port commands go through the existing pending-command queue, so they are retried until `lldpd` knows the port.
+- An `LLDP_PORT` entry that holds only `custom_tlv_names` (no `enabled` or `mode`) keeps the global LLDP status.
+- A selected name without a definition is logged and skipped.
+- `lldpd` is left alone while custom TLVs have never been configured.
 - `build_custom_tlv_cli_commands()` normalises hex for `lldpcli`.
-- Run once at boot after global/port init.
 
 **Config DB key:** `LLDP_CUSTOM_TLV|<name>`
 
 | Field | Description |
 |-------|-------------|
-| `name` | Administrative key (1..64); not on wire |
+| `name` | Administrative key (1..64), without `,` or `\|`; not on wire |
 | `type` | Default `127` |
 | `oui` | `aa:bb:cc` |
 | `oui_subtype` | 0–255 |
 | `value` | Optional contiguous hex |
+
+No two definitions may use the same `oui` and `oui_subtype`. Click and the OpenConfig transformer compare the OUI ignoring case.
+
+Example: `site-id` is sent on every port, and `Ethernet0` also sends `rack-id`.
+
+```json
+{
+  "LLDP_CUSTOM_TLV": {
+    "site-id": {"type": "127", "oui": "00:11:22", "oui_subtype": "1", "value": "0a"},
+    "rack-id": {"type": "127", "oui": "00:11:22", "oui_subtype": "2", "value": "48656c6c6f"}
+  },
+  "LLDP": {"GLOBAL": {"custom_tlv_names": ["site-id"]}},
+  "LLDP_PORT": {"Ethernet0": {"custom_tlv_names": ["rack-id"]}}
+}
+```
 
 #### Neighbor and local chassis state
 
@@ -182,20 +216,41 @@ Implemented in **PR-2** (sonic-dbsyncd, `COUNTERS_DB` population) and **PR-3** (
 
 Implemented in **PR-3** (sonic-utilities).
 
-#4969 already provides the baseline settings CLI, generated from the YANG model:
+#4969 provides the baseline settings CLI as a plugin generated from the YANG model: `config lldp global`, `config lldp-port`, `show lldp global` and `show lldp port [ifname]`.
+
+This PR replaces that generated plugin with a hand-written `config lldp` group that keeps the same settings:
 
 - `config lldp global <leaf>` for `hello-time`, `multiplier`, `system-name`, `system-description`, `enabled`, `mode`, `supp-mgmt-address-tlv`, `supp-system-capabilities-tlv`, `mgmt-addr-interface`
-- `config lldp-port add|update|delete <ifname>` for per-port `enabled` / `mode`
-- `show lldp global` and `show lldp port [ifname]`
+- `config lldp global unset <field>…` and `config lldp global reset`
+- `config lldp port add|update|delete|unset <ifname>` for per-port `enabled` / `mode` (the group was `lldp-port` in #4969)
+- `config lldp reset [-y]` for all LLDP configuration, including custom TLVs
 
-These are **reused as-is** for all global and per-port settings; this PR adds no parallel commands for them and no validation of its own, since #4969 validates against the YANG model.
+Every command validates the resulting configuration against the `sonic-lldp` YANG model before writing it. Validation does not depend on `DEVICE_METADATA` `yang_config_validation`.
 
-This PR adds:
+It adds these custom TLV commands (PR-1 backend):
 
-- `config lldp custom-tlv add|delete` (PR-1 backend) with OUI and hex-value checks before the `CONFIG_DB` write
-- `show lldp custom-tlv`
+| Command | Purpose |
+|---------|---------|
+| `config lldp custom-tlv add <name> <oui> <subtype> [hex-value]` | Define or replace a TLV |
+| `config lldp custom-tlv delete <name>` | Delete a definition that is not selected |
+| `config lldp global custom-tlv add\|delete <name>…` | Select or deselect for every port |
+| `config lldp port custom-tlv add\|delete <ifname> <name>…` | Select or deselect for one port |
+
+and these show commands:
+
+- `show lldp custom-tlv` lists each definition and where it is advertised (`all ports`, a port list, or `-`)
+- `show lldp global` and `show lldp port` include the selected TLVs
+- `show lldp config` for the effective configuration (`LLDP|GLOBAL` and `LLDP_PORT` merged with defaults, including the TLVs each port advertises)
 - `show lldp statistics [ifname]` (data from PR-2)
-- `show lldp config` for the effective configuration (`LLDP|GLOBAL` and `LLDP_PORT` merged with defaults), complementing the raw `show lldp global|port`
+
+Example:
+
+```
+config lldp custom-tlv add site-id 00:11:22 1 0a
+config lldp custom-tlv add rack-id 00:11:22 2 48656c6c6f
+config lldp global custom-tlv add site-id
+config lldp port custom-tlv add Ethernet0 rack-id
+```
 
 Neighbor display continues to use the existing `show lldp neighbors` and `show lldp table` commands the new PVID, MED, TTL and similar fields from PR-2 will be added to those outputs.
 
@@ -224,8 +279,10 @@ The baseline `CLI/actioner/sonic-cli-lldp.py` only implements neighbor/interface
 | Enable | `show lldp custom-tlv` | `get_openconfig_lldp_lldp_custom_tlvs` | `/restconf/data/openconfig-lldp:lldp/custom-tlvs` |
 | Configure | `lldp management-interface <ifname>` | `patch_openconfig_lldp_management_interface` | PATCH `lldp/config/management-interface` |
 | Configure | `no lldp management-interface` | `delete_openconfig_lldp_management_interface` | DELETE same leaf |
-| Configure | `lldp custom-tlv <name> <oui> <subtype> [value]` | `patch_openconfig_lldp_custom_tlv` | PUT `custom-tlvs/tlv={name}/config` |
+| Configure | `lldp custom-tlv <name> <oui> <subtype> [value]` | `patch_openconfig_lldp_custom_tlv` | POST `custom-tlvs` (creates or updates); DELETE `custom-tlvs/tlv={name}/config/value` when no value is given |
 | Configure | `no lldp custom-tlv <name>` | `delete_openconfig_lldp_custom_tlv` | DELETE `custom-tlvs/tlv={name}` |
+| Configure | `lldp custom-tlv-apply <name>` / `no …` | `patch_sonic_lldp_global_custom_tlv` / `delete_…` | PATCH / DELETE `sonic-lldp:sonic-lldp/LLDP/GLOBAL/custom_tlv_names` |
+| Configure (interface) | `lldp custom-tlv-apply <name>` / `no …` | `patch_openconfig_lldp_lldp_interface_config_custom_tlv` / `delete_…` | PATCH / DELETE `lldp/interfaces/interface={name}/config/custom-tlv-names` |
 | Configure | `lldp enable` / `no lldp enable` | `patch_openconfig_lldp_lldp_config_enabled` | PATCH `lldp/config/enabled` |
 | Configure | `lldp hello-timer <seconds>` / `no lldp hello-timer` | `patch_openconfig_lldp_lldp_config_hello_timer` / `delete_…` | PATCH / DELETE `lldp/config/hello-timer` |
 | Configure | `lldp system-name <name>` / `no lldp system-name` | `patch_openconfig_lldp_lldp_config_system_name` / `delete_…` | PATCH / DELETE `lldp/config/system-name` |
@@ -233,23 +290,25 @@ The baseline `CLI/actioner/sonic-cli-lldp.py` only implements neighbor/interface
 | Configure | `lldp suppress-tlv-advertisement {management-address \| system-capabilities}` / `no …` | `patch_openconfig_lldp_lldp_config_suppress_tlv` / `delete_…` | PATCH / DELETE `lldp/config/suppress-tlv-advertisement` |
 | Configure (interface) | `lldp enable` / `no lldp enable` (in `interface Ethernet<N>` mode) | `patch_openconfig_lldp_lldp_interface_config_enabled` / `delete_…` | PATCH / DELETE `lldp/interfaces/interface={name}/config/enabled` |
 
-The global-leaf commands map to the same `LLDP|GLOBAL` fields that the #4969 Click `config lldp global` commands set (`enabled`, `hello_time`, `system_name`, `system_description`, `supp_mgmt_address_tlv`, `supp_system_capabilities_tlv`). The `no` forms delete the OpenConfig leaf so the field reverts to its default, which also gives Klish the unset capability that #4969 Click lacks. The per-port `lldp enable` is entered in the interface configuration view, so it does not clash with the global `lldp enable` in the configure view; it maps to `LLDP_PORT|<ifname>` `enabled` (the same field as #4969 `config lldp-port`), and `no lldp enable` deletes the leaf so the port follows the global setting again. The interface name comes from the Klish interface context. `multiplier` and per-port `mode` have no supported OpenConfig leaf (OpenConfig `ttl` is independent of hello-timer and is not settable), so they are not exposed in Klish; use the #4969 Click commands.
+The global-leaf commands map to the same `LLDP|GLOBAL` fields that the Click `config lldp global` commands set (`enabled`, `hello_time`, `system_name`, `system_description`, `supp_mgmt_address_tlv`, `supp_system_capabilities_tlv`). The `no` forms delete the OpenConfig leaf so the field reverts to its default, like Click `config lldp global unset`. The per-port `lldp enable` is entered in the interface configuration view, so it does not clash with the global `lldp enable` in the configure view; it maps to `LLDP_PORT|<ifname>` `enabled` (the same field as Click `config lldp port`), and `no lldp enable` deletes the leaf so the port follows the global setting again. The interface name comes from the Klish interface context. `multiplier` and per-port `mode` have no supported OpenConfig leaf (OpenConfig `ttl` is independent of hello-timer and is not settable), so they are not exposed in Klish; use the Click commands.
+
+`lldp custom-tlv` only defines a TLV; `lldp custom-tlv-apply` selects it, globally in the configure view and for one port in the interface view. `show lldp custom-tlv` lists where each TLV is advertised, and `show lldp config` includes the global selection.
 
 **Files touched (PR-4)**
 
 | File | Purpose |
 |------|---------|
-| `CLI/clitree/cli-xml/lldp.xml` | New commands under `enable-view`, `configure-view` (global leaves) and `configure-if-view` (per-port enable) |
+| `CLI/clitree/cli-xml/lldp.xml` | New commands under `enable-view`, `configure-view` (global leaves, TLV definition and global selection) and `configure-if-view` (per-port enable and TLV selection) |
 | `CLI/actioner/sonic-cli-lldp.py` | REST helpers, statistics row builder, custom TLV base64 encode/decode for show |
 | `CLI/renderer/templates/lldp_statistics_show.j2` | Columns: Transmitted, Received, Discarded, Unrecognized, Ageout, Inserted (aligned with Click `show lldp statistics`) |
 | `CLI/renderer/templates/lldp_config_show.j2` | Global config leaf display |
-| `CLI/renderer/templates/lldp_custom_tlv_show.j2` | Advertised TLV table |
+| `CLI/renderer/templates/lldp_custom_tlv_show.j2` | TLV definitions and where each is advertised |
 | `CLI/clitree/cli-xml/sonic_types.xml` | Add `PTYPE IFNAME` pattern `^[A-Za-z][A-Za-z0-9._/-]{0,31}$` for management-interface param; range type for hello-timer (5–254) |
 
 **Actioner behaviour**
 
 - **Statistics:** Fetches per-interface counters from OpenConfig; sorts interfaces with `natsort`; appends a `GLOBAL` row from `lldp/state/counters` when showing all interfaces (matches Click ordering).
-- **Custom TLV config:** Optional value hex is converted to base64 for the OpenConfig `binary` leaf on PUT; show path decodes to hex for display (consistent with Click CLI).
+- **Custom TLV config:** Optional value hex is converted to base64 for the OpenConfig `binary` leaf; show path decodes to hex for display (consistent with Click CLI). Selecting a name adds it to the list; `no lldp custom-tlv-apply` removes only that name.
 - **Global leaves:** Each command issues a single-leaf PATCH (or DELETE for the `no` form) on `lldp/config/<leaf>`; hello-timer range is checked in the XML parameter type before the REST call, and suppress-tlv accepts only `management-address` and `system-capabilities` (other OpenConfig identities are rejected by the transformer as unsupported).
 - **Per-port enable:** PATCH/DELETE on the keyed `interfaces/interface={name}/config/enabled` path using the interface from the Klish context; the interface name is validated by the transformer (unknown interfaces return the REST error).
 - **Management interface:** Client-side regex validation before PATCH; errors print REST message from `ApiClient`.
@@ -259,15 +318,17 @@ The global-leaf commands map to the same `LLDP|GLOBAL` fields that the #4969 Cli
 
 | Capability | Click (`sonic-utilities`) | Klish (PR-4) |
 |------------|---------------------------|----------------|
-| Enable, hello-time, system name/description, suppress TLVs | #4969 `config lldp global` | PR-4 (`lldp enable`, `hello-timer`, `system-name`, `system-description`, `suppress-tlv-advertisement`) |
-| Multiplier, mode | #4969 `config lldp global` | Not exposed (no OpenConfig leaf) |
-| Per-port enable | #4969 `config lldp-port` | PR-4 (`lldp enable` in interface view) |
-| Per-port mode | #4969 `config lldp-port` | Not exposed (no OpenConfig leaf) |
+| Enable, hello-time, system name/description, suppress TLVs | `config lldp global` | PR-4 (`lldp enable`, `hello-timer`, `system-name`, `system-description`, `suppress-tlv-advertisement`) |
+| Multiplier, mode | `config lldp global` | Not exposed (no OpenConfig leaf) |
+| Per-port enable | `config lldp port` | PR-4 (`lldp enable` in interface view) |
+| Per-port mode | `config lldp port` | Not exposed (no OpenConfig leaf) |
 | Statistics / custom TLV show | PR-3 | PR-4 |
-| Management-interface show | #4969 `show lldp global` | PR-4 |
-| Custom TLV config / mgmt-if config | PR-1 + PR-3 (custom TLV); #4969 (mgmt-if) | PR-4 |
+| Management-interface show | `show lldp global` | PR-4 |
+| Custom TLV definition | `config lldp custom-tlv` (PR-3) | PR-4 (`lldp custom-tlv`) |
+| Custom TLV selection | `config lldp global\|port custom-tlv` (PR-3) | PR-4 (`lldp custom-tlv-apply`) |
+| Management-interface config | `config lldp global mgmt-addr-interface` | PR-4 |
 
-**Dependency:** PR-4 assumes OpenConfig LLDP 1.2.0 support in `sonic-mgmt-common` (`xfmr_lldp.go`, annotations). Statistics show requires PR-2 (transformer reads `COUNTERS_DB`). Custom TLV show/config requires PR-1. Global-leaf commands require the transformer mappings for `lldp/config/{enabled,hello-timer,system-name,system-description,suppress-tlv-advertisement}`, and per-port enable requires the `lldp/interfaces/interface/config/enabled` mapping to `LLDP_PORT`. Management-interface PATCH ultimately updates `CONFIG_DB` and `lldpmgrd` like SONiC PR #2557.
+**Dependency:** PR-4 assumes OpenConfig LLDP 1.2.0 support in `sonic-mgmt-common` (`xfmr_lldp.go`, annotations). Statistics show requires PR-2 (transformer reads `COUNTERS_DB`). Custom TLV show/config requires PR-1; per-port selection requires the `custom-tlv-names` mapping to `LLDP_PORT`. Global-leaf commands require the transformer mappings for `lldp/config/{enabled,hello-timer,system-name,system-description,suppress-tlv-advertisement}`, and per-port enable requires the `lldp/interfaces/interface/config/enabled` mapping to `LLDP_PORT`. Management-interface PATCH ultimately updates `CONFIG_DB` and `lldpmgrd` like SONiC PR #2557.
 
 **Persistence:** As with other Management Framework configure commands, operators should run `config save` after Klish changes so `config_db.json` survives reboot.
 
@@ -282,10 +343,19 @@ sequenceDiagram
     participant MGR as lldpmgrd
     participant LP as lldpd
 
-    CLI->>CDB: HSET LLDP_CUSTOM_TLV|name
+    CLI->>CDB: define: LLDP_CUSTOM_TLV|name
     CDB-->>MGR: subscriber event
-    MGR->>LP: lldpcli unconfigure lldp custom-tlv
-    MGR->>LP: lldpcli configure lldp custom-tlv add ...
+    Note over MGR: not selected yet, nothing advertised
+    CLI->>CDB: select: LLDP|GLOBAL or LLDP_PORT|ifname custom_tlv_names
+    CDB-->>MGR: subscriber event
+    alt global set changed
+        MGR->>LP: lldpcli unconfigure lldp custom-tlv
+        MGR->>LP: lldpcli configure lldp custom-tlv add ...
+        MGR->>LP: re-apply ports that have their own TLVs
+    else one port changed
+        MGR->>LP: lldpcli unconfigure ports ifname lldp custom-tlv
+        MGR->>LP: lldpcli configure ports ifname lldp custom-tlv add ...
+    end
 ```
 
 **Statistics**
@@ -317,8 +387,8 @@ sequenceDiagram
 
     KL->>ACT: configure command
     ACT->>REST: PATCH/PUT/DELETE restconf path
-    REST->>TL: OpenConfig → SONiC model
-    TL->>CDB: LLDP|GLOBAL / LLDP_CUSTOM_TLV
+    REST->>TL: OpenConfig (or sonic-lldp) → CONFIG_DB
+    TL->>CDB: LLDP|GLOBAL / LLDP_PORT / LLDP_CUSTOM_TLV
     CDB-->>MGR: subscriber (lldp docker)
     MGR->>MGR: lldpcli apply
 ```
@@ -329,6 +399,10 @@ sequenceDiagram
 |----------|-----------|
 | Invalid OUI/value on CLI | Fail before ConfigDB write |
 | YANG validation failure | Error to CLI |
+| Selecting a TLV that is not defined | Rejected before the write |
+| Deleting a selected TLV definition | Rejected; deselect it first |
+| Same OUI and subtype as another definition | Rejected by Click and by OpenConfig REST/gNMI |
+| Removing a name that is not selected (Click) | Error to CLI |
 | `lldpcli` failure | Log; port retry queue where applicable |
 | Empty statistics JSON | Skip COUNTERS_DB update for cycle |
 
@@ -349,9 +423,11 @@ No SAIREDIS API changes.
 | Command | PR |
 |---------|-----|
 | `config lldp custom-tlv add\|delete` | PR-1 (backend), PR-3 |
+| `config lldp global custom-tlv add\|delete` | PR-1 (backend), PR-3 |
+| `config lldp port custom-tlv add\|delete` | PR-1 (backend), PR-3 |
 | `show lldp custom-tlv` | PR-3 |
 | `show lldp statistics [if]` | PR-2 (data), PR-3 |
-| `config lldp global …`, `config lldp-port add\|update\|delete`, `show lldp global\|port` | Already provided by #4969 (reused, not changed) |
+| `config lldp global …`, `config lldp port add\|update\|delete\|unset`, `config lldp reset`, `show lldp global\|port` | #4969 settings, reorganised and extended by PR-3 |
 | `show lldp config` | PR-3 |
 
 **Klish (sonic-mgmt-framework, PR-4)**
@@ -362,15 +438,15 @@ Upstream submission: propose PR-4 to [sonic-mgmt-framework](https://github.com/s
 
 #### YANG model enhancements
 
-PR-1 adds `sonic-lldp:LLDP_CUSTOM_TLV`. Align `LLDP|GLOBAL` management interface field with #30154 (`mgmt_addr_interface` leafref + `must` when suppressing mgmt TLV).
+PR-1 adds `sonic-lldp:LLDP_CUSTOM_TLV` and the `custom_tlv_names` leaf-list in `LLDP|GLOBAL` and `LLDP_PORT`. Align `LLDP|GLOBAL` management interface field with #30154 (`mgmt_addr_interface` leafref + `must` when suppressing mgmt TLV).
 
 #### Config DB enhancements
 
 | Table | Key | PR |
 |-------|-----|-----|
 | `LLDP_CUSTOM_TLV` | `<name>` | PR-1 |
-| `LLDP` | `GLOBAL` | Baseline (SONiC PR #2557) |
-| `LLDP_PORT` | `<ifname>` | Baseline (SONiC PR #2557) |
+| `LLDP` | `GLOBAL` | Baseline (SONiC PR #2557); PR-1 adds `custom_tlv_names` |
+| `LLDP_PORT` | `<ifname>` | Baseline (SONiC PR #2557); PR-1 adds `custom_tlv_names` |
 
 #### APP DB and COUNTERS_DB
 
@@ -390,13 +466,14 @@ Bounded growth: one `CONFIG_DB` row per custom TLV; one `COUNTERS_DB` hash per f
 
 ### Restrictions/Limitations
 
-1. Custom TLVs are **global** only (not per-port).
+1. Custom TLVs are organizationally specific (type 127) only. A port adds to the global selection and cannot opt out of it. An OUI and subtype pair can be defined only once, so two ports cannot send different values under the same pair.
 2. One neighbor per local port (existing `LLDP_ENTRY_TABLE` model).
 3. Statistics regex excludes non-front-panel `lldpd` interface names.
 4. Remote custom TLVs are read-only opaque JSON in `APPL_DB`.
 5. The Management Address TLV source is the `mgmt_addr_interface` field from #30154; this HLD adds no second field for it.
 6. **Klish** configure/show for LLDP requires Management Framework services; if `mgmt-framework` is down, use Click CLI (same limitation as other UMF-backed Klish features).
-7. Klish does not expose `multiplier` or per-port `mode` (no supported OpenConfig leaf); use the #4969 Click commands.
+7. Klish does not expose `multiplier` or per-port `mode` (no supported OpenConfig leaf); use the Click commands.
+8. The duplicate OUI and subtype check is made by Click and the OpenConfig transformer. A write through the raw `sonic-lldp` REST path is not checked, because CVL does not enforce YANG `unique`.
 
 ### Testing Requirements/Design
 
@@ -404,16 +481,31 @@ Bounded growth: one `CONFIG_DB` row per custom TLV; one `COUNTERS_DB` hash per f
 
 | Area | Location |
 |------|----------|
-| Custom TLV YANG | sonic-yang-models `yang_model_tests` |
-| `lldpmgrd` (custom TLV apply only) | `dockers/docker-lldp/tests` (PR-1) |
+| Custom TLV YANG, including selection, undefined names and duplicate OUI/subtype | sonic-yang-models `yang_model_tests` |
+| `lldpmgrd` (custom TLV apply only: global change, port change, undefined name, retry) | `dockers/docker-lldp/tests` (PR-1) |
 | Parsers, statistics, chassis | `sonic-dbsyncd/tests/test_lldpSyncDaemon.py` (22+; +1 after #88) |
-| Click config/show (new commands only: custom-tlv, statistics, config) | `tests/test_config_lldp.py`, `test_show_lldp.py` |
+| Click config/show: settings, custom TLV definition and selection, statistics, config | `tests/test_config_lldp.py`, `test_config_lldp_unset.py`, `test_show_lldp.py` |
+
+### Open/Action items
+
+1. **Alignment with the custom TLV HLD ([SONiC PR #2096](https://github.com/sonic-net/SONiC/pull/2096)).** This design adopts its model: define a TLV once, select it globally or per port, and add port TLVs to the global ones. The following differ and need agreement:
+
+   | Item | PR #2096 | This design |
+   |------|----------|-------------|
+   | Selection field | `custom_tlv_name` | `custom_tlv_names` |
+   | Definition fields | `oui` (comma-separated), `subtype`, `oui_info` | `type`, `oui` (colon-separated), `oui_subtype`, `value` |
+   | CLI | `config lldp custom-tlv apply-global`, `config interface lldp custom-tlv` | `config lldp global\|port custom-tlv` |
+
+   TLVs requested by feature daemons and `STATE_DB` tables for received TLVs, both part of PR #2096, are not covered here. Remote custom TLVs are exposed in `APPL_DB` `LLDP_ENTRY_TABLE`.
+
+2. **Scope of the OUI and subtype rule.** It is unique across all definitions today. Relaxing it to unique per port would let ports send different values under one pair.
 
 ### References
 
 - [SONiC PR #2557](https://github.com/sonic-net/SONiC/pull/2557) — baseline LLDP configuration HLD (upstream)
 - [sonic-buildimage #30154](https://github.com/sonic-net/sonic-buildimage/pull/30154)
 - [sonic-utilities #4969](https://github.com/sonic-net/sonic-utilities/pull/4969)
+- [SONiC PR #2096](https://github.com/sonic-net/SONiC/pull/2096) — LLDP custom TLV HLD
 - IEEE 802.1AB
 - [Management Framework HLD](../mgmt/Management%20Framework.md) — KLISH → REST → translib
-- [OpenConfig LLDP HLD](../mgmt/OpenConfig_LLDP.md) ([PR #2671)](https://github.com/sonic-net/SONiC/pull/2671) — transformer and REST paths used by PR-4
+- [OpenConfig LLDP HLD](../mgmt/OpenConfig_LLDP.md) ([PR #2671](https://github.com/sonic-net/SONiC/pull/2671)) — transformer and REST paths used by PR-4
