@@ -151,7 +151,7 @@ session `Up` in STATE_DB, and linkmgrd would keep using ports that forward nothi
 | REQ-3 | Consume only the replies that belong to a session. All other packets, including the heartbeats and TLV packets of linkmgrd and its peer, must reach linkmgrd as they do today. |
 | REQ-4 | Run the sessions in every mux state of the port, including standby. |
 | REQ-5 | Do not count heartbeats or consumed replies as drops of a port. |
-| REQ-6 | Do not report `Down` because VPP's main thread ran late. |
+| REQ-6 | Do not report a false `Down` because VPP's main thread ran late, or because a reply arrived during the time-out. |
 | REQ-7 | Report the offload as supported only if the running VPP can run it. Every mix of old and new VPP and saivpp versions must keep the software prober working. |
 | REQ-8 | After the event connection between VPP and saivpp breaks and comes back, report the current state of every session that has one. |
 | REQ-9 | Recover from a VPP exit without operator action. |
@@ -312,11 +312,12 @@ A packet is a reply to a session of the port if it meets all of these conditions
 The node checks the lengths and checksums itself, because no later node sees a reply that it
 consumes. A damaged reply does not count for the session, and `vppctl show errors` counts it.
 
-For a reply, the node records the arrival time, counts the packet and frees the buffer. It does not
-send the buffer to `error-drop`, where VPP would count it as a drop of the port (REQ-5). When the
-session is not `UP`, the node also wakes the main thread, which changes the state and sends the
-event. The wake-up is an interrupt to a node on the main thread (`sonic-ext-icmp-echo-wake`). An RPC
-to the main thread would stop all workers for each state change.
+For a reply, the node counts the packet, stores the arrival time and frees the buffer. It does not
+send the buffer to `error-drop`, where VPP would count it as a drop of the port (REQ-5). The node
+then reads the state of the session. If the session is not `UP`, the node wakes the main thread,
+which changes the state and sends the event. The wake-up is an interrupt to a node on the main
+thread (`sonic-ext-icmp-echo-wake`). An RPC to the main thread would stop all workers for each state
+change.
 
 Every other packet, including a damaged reply, passes unchanged and takes the path that it takes
 today (REQ-3). Packets with linkmgrd's software cookie pass because the cookie differs. Replies with
@@ -325,27 +326,39 @@ the GUID of an unknown peer pass because no session has that GUID yet.
 ### 7.5 Detection Time
 
 A session goes `DOWN` when the time since its last reply reaches the detection time. Before the
-first reply, the time counts from the creation of the session. Three rules prevent a false `DOWN`
+first reply, the time counts from the creation of the session. Four rules prevent a false `DOWN`
 (REQ-6):
 
 - **One clock.** The worker records the raw CPU clock when a reply arrives, and the main thread
   converts it to its own time. VPP keeps a separate time per thread (`vlib_time_now()`), and on the
   KVM DUT these times differed by 4 to 7 ms, close to a detection time of 9 ms.
+- **A reply during the time-out is not lost.** At the deadline, the main thread stores `DOWN` first
+  and reads the arrival time afterwards. The worker does the reverse: it stores the arrival time and
+  then reads the state ([7.4](#74-receiving-replies)). All four accesses are sequentially
+  consistent, so at least one thread sees what the other one stored. Either the main thread sees the
+  reply and withdraws the `DOWN` before it sends an event, or the worker sees `DOWN` and wakes the
+  main thread, which then reports `UP` as well.
 - **NORMAL sessions: a late main thread is not silence.** While the main thread is busy, it sends no
   heartbeats, so missing replies say nothing about the SoC. If the process wakes up later than
   planned, it extends the running detection time of each NORMAL session by the delay, up to one full
-  detection time from the wake-up.
+  detection time from the wake-up. The time between the wake-ups still counts, so constant delays do
+  not hide a failed SoC.
 - **RX sessions: the delay counts, but queued replies get a chance.** The peer ToR sends its
   heartbeats regardless of the local main thread, so the delay is real silence. Replies may still
   wait in the port's queue, however, because VPP stops its workers while it handles most API
   requests. After a late wake-up, an RX session therefore gets a grace period before it can go
   `DOWN`: the length of the delay, but at most a third of the detection time. With linkmgrd's
-  default settings, that third is one heartbeat interval of the peer.
+  default settings, that third is one heartbeat interval of the peer. A session gets at most three
+  grace periods until its next reply, so constant delays do not hide a failed peer either.
 
 For example, the detection time is 300 ms, the last reply arrives at 0 ms, and the main thread wakes
 up at 350 ms instead of 100 ms. Without another reply, an RX session goes `DOWN` at 450 ms and a
 NORMAL session at 550 ms. If the detection time was already over at the planned wake-up, a session
 of either type goes `DOWN` at once.
+
+Constant delays postpone the `DOWN`, but they do not prevent it. In a test that stopped VPP for 150
+ms again and again, with 2 ms in between, the RX session went `DOWN` after 457 ms and the NORMAL
+session after 609 ms.
 
 `show sonic-ext icmp-echo` reports how often the main thread was more than 1 ms late, and the
 longest delay.
@@ -753,7 +766,7 @@ A KVM host can also delay packets for longer than a short detection time:
 | 100 / 300 ms | No | 600 s | 0 |
 | 100 / 300 ms | Yes | 290 s | 0 |
 | 10 / 30 ms | No | 600 s | 0 |
-| 3 / 9 ms | No | 300 s | 92 |
+| 3 / 9 ms | No | 300 s, twice | 92 and 120 |
 
 At 3 / 9 ms, two heartbeats were up to 18 ms apart on the wire, twice the detection time. CI should
 therefore use the default interval of 100 ms.
@@ -769,7 +782,8 @@ therefore use the default interval of 100 ms.
   today.
 - **Packet counts only.** VPP does not count the bytes of a session.
 - **Short intervals depend on the host.** On the KVM DUT, 10 / 30 ms caused no false state change in
-  10 minutes, and 3 / 9 ms caused 92 in 5 minutes ([11.3](#113-detection-and-recovery-time)).
+  10 minutes, while 3 / 9 ms caused about 100 in 5 minutes
+  ([11.3](#113-detection-and-recovery-time)).
 - **State changes wait for syncd.** While syncd programs a batch of routes, a state change can reach
   STATE_DB some hundred milliseconds late.
 - **Single-container image.** `docker-sonic-vpp` has no list of critical processes, so it does not
@@ -782,7 +796,7 @@ therefore use the default interval of 100 ms.
 ### 13.1 Unit Tests
 
 The VPP plugin tests run in VPP's `make test` framework in the CI of sonic-platform-vpp. In the
-prototype, `test_sonic_ext_icmp_echo.py` has 13 new cases:
+prototype, `test_sonic_ext_icmp_echo.py` has 14 new cases:
 
 | Area | Checks |
 | --- | --- |
@@ -790,8 +804,13 @@ prototype, `test_sonic_ext_icmp_echo.py` has 13 new cases:
 | State | `UP` on the first reply, `DOWN` after the detection time, one `DOWN` for a session that never gets a reply |
 | Session types | NORMAL and RX session on the same port |
 | Matching | Replies of a session are consumed and not counted as drops. Other cookies, GUIDs, addresses, ICMP types and fragments pass. A reply with a wrong length or checksum does not count. |
-| Timing | After VPP was stopped for 2 s, a NORMAL session gets the time back, and an RX session gets only its grace period. An update keeps the state and restarts the detection time. |
+| Timing | After VPP was stopped for 2 s, a NORMAL session gets the time back, and an RX session gets only its grace period. If VPP stops again and again, an RX session still goes `DOWN`. An update keeps the state and restarts the detection time. |
 | Management | Error codes, deletion of an interface with sessions, feature off at startup |
+
+A reply that arrives exactly during a time-out ([7.5](#75-detection-time)) is not among these cases,
+because a test cannot hit an interval of nanoseconds on purpose. It was checked once with a
+temporary build that held the main thread for 200 ms at each step of the time-out, while a worker
+received a reply. The order of 7.5 lost no reply, and the reverse order lost each one.
 
 The saivpp unit tests run in the CI of sonic-sairedis. In `TestSwitchVppIcmpEcho.cpp`, the prototype
 adds 10 cases with VPP mocked: programming of a session, refused sessions, rollback after a failed
