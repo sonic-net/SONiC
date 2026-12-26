@@ -486,8 +486,18 @@ offload, so it can merge ahead of it.
 | A reply is damaged | It does not count, as if it had been lost ([7.4](#74-receiving-replies)) |
 | VPP cannot run a session | Create returns an error, and orchagent logs it and drops the entry. linkmgrd asks for no such session today. |
 | The event connection breaks | saivpp reconnects and resyncs all states ([7.7](#77-state-changes-and-resync)) |
-| linkmgrd restarts | linkmgrd creates its sessions again |
+| linkmgrd restarts | It writes its sessions again. The GUIDs come from IP addresses, so the keys stay the same and no old session is left over. |
+| The mux container stops | The sessions stay, so VPP keeps sending heartbeats and the peer ToR sees no failure. `mux.service` sets this ToR's ports to standby, as it does today. |
+| VPP hangs without an exit | This ToR does not notice ([12](#12-restrictions-and-limitations)). The peer ToR misses the heartbeats and asks the SoC to set this ToR's ports to standby. |
 | VPP exits | The syncd container restarts ([7.12](#712-vpp-exit)) |
+
+On every platform, linkmgrd leaves its sessions in place when it stops, and the dataplane keeps
+sending. With the software prober, a stopped mux container has two effects: the peer ToR misses the
+heartbeats, and
+[`mux.service`](https://github.com/sonic-net/sonic-buildimage/blob/cbd805516d447590cbfaa934ee0a444a66673b2f/files/build_templates/mux.service.j2)
+runs `write_standby.py`. Only the second one is left with the hardware prober. In the prototype, the
+SoCs received the standby command for all 24 ports 2 s after `systemctl stop mux`, while the
+heartbeats went on.
 
 ### 7.12 VPP Exit
 
@@ -556,7 +566,7 @@ That is cheap for 48 sessions ([11.2](#112-cpu)); larger numbers have not been m
 | | `unittest/vslib/TestSwitchVppIcmpEcho.cpp`, `TestSaiVppXlate.c`, `MockVppXlate.cpp`, `MockVppXlate.h` | Unit tests |
 | | `vslib/Makefile.am`, `vslib/BUILD.bazel`, `unittest/vslib/Makefile.am` | Build |
 | sonic-buildimage | Submodules `platform/vpp` and `src/sonic-sairedis` | Update |
-| sonic-mgmt | `ansible/vtestbed.yaml`, `ansible/library/generate_golden_config_db.py`, `tests/` | `prober_type` = `hardware` on `dualtor-aa-vpp`, check of the image, a test for the VPP exit |
+| sonic-mgmt | `ansible/vtestbed.yaml`, `ansible/library/generate_golden_config_db.py`, `tests/` | `prober_type` = `hardware` on `dualtor-aa-vpp`, check of the image, heartbeat fixture, a test for the VPP exit |
 
 The changes merge in this order. Steps 1 to 3 do not depend on the offload or on each other:
 
@@ -766,7 +776,7 @@ A KVM host can also delay packets for longer than a short detection time:
 | 100 / 300 ms | No | 600 s | 0 |
 | 100 / 300 ms | Yes | 290 s | 0 |
 | 10 / 30 ms | No | 600 s | 0 |
-| 3 / 9 ms | No | 300 s, twice | 92 and 120 |
+| 3 / 9 ms | No | 300 s, three times | 92, 107 and 120 |
 
 At 3 / 9 ms, two heartbeats were up to 18 ms apart on the wire, twice the detection time. CI should
 therefore use the default interval of 100 ms.
@@ -786,6 +796,10 @@ therefore use the default interval of 100 ms.
   ([11.3](#113-detection-and-recovery-time)).
 - **State changes wait for syncd.** While syncd programs a batch of routes, a state change can reach
   STATE_DB some hundred milliseconds late.
+- **A hung VPP looks healthy on its own ToR.** If VPP hangs without an exit, no one updates the
+  session states. With VPP frozen for 20 s, all 24 ports stayed `healthy`, while with the software
+  prober all of them were `unhealthy` within 1 s. The peer ToR reacts in both cases, because the
+  heartbeats stop.
 - **Single-container image.** `docker-sonic-vpp` has no list of critical processes, so it does not
   restart when VPP exits.
 
@@ -828,7 +842,8 @@ These cases passed on the KVM DUT of [11](#11-memory-and-performance):
 | All ports set to standby, then to auto | Sessions `Up` in standby, all ports active again after the change to auto |
 | Link of one port down, then up | Both sessions `Down` and the port `unhealthy`, then `Up` and `healthy` |
 | Peer ToR stops | RX session `Down`, the SoC sets the peer's link to standby, own session stays `Up` ([11.3](#113-detection-and-recovery-time)) |
-| linkmgrd restart | 48 sessions `Up` again, none left over in VPP |
+| linkmgrd restart, once with and once without replies from the SoCs | All ports `healthy`, or all `unhealthy` and in standby, as before the restart. 48 sessions, none left over in VPP |
+| Mux container stopped, sessions deleted from APPL_DB, mux container started | All ports in standby, then no heartbeats on any port, then all ports active again |
 | Session counters read every second for 9 minutes | Correct counts, constant memory in syncd |
 | `icmp-echo` turned off | Capability `false`, software prober on 24 of 24 ports, all `healthy` |
 | VPP killed | Container restart and full recovery ([7.12](#712-vpp-exit)) |
@@ -848,6 +863,11 @@ part of the implementation:
   `dualtor_io/test_heartbeat_failure.py`, `test_link_drop.py`, `test_tor_failure.py`,
   `test_tor_bgp_failure.py` and `test_normal_op.py`, and `dualtor_mgmt/test_server_failure.py` and
   `test_dualtor_linkmgrd_restart_mux_port_status.py`.
+- Extend the fixture `shutdown_tor_heartbeat` in `tests/common/dualtor/tor_failure_utils.py`. It
+  stops the mux container to stop a ToR's heartbeats, but with the hardware prober they go on
+  ([7.11](#711-failure-handling)). The fixture also has to delete the ToR's sessions from APPL_DB,
+  as `freeze_mux_for_qos` in `tests/qos/qos_sai_base.py` already does. Otherwise
+  `test_heartbeat_failure.py` no longer tests a loss of heartbeats.
 - Add a case that kills VPP and expects the syncd container to restart and all mux ports to become
   healthy. `autorestart/test_container_autorestart.py` does not cover this, because it kills only
   the first process in the list.
@@ -866,6 +886,11 @@ part of the implementation:
 3. **Next hop group switchover.** VPP could move traffic to the peer ToR as soon as a session goes
    `Down`, without waiting for linkmgrd.
 4. **IPv6 heartbeats**, when linkmgrd supports them.
+5. **Hung VPP.** saivpp could ask VPP for a sign of life on its event connection, and report all
+   sessions `Down` if none arrives within a few seconds.
+6. **Heartbeats after a stop of linkmgrd.** Should linkmgrd delete its sessions when it stops,
+   except for a warm restart? The peer ToR would then miss the heartbeats, as with the software
+   prober. This change affects all platforms and belongs in the generic HLD.
 
 ---
 
