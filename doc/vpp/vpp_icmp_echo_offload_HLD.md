@@ -372,7 +372,8 @@ A new file, `vslib/vpp/SwitchVppIcmpEcho.cpp`, handles the SAI object:
 | Create | Check the attributes ([8](#8-sai-api)), find the VPP interface of the port, add the session in VPP, store the object with `STATE` = `DOWN` |
 | Remove | Delete the session in VPP, then the object |
 | Set `TX_INTERVAL`, `RX_INTERVAL`, `TOS` or `TTL` | Update the session in VPP, then the object |
-| Set any other attribute | `SAI_STATUS_NOT_SUPPORTED`, except for `STATS_COUNT_MODE`, which is only stored |
+| Set `STATS_COUNT_MODE` | Store a mode that includes packets ([8](#8-sai-api)), refuse the others |
+| Set any other attribute | `SAI_STATUS_NOT_SUPPORTED` |
 | Get | Read the object. `STATE` is the last state that VPP reported. |
 | Get statistics | Read the packet counts from VPP ([7.9](#79-counters)) |
 
@@ -459,9 +460,10 @@ orchagent then uses its native counter back-end, which reads the statistics of t
 VPP counts the heartbeats sent and the replies consumed by each session. saivpp returns them as
 `SAI_ICMP_ECHO_SESSION_STAT_OUT_PACKETS` and `SAI_ICMP_ECHO_SESSION_STAT_IN_PACKETS`. The existing
 commands work: `counterpoll icmp enable` starts the polling, and `show icmp stats` shows the
-packets, with `N/A` for bytes, as with any native back-end. saivpp does not implement the clear
-modes of the statistics. SONiC does not need them, because `sonic-clear icmp counters` stores a
-baseline in the CLI.
+packets, with `N/A` for bytes, as with any native back-end. saivpp implements only the read mode of
+the statistics. SONiC does not need the clear modes, because `sonic-clear icmp counters` stores a
+baseline in the CLI. syncd reads the sessions one by one, because the virtual switch has no bulk
+statistics for any object.
 
 ### 7.10 One VPP Client Setup per Process (Prerequisite)
 
@@ -605,20 +607,25 @@ follows (attribute names without `SAI_ICMP_ECHO_SESSION_ATTR_`):
 | Attribute | Support in saivpp |
 | --- | --- |
 | `HW_LOOKUP_VALID` | Must be `false`, as orchagent sets it for linkmgrd's sessions |
-| `VIRTUAL_ROUTER` | Not used, because it applies only to a session with a route lookup |
-| `PORT` | Physical port, required, fixed at create. A LAG is not supported. |
+| `VIRTUAL_ROUTER` | Not implemented, because it applies only to a session with a route lookup |
+| `PORT` | Physical port, required. A LAG is not supported. |
 | `RX_PORT` | Null or the same as `PORT` |
-| `SRC_MAC_ADDRESS`, `DST_MAC_ADDRESS` | Required, fixed at create |
+| `SRC_MAC_ADDRESS`, `DST_MAC_ADDRESS` | Required |
 | `SRC_IP_ADDRESS`, `DST_IP_ADDRESS` | Required, IPv4 only |
-| `IPHDR_VERSION` | Required, must be 4, fixed at create. orchagent derives it from the source address. |
+| `IPHDR_VERSION` | Required, must be 4. orchagent derives it from the source address. |
 | `GUID`, `COOKIE` | Required |
 | `TX_INTERVAL` | Create and set. 0 for an RX session, otherwise at least 1000 µs. |
 | `RX_INTERVAL` | Create and set, at least 1000 µs |
 | `TOS`, `TTL` | Create and set |
-| `STATS_COUNT_MODE` | Stored, without effect. The statistics of a session are packet counts in every mode. |
-| `SELECTIVE_COUNTER_LIST` | Reported as not implemented |
-| `SET_NEXT_HOP_GROUP_SWITCHOVER` | Must be `false` |
+| `STATS_COUNT_MODE` | Create and set, `PACKET_AND_BYTE` (default) or `PACKET`. saivpp already reports these two modes as the supported ones. They have the same effect, because SAI has no byte statistics for a session. |
+| `SELECTIVE_COUNTER_LIST` | Not implemented, must be empty |
+| `SET_NEXT_HOP_GROUP_SWITCHOVER` | Not implemented, must be `false` |
 | `STATE` | Read-only, the last state that VPP reported |
+
+Only the attributes marked "Create and set" can change during the life of a session, and orchagent
+changes only the two intervals and the TOS. saivpp refuses a change of any other attribute with
+`SAI_STATUS_NOT_SUPPORTED`. Capability queries for these attributes follow the table, and while
+`icmp-echo` is off, they report none as implemented.
 
 A create request that lacks a required attribute returns `SAI_STATUS_MANDATORY_ATTRIBUTE_MISSING`.
 One that asks for something the table excludes, or that arrives while `icmp-echo` is off, returns
@@ -628,7 +635,7 @@ cookie.
 
 | Other SAI item | Support in saivpp |
 | --- | --- |
-| `SAI_ICMP_ECHO_SESSION_STAT_IN_PACKETS`, `SAI_ICMP_ECHO_SESSION_STAT_OUT_PACKETS` | Read and bulk read |
+| `SAI_ICMP_ECHO_SESSION_STAT_IN_PACKETS`, `SAI_ICMP_ECHO_SESSION_STAT_OUT_PACKETS` | Read, one session per call. Clear and bulk read are not implemented. |
 | `SAI_SWITCH_ATTR_ICMP_ECHO_SESSION_STATE_CHANGE_NOTIFY` | Capability as in [7.8](#78-capability-and-fallback), notification as in [7.7](#77-state-changes-and-resync) |
 | `SAI_SWITCH_ATTR_AVAILABLE_ICMP_ECHO_SESSION`, `SAI_SWITCH_ATTR_MAX_ICMP_ECHO_SESSION` | Not implemented. orchagent does not read them. |
 
@@ -827,10 +834,10 @@ temporary build that held the main thread for 200 ms at each step of the time-ou
 received a reply. The order of 7.5 lost no reply, and the reverse order lost each one.
 
 The saivpp unit tests run in the CI of sonic-sairedis. In `TestSwitchVppIcmpEcho.cpp`, the prototype
-adds 10 cases with VPP mocked: programming of a session, refused sessions, rollback after a failed
-create, failed remove, set, notifications, resync after a lost event connection, statistics, and the
-capability with the feature on, off and missing. A case in `TestSaiVppXlate.c` calls the VPP client
-setup from two threads.
+adds 11 cases with VPP mocked: programming of a session, refused sessions, rollback after a failed
+create, failed remove, set, notifications, resync after a lost event connection, statistics, the
+offload capability with the feature on, off and missing, and the capability of every attribute of a
+session. A case in `TestSaiVppXlate.c` calls the VPP client setup from two threads.
 
 ### 13.2 System Tests with the Prototype
 
