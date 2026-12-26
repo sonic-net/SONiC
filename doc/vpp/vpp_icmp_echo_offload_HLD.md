@@ -48,6 +48,7 @@ master branch.
 - SAI ICMP echo session objects, their state change notification and their statistics in saivpp.
 - The capability report, and the fallback to the software prober when VPP cannot run the offload.
 - Restart of the syncd container when the VPP process exits on its own.
+- The upstream fix for VPP's clock, which times the heartbeats.
 - sonic-mgmt coverage on `dualtor-aa-vpp`.
 
 ### 2.2 Out of Scope
@@ -139,6 +140,9 @@ session `Up` in STATE_DB, and linkmgrd would keep using ports that forward nothi
    feature and the feature is on. Otherwise linkmgrd keeps the software prober.
 4. **A VPP exit restarts the syncd container.** VPP becomes a critical process of
    `docker-syncd-vpp`, so SONiC recovers from its loss as it does from a syncd crash.
+5. **Two existing defects are fixed first.** saivpp sets up its VPP client once per process
+   ([7.10](#710-one-vpp-client-setup-per-process-prerequisite)), and SONiC-VPP takes the upstream
+   fix for VPP's clock ([7.5](#75-detection-time)).
 
 ---
 
@@ -158,9 +162,8 @@ session `Up` in STATE_DB, and linkmgrd would keep using ports that forward nothi
 | REQ-10 | Change no SAI header, DB schema, YANG model or CLI, and no code in linkmgrd or orchagent. |
 | REQ-11 | Add no cost to ports without a session. |
 
-**Exemption.** The generic HLD aims at detection times below 10 ms. This design accepts such
-intervals, but a KVM testbed cannot keep them reliably (see
-[11.3](#113-detection-and-recovery-time)).
+**Exemption.** The generic HLD aims at detection times below 10 ms. This design allows them, but a
+KVM testbed cannot keep them reliably (see [11.3](#113-detection-and-recovery-time)).
 
 ---
 
@@ -194,6 +197,7 @@ Green marks new code, and the names in parentheses are containers. In VPP, the p
 | Component | Repository | Change | Responsibility |
 | --- | --- | --- | --- |
 | `sonic_ext` plugin, feature `icmp-echo` | sonic-platform-vpp | New | Session table, heartbeats, reply matching, detection time, state events, packet counts |
+| VPP library `vppinfra` | sonic-platform-vpp (`vppbld/patches`) | Changed | Upstream fix for VPP's clock |
 | `docker-syncd-vpp` | sonic-platform-vpp | Changed | Restart the container when VPP exits |
 | `SwitchVpp`, ICMP echo sessions | sonic-sairedis (`vslib/vpp`) | New | SAI object, capability, notification, statistics, resync |
 | `SaiVppXlate` | sonic-sairedis (`vslib/vpp/vppxlate`) | Changed | Messages of the new binary API, one VPP client setup per process |
@@ -288,7 +292,8 @@ as in VPP's own BFD implementation, and it sleeps until the next heartbeat or de
 - **Schedule.** The first heartbeat leaves at once, the later ones at multiples of the interval.
   Sessions with the same interval thus share one wake-up of the main thread.
 - **Output.** The frame goes to `interface-output` of the port, so a session needs neither a route
-  nor a neighbor entry.
+  nor a neighbor entry. The heartbeats therefore stay on the port in standby (REQ-4), although
+  orchagent then points the SoC's address in VPP to the tunnel to the peer ToR.
 - **Port down.** The process sends nothing on a port that is down, because VPP would count the frame
   as a drop of the port (REQ-5). The session goes `DOWN` when its detection time is over.
 
@@ -296,8 +301,10 @@ as in VPP's own BFD implementation, and it sleeps until the next heartbeat or de
 
 `sonic-ext-icmp-echo-input` is a feature node on the `device-input` arc. The plugin enables it only
 on ports that have a session (REQ-11). It runs before `sonic-ext-capture`, `sonic-ext-host-xc` and
-`ethernet-input`, and therefore before the ACL with which orchagent drops the traffic of a standby
-port. Replies reach the sessions in every mux state (REQ-4).
+`ethernet-input`, so a consumed reply passes no VLAN, ACL or CoPP processing. The mux state does not
+affect the replies (REQ-4), because orchagent installs no ACL that drops the traffic of an
+active-active port in standby
+([active-active HLD, 3.8.4](../dualtor/active_active_hld.md#384-skip-adding-ingress-drop-acl)).
 
 A packet is a reply to a session of the port if it meets all of these conditions:
 
@@ -362,6 +369,25 @@ session after 609 ms.
 
 `show sonic-ext icmp-echo` reports how often the main thread was more than 1 ms late, and the
 longest delay.
+
+**VPP's time has to run evenly.** With the offload, the heartbeats follow VPP's clock instead of the
+kernel's. VPP derives its time from the CPU's cycle counter and corrects the rate every 8 to 16 s,
+so that it keeps up with the kernel's clock. In the version that SONiC-VPP pins, each correction
+also makes the time jump, by about the uptime multiplied by the change of the rate. A jump forward
+looks like a late main thread, which the rules above cover. After a jump back, every timer in VPP
+waits until the time has caught up, and the plugin cannot prevent that. The next heartbeat is late
+by the length of the jump. If the gap between two heartbeats exceeds the detection time, the RX
+session of the peer ToR goes `DOWN` although nothing has failed.
+
+An NTP correction can cause such a gap once VPP has been up for some hours. To estimate the jumps,
+the clock of the KVM host was recorded for 15 minutes, with one NTP correction in it, and replayed
+through a model of the pinned clock code. The largest jump back was 140 ms after 1 hour of uptime,
+274 ms after 2 hours and 3.2 s after a day.
+
+Upstream VPP
+[fixed this in October 2026](https://github.com/FDio/vpp/commit/7d65ef4b8a29db95c4b3c230eaf8b26e34c77e68)
+and now corrects its time gradually. With the fix, the same recording causes no jump at any uptime.
+SONiC-VPP needs the fix before the offload ([7.14](#714-files-changed-and-merge-order)).
 
 ### 7.6 SAI Sessions in saivpp
 
@@ -484,6 +510,7 @@ offload, so it can merge ahead of it.
 | The peer ToR fails | The RX session goes `Down` after the detection time |
 | The port goes down | VPP sends no heartbeats on it, and its sessions go `Down` after the detection time |
 | VPP's main thread is late | The delay does not count as silence of the SoC, and an RX session gets a grace period for queued replies ([7.5](#75-detection-time)) |
+| NTP corrects the kernel's clock | With the upstream fix, VPP's time follows gradually, which changes the heartbeat interval by less than 1% ([7.5](#75-detection-time)) |
 | VPP has no free packet buffer | It skips the heartbeat and sends the next one on schedule |
 | A reply is damaged | It does not count, as if it had been lost ([7.4](#74-receiving-replies)) |
 | VPP cannot run a session | Create returns an error, and orchagent logs it and drops the entry. linkmgrd asks for no such session today. |
@@ -562,6 +589,7 @@ That is cheap for 48 sessions ([11.2](#112-cpu)); larger numbers have not been m
 | | `vppbld/plugins/tests/sonic_ext/test_sonic_ext_icmp_echo.py`, `test_sonic_ext.py` | Plugin tests |
 | | `docker-syncd-vpp/conf/startup.conf.tmpl`, `docker-sonic-vpp/conf/startup.conf.tmpl`, `rules/vpp.mk` | Description of the feature switch, VPP package version |
 | | `docker-syncd-vpp/critical_processes`, `docker-syncd-vpp/scripts/vpp_init.sh` | Container restart on a VPP exit |
+| | `vppbld/patches/` | Upstream fix for VPP's clock |
 | sonic-sairedis | `vslib/vpp/SwitchVppIcmpEcho.cpp` | New: SAI sessions |
 | | `vslib/vpp/SwitchVpp.cpp`, `SwitchVpp.h`, `SwitchVppRif.cpp`, `EventPayloadVppEvent.h` | Dispatch, capability, events |
 | | `vslib/vpp/vppxlate/SaiVppXlate.c`, `SaiVppXlate.h` | Binary API messages, client setup |
@@ -570,20 +598,22 @@ That is cheap for 48 sessions ([11.2](#112-cpu)); larger numbers have not been m
 | sonic-buildimage | Submodules `platform/vpp` and `src/sonic-sairedis` | Update |
 | sonic-mgmt | `ansible/vtestbed.yaml`, `ansible/library/generate_golden_config_db.py`, `tests/` | `prober_type` = `hardware` on `dualtor-aa-vpp`, check of the image, heartbeat fixture, a test for the VPP exit |
 
-The changes merge in this order. Steps 1 to 3 do not depend on the offload or on each other:
+The changes merge in this order. Steps 1 to 4 do not depend on the offload or on each other:
 
 1. sonic-sairedis: the corrected capability answer. saivpp reports the offload as not implemented.
 2. sonic-sairedis: one VPP client setup per process.
 3. sonic-platform-vpp: restart of the container on a VPP exit.
-4. sonic-platform-vpp: the `icmp-echo` feature, after sonic-buildimage has taken step 1. Every image
-   that passes the check of step 7 then has at least the corrected answer.
-5. sonic-sairedis: the SAI sessions. This code includes the header that VPP generates from
-   `sonic_ext_icmp_echo.api`, so it builds only with the VPP packages of step 4. The capability now
+4. sonic-platform-vpp: the upstream fix for VPP's clock ([7.5](#75-detection-time)), as a patch
+   until SONiC-VPP moves to a VPP version that has it.
+5. sonic-platform-vpp: the `icmp-echo` feature, after sonic-buildimage has taken step 1. Every image
+   that passes the check of step 8 then has at least the corrected answer.
+6. sonic-sairedis: the SAI sessions. This code includes the header that VPP generates from
+   `sonic_ext_icmp_echo.api`, so it builds only with the VPP packages of step 5. The capability now
    follows the running VPP.
-6. sonic-buildimage: `platform/vpp` first, then `src/sonic-sairedis`, for the same reason.
-7. sonic-mgmt: the hardware prober on `dualtor-aa-vpp`, with the check of the image.
+7. sonic-buildimage: `platform/vpp` first, then `src/sonic-sairedis`, for the same reason.
+8. sonic-mgmt: the hardware prober on `dualtor-aa-vpp`, with the check of the image.
 
-Images between these steps keep working. `prober_type` is `software` until step 7, and from step 1
+Images between these steps keep working. `prober_type` is `software` until step 8, and from step 1
 on, saivpp does not claim the offload before it has the sessions.
 
 ### 7.15 Alternatives Considered
@@ -846,11 +876,13 @@ These cases passed on the KVM DUT of [11](#11-memory-and-performance):
 | Case | Result |
 | --- | --- |
 | Hardware prober on all ports | 48 sessions `Up`, 24 of 24 ports `healthy` |
-| All ports set to standby, then to auto | Sessions `Up` in standby, all ports active again after the change to auto |
+| All ports set to standby, then to auto | In standby, VPP routes the SoC addresses to the peer ToR, but the heartbeats still leave on every port at the same rate and all sessions stay `Up`. All ports active again after the change to auto |
 | Link of one port down, then up | Both sessions `Down` and the port `unhealthy`, then `Up` and `healthy` |
 | Peer ToR stops | RX session `Down`, the SoC sets the peer's link to standby, own session stays `Up` ([11.3](#113-detection-and-recovery-time)) |
 | linkmgrd restart, with and without replies from the SoCs | All ports `healthy`, or all `unhealthy` and in standby, as before the restart. 48 sessions, none left over in VPP |
 | Mux container stopped, sessions deleted from APPL_DB, mux container started | All ports in standby, then no heartbeats on any port, then all ports active again |
+| VPP's time set forward and back by 50 to 1000 ms | No state change and no command to a SoC. After a jump back, the next heartbeat is late by the length of the jump ([7.5](#75-detection-time)) |
+| Kernel clock sped up and slowed down by 100 ppm for 8 s, VPP up for 35 minutes | VPP's time jumps by up to 50 ms with the pinned version. With the upstream fix, it does not jump by more than the 0.4 ms that the test can resolve. All sessions stay `Up` in both cases |
 | Session counters read every second for 9 minutes | Correct counts, constant memory in syncd |
 | `icmp-echo` turned off | Capability `false`, software prober on 24 of 24 ports, all `healthy` |
 | VPP killed | Container restart and full recovery ([7.12](#712-vpp-exit)) |
@@ -889,7 +921,8 @@ part of the implementation:
 2. **Active-standby ports.** `dualtor-vpp` could use the same sessions, but linkmgrd has to change
    first, on all platforms: accept `prober_type` on active-standby ports, create the hardware prober
    in the active-standby state machine, and derive the self, peer and unknown states from the two
-   sessions. This needs its own HLD.
+   sessions. The ACL with which orchagent drops the traffic of such a port in standby would not stop
+   the replies, because the input node runs before any ACL. This needs its own HLD.
 3. **Next hop group switchover.** VPP could move traffic to the peer ToR as soon as a session goes
    `Down`, without waiting for linkmgrd.
 4. **IPv6 heartbeats**, when linkmgrd supports them.
