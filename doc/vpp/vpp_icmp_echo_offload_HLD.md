@@ -153,7 +153,7 @@ session `Up` in STATE_DB, and linkmgrd would keep using ports that forward nothi
 | REQ-5 | Do not count heartbeats or consumed replies as drops of a port. |
 | REQ-6 | Do not report `Down` because VPP's main thread ran late. |
 | REQ-7 | Report the offload as supported only if the running VPP can run it. Every mix of old and new VPP and saivpp versions must keep the software prober working. |
-| REQ-8 | Report the current state of every session after the event connection between VPP and saivpp breaks and comes back. |
+| REQ-8 | After the event connection between VPP and saivpp breaks and comes back, report the current state of every session that has one. |
 | REQ-9 | Recover from a VPP exit without operator action. |
 | REQ-10 | Change no SAI header, DB schema, YANG model or CLI, and no code in linkmgrd or orchagent. |
 | REQ-11 | Add no cost to ports without a session. |
@@ -168,30 +168,28 @@ intervals, but a KVM testbed cannot keep them reliably (see
 
 ```mermaid
 flowchart TB
-  subgraph mux["mux container"]
-    L["linkmgrd<br/>hardware prober"]
-  end
-  subgraph swss["swss container"]
-    O["orchagent<br/>IcmpOrch"]
-  end
-  subgraph syncd["syncd container"]
-    S["saivpp<br/>ICMP echo session objects"]
-    subgraph vpp["VPP, sonic_ext plugin"]
-      P["sonic-ext-icmp-echo-process<br/>main thread: sends heartbeats,<br/>checks detection times"]
-      I["sonic-ext-icmp-echo-input<br/>device-input arc: matches<br/>and consumes replies"]
-    end
-  end
+  L["linkmgrd<br/>(mux)"]
+  O["orchagent<br/>(swss)"]
+  S["saivpp<br/>(syncd)"]
+  P["VPP, sending<br/>(syncd)"]
+  I["VPP, receiving<br/>(syncd)"]
   N["SoC"]
   L -- "session (APPL_DB)" --> O
   O -- "create, set, remove (SAI)" --> S
-  S -- "add, update, delete (binary API)" --> P
+  S -- "add, update, delete<br/>(binary API)" --> P
   P == "heartbeat" ==> N
   N == "reply" ==> I
-  I -. "arrival time, wake-up" .-> P
-  P -. "state event (binary API)" .-> S
+  I -. "arrival time,<br/>wake-up" .-> P
+  P -. "state event<br/>(binary API)" .-> S
   S -. "notification (SAI)" .-> O
   O -. "state (STATE_DB)" .-> L
+  classDef new fill:#d5f5d5,stroke:#2e7d32,color:#000
+  class S,P,I new
 ```
+
+Green marks new code, and the names in parentheses are containers. In VPP, the process
+`sonic-ext-icmp-echo-process` does the sending ([7.3](#73-sending-heartbeats)) and the node
+`sonic-ext-icmp-echo-input` does the receiving ([7.4](#74-receiving-replies)).
 
 | Component | Repository | Change | Responsibility |
 | --- | --- | --- | --- |
@@ -309,6 +307,10 @@ A packet is a reply to a session of the port if it meets all of these conditions
 | IPv4 | No options, no fragment, protocol ICMP, source and destination are the session's destination and source |
 | ICMP | Echo reply, code 0 |
 | Payload | Cookie and GUID of the session |
+| Lengths and checksums | The IPv4 packet is complete and holds the payload up to the GUID. The IPv4 header checksum and the ICMP checksum are correct. |
+
+The node checks the lengths and checksums itself, because no later node sees a reply that it
+consumes. A damaged reply does not count for the session, and `vppctl show errors` counts it.
 
 For a reply, the node records the arrival time, counts the packet and frees the buffer. It does not
 send the buffer to `error-drop`, where VPP would count it as a drop of the port (REQ-5). When the
@@ -316,23 +318,34 @@ session is not `UP`, the node also wakes the main thread, which changes the stat
 event. The wake-up is an interrupt to a node on the main thread (`sonic-ext-icmp-echo-wake`). An RPC
 to the main thread would stop all workers for each state change.
 
-Every other packet passes unchanged and takes the path that it takes today (REQ-3). Packets with
-linkmgrd's software cookie pass because the cookie differs. Replies with the GUID of an unknown peer
-pass because no session has that GUID yet.
+Every other packet, including a damaged reply, passes unchanged and takes the path that it takes
+today (REQ-3). Packets with linkmgrd's software cookie pass because the cookie differs. Replies with
+the GUID of an unknown peer pass because no session has that GUID yet.
 
 ### 7.5 Detection Time
 
 A session goes `DOWN` when the time since its last reply reaches the detection time. Before the
-first reply, the time counts from the creation of the session. Two rules prevent a false `DOWN`
+first reply, the time counts from the creation of the session. Three rules prevent a false `DOWN`
 (REQ-6):
 
 - **One clock.** The worker records the raw CPU clock when a reply arrives, and the main thread
   converts it to its own time. VPP keeps a separate time per thread (`vlib_time_now()`), and on the
   KVM DUT these times differed by 4 to 7 ms, close to a detection time of 9 ms.
-- **A late main thread is not silence.** While the main thread is busy, it sends no heartbeats, so
-  missing replies say nothing about the SoC. If the process wakes up later than planned, it extends
-  each running detection time by the delay. A session never gets more than one full detection time
-  from the moment of the wake-up.
+- **NORMAL sessions: a late main thread is not silence.** While the main thread is busy, it sends no
+  heartbeats, so missing replies say nothing about the SoC. If the process wakes up later than
+  planned, it extends the running detection time of each NORMAL session by the delay, up to one full
+  detection time from the wake-up.
+- **RX sessions: the delay counts, but queued replies get a chance.** The peer ToR sends its
+  heartbeats regardless of the local main thread, so the delay is real silence. Replies may still
+  wait in the port's queue, however, because VPP stops its workers while it handles most API
+  requests. After a late wake-up, an RX session therefore gets a grace period before it can go
+  `DOWN`: the length of the delay, but at most a third of the detection time. With linkmgrd's
+  default settings, that third is one heartbeat interval of the peer.
+
+For example, the detection time is 300 ms, the last reply arrives at 0 ms, and the main thread wakes
+up at 350 ms instead of 100 ms. Without another reply, an RX session goes `DOWN` at 450 ms and a
+NORMAL session at 550 ms. If the detection time was already over at the planned wake-up, a session
+of either type goes `DOWN` at once.
 
 `show sonic-ext icmp-echo` reports how often the main thread was more than 1 ms late, and the
 longest delay.
@@ -388,10 +401,11 @@ under syncd's API mutex. For each event it updates `STATE` and sends the SAI not
 does for BFD. It ignores an event for a session that has just been removed.
 
 **Resync.** VPP drops an event when nobody is connected to receive it. After saivpp has reconnected
-and subscribed again, it therefore dumps all sessions and reports the state of each one (REQ-8). A
-session that is missing in VPP counts as `DOWN`. If the dump fails, saivpp repeats it within a
-second, together with the BFD resync. A repeated state has no effect, because `IcmpOrch` writes only
-changes to STATE_DB.
+and subscribed again, it therefore dumps all sessions and reports each one that is `UP` or `DOWN`
+(REQ-8). It skips a session that is still in `INIT`: VPP reports that session with its first reply
+or at the end of its detection time, over the new connection. A session that is missing in VPP
+counts as `DOWN`. If the dump fails, saivpp repeats it within a second, together with the BFD
+resync. A repeated state has no effect, because `IcmpOrch` writes only changes to STATE_DB.
 
 ### 7.8 Capability and Fallback
 
@@ -400,13 +414,29 @@ whether it has the new API and whether the `icmp-echo` feature is on:
 
 | saivpp | VPP | `ICMP_OFFLOAD_CAPABLE` | Result with `prober_type` = `hardware` |
 | --- | --- | --- | --- |
-| New | New, feature on | `true` | Hardware prober |
-| New | New, feature off | `false` | Software prober |
-| New | Old | `false` | Software prober |
-| Old | Old or new | `true`, as today | Sessions without heartbeats, as today |
+| With ICMP echo sessions | New, feature on | `true` | Hardware prober |
+| With ICMP echo sessions | New, feature off | `false` | Software prober |
+| With ICMP echo sessions | Old | `false` | Software prober |
+| With the corrected answer only | Old or new | `false` | Software prober |
+| Today's | Old or new | `true` | Sessions without heartbeats, as today |
 
-The last row can occur only between the merges of the two parts. It harms no testbed, because
-`prober_type` is `software` by default and no VPP testbed changes that today.
+An image with today's saivpp cannot protect itself, because it claims the offload. It meets
+`prober_type` = `hardware` when a testbed is deployed with an older image, or when somebody installs
+an older image over a newer one, because the installer takes the configuration over. Three measures
+keep the software prober in these cases (REQ-7):
+
+- **Correct the answer first.** The first change to merge
+  ([7.14](#714-files-changed-and-merge-order)) makes saivpp report the offload as not implemented.
+  It needs nothing from VPP, so release branches can take it as well. An image with this change is
+  safe with either value of `prober_type`.
+- **Check the image before setting `hardware`.** sonic-mgmt sets the value in two places: when it
+  generates the golden configuration, and for the `--prober_type` option of the tests. For a VPP
+  switch, both first check that the image's `docker-syncd-vpp` contains
+  `sonic_ext_icmp_echo.api.json`, which works even before syncd runs. If the file is missing, the
+  deployment sets `software`, and tests that ask for `hardware` are skipped.
+- **Switch the prober before a rollback.** Before an image without the corrected answer is installed
+  on a testbed with the hardware prober, `config muxcable probertype software all` and
+  `config save -y` make the configuration safe for it.
 
 saivpp also reports `SAI_ICMP_ECHO_SESSION_ATTR_SELECTIVE_COUNTER_LIST` as not implemented.
 orchagent then uses its native counter back-end, which reads the statistics of the session.
@@ -428,8 +458,8 @@ only syncd's main thread calls it. ICMP session counters are read on a flex coun
 would run the setup a second time, empty the interface tables and fail to connect. The attempt would
 repeat on every poll, and each one allocates a new heap of 128 MB, until syncd crashes.
 
-The design keeps one flag per process, protected by a mutex. This fix does not depend on the offload
-and can merge first.
+The design keeps one flag per process, protected by a mutex. This fix does not depend on the
+offload, so it can merge ahead of it.
 
 ### 7.11 Failure Handling
 
@@ -438,8 +468,9 @@ and can merge first.
 | The SoC stops replying | The NORMAL session goes `Down` after the detection time |
 | The peer ToR fails | The RX session goes `Down` after the detection time |
 | The port goes down | VPP sends no heartbeats on it, and its sessions go `Down` after the detection time |
-| VPP's main thread is late | The delay does not count as silence ([7.5](#75-detection-time)) |
+| VPP's main thread is late | The delay does not count as silence of the SoC, and an RX session gets a grace period for queued replies ([7.5](#75-detection-time)) |
 | VPP has no free packet buffer | It skips the heartbeat and sends the next one on schedule |
+| A reply is damaged | It does not count, as if it had been lost ([7.4](#74-receiving-replies)) |
 | VPP cannot run a session | Create returns an error, and orchagent logs it and drops the entry. linkmgrd asks for no such session today. |
 | The event connection breaks | saivpp reconnects and resyncs all states ([7.7](#77-state-changes-and-resync)) |
 | linkmgrd restarts | linkmgrd creates its sessions again |
@@ -512,19 +543,23 @@ That is cheap for 48 sessions ([11.2](#112-cpu)); larger numbers have not been m
 | | `unittest/vslib/TestSwitchVppIcmpEcho.cpp`, `TestSaiVppXlate.c`, `MockVppXlate.cpp`, `MockVppXlate.h` | Unit tests |
 | | `vslib/Makefile.am`, `vslib/BUILD.bazel`, `unittest/vslib/Makefile.am` | Build |
 | sonic-buildimage | Submodules `platform/vpp` and `src/sonic-sairedis` | Update |
-| sonic-mgmt | `ansible/vtestbed.yaml`, `tests/` | `prober_type` = `hardware` on `dualtor-aa-vpp`, a test for the VPP exit |
+| sonic-mgmt | `ansible/vtestbed.yaml`, `ansible/library/generate_golden_config_db.py`, `tests/` | `prober_type` = `hardware` on `dualtor-aa-vpp`, check of the image, a test for the VPP exit |
 
-The changes merge in this order:
+The changes merge in this order. Steps 1 to 3 do not depend on the offload or on each other:
 
-1. sonic-platform-vpp: restart of the container on a VPP exit. Independent of the offload.
-2. sonic-sairedis: one VPP client setup per process. Independent of the offload.
-3. sonic-platform-vpp: the `icmp-echo` feature.
-4. sonic-sairedis: the SAI sessions. This code includes the header that VPP generates from
-   `sonic_ext_icmp_echo.api`, so it builds only with the VPP packages of step 3.
-5. sonic-buildimage: `platform/vpp` first, then `src/sonic-sairedis`, for the same reason.
-6. sonic-mgmt: the hardware prober on `dualtor-aa-vpp`.
+1. sonic-sairedis: the corrected capability answer. saivpp reports the offload as not implemented.
+2. sonic-sairedis: one VPP client setup per process.
+3. sonic-platform-vpp: restart of the container on a VPP exit.
+4. sonic-platform-vpp: the `icmp-echo` feature, after sonic-buildimage has taken step 1. Every image
+   that passes the check of step 7 then has at least the corrected answer.
+5. sonic-sairedis: the SAI sessions. This code includes the header that VPP generates from
+   `sonic_ext_icmp_echo.api`, so it builds only with the VPP packages of step 4. The capability now
+   follows the running VPP.
+6. sonic-buildimage: `platform/vpp` first, then `src/sonic-sairedis`, for the same reason.
+7. sonic-mgmt: the hardware prober on `dualtor-aa-vpp`, with the check of the image.
 
-Images between these steps keep working, because `prober_type` is `software` until step 6.
+Images between these steps keep working. `prober_type` is `software` until step 7, and from step 1
+on, saivpp does not claim the offload before it has the sessions.
 
 ### 7.15 Alternatives Considered
 
@@ -631,7 +666,7 @@ session 0x6f00000000 on bobm1: up
 
 - A VPP packet trace shows for each packet whether `sonic-ext-icmp-echo-input` matched it to a
   session or passed it.
-- `vppctl show errors` counts "heartbeat replies consumed".
+- `vppctl show errors` counts "heartbeat replies consumed" and "damaged heartbeat replies passed".
 - syncd logs each created session and each state change at level NOTICE.
 
 ---
@@ -672,16 +707,16 @@ Average use of one CPU over 60 s, without other load:
 | Process | Software, 100 ms | Offload, 100 ms | Offload, 10 ms | Offload, 3 ms |
 | --- | --- | --- | --- | --- |
 | linkmgrd | 4.6% | 0.1% | 0.1% | 0.1% |
-| VPP main thread | 10.3% | 10.2% | 19.0% | 38.4% |
+| VPP main thread | 10.3% | 10.0% | 19.0% | 39.0% |
 | VPP worker thread | 100% | 100% | 100% | 100% |
-| syncd | 5.2% | 5.0% | 5.2% | 5.4% |
+| syncd | 5.2% | 4.9% | 5.0% | 5.3% |
 | orchagent | 0.1% | 0.1% | 0.1% | 0.1% |
 
 linkmgrd saves nearly all of its CPU time. At the default interval of 100 ms, VPP shows no
 measurable increase. Shorter intervals raise the load of the main thread, although the new process
 itself takes less than 1% of a CPU at every interval. Most of the growth comes from VPP's main loop,
 which polls instead of sleeping when the next timer is less than 1 ms away. The worker thread always
-polls. Matching and consuming a reply costs it 900 to 1600 clock cycles.
+polls. Checking and consuming a reply costs it 1300 to 2600 clock cycles.
 
 ### 11.3 Detection and Recovery Time
 
@@ -706,18 +741,19 @@ pause.
   takes about 200 ms longer with the offload, because VPP's events wait while syncd programs a batch
   of routes.
 - **A failed peer ToR** is noticed as fast as a failed SoC. When the heartbeats of the peer stopped
-  (12 cuts, 100 / 300 ms, no load), its RX session went `Down` 301 ms (301-303) after the last
-  reply. The SoC was told to set the peer's link to standby after 304 ms (303-306).
+  (12 cuts, 100 / 300 ms, no load), its RX session went `Down` 302 ms (301-305) after the last
+  reply. The SoC was told to set the peer's link to standby after 304 ms (303-312).
 - **Route programming** takes the same time with either prober: 1.8 to 2.6 s to add 10,000 routes
   and 1.7 to 1.9 s to delete them.
 
 A KVM host can also delay packets for longer than a short detection time:
 
-| Interval / detection time | Duration | False state changes |
-| --- | --- | --- |
-| 100 / 300 ms | 600 s | 0 |
-| 10 / 30 ms | 600 s | 0 |
-| 3 / 9 ms | 300 s | 92 |
+| Interval / detection time | Route load | Duration | False state changes |
+| --- | --- | --- | --- |
+| 100 / 300 ms | No | 600 s | 0 |
+| 100 / 300 ms | Yes | 290 s | 0 |
+| 10 / 30 ms | No | 600 s | 0 |
+| 3 / 9 ms | No | 300 s | 92 |
 
 At 3 / 9 ms, two heartbeats were up to 18 ms apart on the wire, twice the detection time. CI should
 therefore use the default interval of 100 ms.
@@ -746,15 +782,15 @@ therefore use the default interval of 100 ms.
 ### 13.1 Unit Tests
 
 The VPP plugin tests run in VPP's `make test` framework in the CI of sonic-platform-vpp. In the
-prototype, `test_sonic_ext_icmp_echo.py` has 12 new cases:
+prototype, `test_sonic_ext_icmp_echo.py` has 13 new cases:
 
 | Area | Checks |
 | --- | --- |
 | Heartbeat | Every field of the frame, the interval, the first heartbeat at once, nothing on a port that is down |
 | State | `UP` on the first reply, `DOWN` after the detection time, one `DOWN` for a session that never gets a reply |
 | Session types | NORMAL and RX session on the same port |
-| Matching | Replies of a session are consumed and not counted as drops. Other cookies, GUIDs, addresses, ICMP types and fragments pass. |
-| Timing | A blocked main thread causes no `DOWN`. An update keeps the state and restarts the detection time. |
+| Matching | Replies of a session are consumed and not counted as drops. Other cookies, GUIDs, addresses, ICMP types and fragments pass. A reply with a wrong length or checksum does not count. |
+| Timing | After VPP was stopped for 2 s, a NORMAL session gets the time back, and an RX session gets only its grace period. An update keeps the state and restarts the detection time. |
 | Management | Error codes, deletion of an interface with sessions, feature off at startup |
 
 The saivpp unit tests run in the CI of sonic-sairedis. In `TestSwitchVppIcmpEcho.cpp`, the prototype
@@ -784,7 +820,11 @@ The prototype has not run on a real two-ToR topology or with the sonic-mgmt suit
 part of the implementation:
 
 - Set `prober_type` to `hardware` for `dualtor-aa-vpp` in `ansible/vtestbed.yaml`. The deployment
-  scripts and the `--prober_type` option of the tests support this value already.
+  scripts and the `--prober_type` option of the tests support this value already, and both get the
+  check of the image ([7.8](#78-capability-and-fallback)).
+- Add a case that expects the hardware prober on an image with the feature: `hardware` in
+  `show mux config` and every session `Up` in `show icmp sessions`. Without it, a fallback to the
+  software prober would go unnoticed.
 - Run the `dualtor-aa-vpp` PR checker suite. The modules that depend most on the link prober are
   `dualtor_io/test_heartbeat_failure.py`, `test_link_drop.py`, `test_tor_failure.py`,
   `test_tor_bgp_failure.py` and `test_normal_op.py`, and `dualtor_mgmt/test_server_failure.py` and
