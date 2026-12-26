@@ -488,7 +488,7 @@ offload, so it can merge ahead of it.
 | The event connection breaks | saivpp reconnects and resyncs all states ([7.7](#77-state-changes-and-resync)) |
 | linkmgrd restarts | It writes its sessions again. The GUIDs come from IP addresses, so the keys stay the same and no old session is left over. |
 | The mux container stops | The sessions stay, so VPP keeps sending heartbeats and the peer ToR sees no failure. `mux.service` sets this ToR's ports to standby, as it does today. |
-| VPP hangs without an exit | This ToR does not notice ([12](#12-restrictions-and-limitations)). The peer ToR misses the heartbeats and asks the SoC to set this ToR's ports to standby. |
+| VPP hangs without an exit | This ToR does not notice ([12](#12-restrictions-and-limitations)). The peer ToR misses the heartbeats and asks the SoCs to set this ToR's links to standby. |
 | VPP exits | The syncd container restarts ([7.12](#712-vpp-exit)) |
 
 On every platform, linkmgrd leaves its sessions in place when it stops, and the dataplane keeps
@@ -610,12 +610,12 @@ follows (attribute names without `SAI_ICMP_ECHO_SESSION_ATTR_`):
 | `RX_PORT` | Null or the same as `PORT` |
 | `SRC_MAC_ADDRESS`, `DST_MAC_ADDRESS` | Required, fixed at create |
 | `SRC_IP_ADDRESS`, `DST_IP_ADDRESS` | Required, IPv4 only |
-| `IPHDR_VERSION` | Stored, without effect. The IP addresses decide the version. |
+| `IPHDR_VERSION` | Required, must be 4, fixed at create. orchagent derives it from the source address. |
 | `GUID`, `COOKIE` | Required |
 | `TX_INTERVAL` | Create and set. 0 for an RX session, otherwise at least 1000 µs. |
 | `RX_INTERVAL` | Create and set, at least 1000 µs |
 | `TOS`, `TTL` | Create and set |
-| `STATS_COUNT_MODE` | Stored, without effect. VPP always counts packets. |
+| `STATS_COUNT_MODE` | Stored, without effect. The statistics of a session are packet counts in every mode. |
 | `SELECTIVE_COUNTER_LIST` | Reported as not implemented |
 | `SET_NEXT_HOP_GROUP_SWITCHOVER` | Must be `false` |
 | `STATE` | Read-only, the last state that VPP reported |
@@ -842,7 +842,7 @@ These cases passed on the KVM DUT of [11](#11-memory-and-performance):
 | All ports set to standby, then to auto | Sessions `Up` in standby, all ports active again after the change to auto |
 | Link of one port down, then up | Both sessions `Down` and the port `unhealthy`, then `Up` and `healthy` |
 | Peer ToR stops | RX session `Down`, the SoC sets the peer's link to standby, own session stays `Up` ([11.3](#113-detection-and-recovery-time)) |
-| linkmgrd restart, once with and once without replies from the SoCs | All ports `healthy`, or all `unhealthy` and in standby, as before the restart. 48 sessions, none left over in VPP |
+| linkmgrd restart, with and without replies from the SoCs | All ports `healthy`, or all `unhealthy` and in standby, as before the restart. 48 sessions, none left over in VPP |
 | Mux container stopped, sessions deleted from APPL_DB, mux container started | All ports in standby, then no heartbeats on any port, then all ports active again |
 | Session counters read every second for 9 minutes | Correct counts, constant memory in syncd |
 | `icmp-echo` turned off | Capability `false`, software prober on 24 of 24 ports, all `healthy` |
