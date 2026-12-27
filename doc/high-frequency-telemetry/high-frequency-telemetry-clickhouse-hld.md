@@ -25,6 +25,7 @@
   - [5.4. Query times](#54-query-times)
   - [5.5. History and disk space](#55-history-and-disk-space)
   - [5.6. Server hardware](#56-server-hardware)
+  - [5.7. Several switches on one server](#57-several-switches-on-one-server)
 - [6. Test plan](#6-test-plan)
   - [6.1. Test architecture](#61-test-architecture)
   - [6.2. Parameters](#62-parameters)
@@ -40,6 +41,7 @@
 | 0.1 | 2026-12-24 | Ze Gan | Initial version    |
 | 0.2 | 2026-12-26 | Ze Gan | New structure. Added the control plane, results with concurrent queries, and the test plan |
 | 0.3 | 2026-12-27 | Ze Gan | One server without a replica for each switch. 72 hours of history, also for the summaries. Smaller values on disk |
+| 0.4 | 2026-12-27 | Ze Gan | Several switches can share a server. Every switch has a unique name, which is stored only once |
 
 ## Definitions/Abbreviations <!-- omit in toc -->
 
@@ -52,6 +54,7 @@
 | Sample   | The values of all counters of a template at one sampling time |
 | Layout   | The list of counters in a template, as the database stores it |
 | Block    | The samples of one template in one INSERT, about 300 of them at full load |
+| Run      | One start of `countersyncd`. The tables have its ID, `run_id` |
 | RTT      | Round-trip time between the switch and the server |
 | PTF      | Packet Test Framework. In a testbed of sonic-mgmt, its container is connected to the ports of the switch |
 
@@ -69,6 +72,7 @@ One switch with 512 ports samples its counters every 100 µs. How many counters 
 | R4  | **History.** Every value of the last 72 hours is available, compressed without loss. The server deletes older ones by itself |
 | R5  | **Always enabled.** The export runs all the time, and queries do not slow it down |
 | R6  | **Security.** Protect the credentials of the export, and the values on the network and on the server |
+| R7  | **Several switches.** One database can have the values of many switches. Users can list these switches, and select values by their names |
 
 **Counters per port.** 140 million values per second are 14,000 values in every interval of 100 µs. Divided by 512 ports, this is 27.3 counters per port:
 
@@ -82,7 +86,7 @@ So the requirement is about 27 counters of every port at every sampling time. Fo
 
 ## 2. Architecture
 
-The control plane deploys the export and configures it. The data plane moves the values from the ASIC to the database. Every switch has its own server, because a switch at full load needs all of it, see [Server hardware](#56-server-hardware). The servers have no replicas: if one fails, its history is lost, and the values of its switch are dropped until it works again.
+The control plane deploys the export and configures it. The data plane moves the values from the ASIC to the database. A switch at full load needs a whole server. Switches with fewer counters can share one, see [Several switches](#57-several-switches-on-one-server). The servers have no replicas: if one fails, its history is lost, and the values of its switches are dropped until it works again.
 
 ```mermaid
 flowchart TB
@@ -96,7 +100,7 @@ flowchart TB
             direction LR
             asic["ASIC"] --> module["Kernel module"] == "netlink<br/>socket" ==> countersyncd("countersyncd<br/>in the hft container")
         end
-        subgraph server ["Server of this switch"]
+        subgraph server ["Server of one or more switches"]
             clickhouse[("ClickHouse")]
         end
         switch == "HTTPS" ==> server
@@ -119,10 +123,10 @@ The ConfigMap and the Secret are immutable. A change gets a new object with the 
 
 #### 2.1.1. Deployment
 
-1. Set up a server for each switch. Its name in the DNS starts with the name of the switch, for example `switch-1.clickhouse.example`. Enable [HTTPS](#42-clickhouse) with a certificate for this name, and create the [tables](#32-definition) and an account for the switch:
+1. Set up the servers. In the DNS, every switch has a name for its server, for example `switch-1.clickhouse.example`. If switches share a server, their names have the same address. Enable [HTTPS](#42-clickhouse) with a certificate for all names of the server. Create the [tables](#32-definition), and an account that can only log in from the switches of this server:
 
     ```sql
-    CREATE USER countersyncd IDENTIFIED BY '<password>' HOST IP '<address of the switch>';
+    CREATE USER countersyncd IDENTIFIED BY '<password>' HOST IP '<address or network of the switches>';
     GRANT INSERT ON hft.layouts TO countersyncd;
     GRANT INSERT ON hft.samples TO countersyncd;
     ```
@@ -221,7 +225,8 @@ spec:
 
 </details>
 
-- **Address of the server.** Kubernetes replaces `$(SWITCH)` in the manifest with the name of the node, which is the host name of the switch in lower case. A new switch only needs its server and the name in the DNS. A wrong entry in the DNS cannot send values to the server of another switch, because the certificate does not match.
+- **Address of the server.** Kubernetes replaces `$(SWITCH)` in the manifest with the name of the node, which is the host name of the switch in lower case. A new switch only needs a server and the name in the DNS. A wrong entry in the DNS cannot send values to another server, because its certificate does not have the name of this switch. A certificate for `*.clickhouse.example` is easier to manage, but does not protect from this.
+- **Name of the switch.** The tables have the host name. SONiC first calls every switch `sonic`, so `countersyncd` adds the MAC address to this name, for example `sonic-525400abcdef`. In a cluster, all host names are different anyway. If switches of several clusters share a server, their names also have to be different.
 - **Choice of the switches.** SONiC adds the labels `hwsku`, `deployment_type` and `sonic_version` every time it joins. A label that is added by hand gets lost when the switch restarts, because SONiC then deletes its node and joins again. To choose a single switch, use `kubernetes.io/hostname`.
 - **Feature `hft` of SONiC.** It has to stay disabled, which is its default. Otherwise SONiC also starts the container of its own image. This also happens with `config feature owner hft kube`, see [sonic-buildimage#31965](https://github.com/sonic-net/sonic-buildimage/issues/31965). If the feature has been enabled since the last restart of the switch, disable it, and run `sonic-db-cli STATE_DB HDEL "FEATURE|hft" system_state` before the deployment. With this field, a container of Kubernetes never starts `countersyncd`.
 - **Group 400.** This is the group `redis` of SONiC, which `countersyncd` needs to read STATE_DB. Older images have another number. On the switch, `stat -c %g /var/run/redis/redis.sock` shows it.
@@ -232,13 +237,13 @@ spec:
 | What | Protection |
 | ---- | ---------- |
 | Values on the network | `countersyncd` only accepts HTTPS. It checks the certificate of the server with the CA certificate, and sends nothing if the check fails |
-| Values on the server | The account of the switch can add values, but not read, change or delete them. It can only log in from the address of the switch. Users have [their own account](#42-clickhouse), which can only read |
+| Values on the server | The account of the switch can add values, but not read, change or delete them. It can only log in from the addresses of the switches. Users have [their own account](#42-clickhouse), which can only read |
 | Password on the switch | A file that only root can read, in memory and not on a disk. The password is not in the command line, the environment or the log of the container, and not in the archive of `show techsupport` |
 | Password in the cluster | [Encrypt Secrets at rest](https://kubernetes.io/docs/tasks/administer-cluster/encrypt-data/). Without this, they are readable in the files of etcd. Only administrators may read the Secrets of this namespace |
 | Certificate of a switch | A switch joins the cluster with the certificate `/etc/sonic/credentials/restapiserver.crt`. It should only have the rights below, and not those of an administrator. Then root on a switch can only read the Secret of its own container |
 | Container | It only has the capability `NET_ADMIN`, which the netlink socket needs. It gets no Kubernetes token and opens no port |
 
-If someone steals the password from a switch, it can only be used to add values, and only from the address of a switch to its own server.
+If someone steals the password from a switch, it can only be used to add values, and only from the address of a switch to its own server. Switches that share a server also share the account, and every switch sends its name itself. So root on one of them could add values under the name of another one. If this matters, give them different servers.
 
 <details>
 <summary>Rights of a switch in the cluster</summary>
@@ -291,7 +296,7 @@ flowchart TB
         module["Kernel module"] -- "IPFIX" --> socket["Netlink socket<br/>256 MiB"] --> countersyncd
         subgraph countersyncd ["countersyncd"]
             direction LR
-            decode("Receive<br/>and decode") --> collect("Collect<br/>32 MiB or 100 ms") --> encode("Encode and<br/>compress") --> send("Send<br/>up to 128 at once")
+            decode("Receive<br/>and decode") --> collect("Collect<br/>32 MiB or 1 s") --> encode("Encode and<br/>compress") --> send("Send<br/>up to 128 at once")
         end
     end
     switch == "HTTPS" ==> server[("ClickHouse")]
@@ -299,11 +304,11 @@ flowchart TB
 
 1. **Kernel module.** The module of the ASIC vendor receives the samples as IPFIX records, and sends them through a generic netlink socket. It is part of the HFT HLD.
 2. **Receive and decode.** `countersyncd` reads the messages, and decodes each counter to a 64-bit number.
-3. **Collect.** It collects 32 MiB of values, or the values of 100 ms if these are less. At 140 million values per second, this takes 30 ms and results in 33 INSERTs per second.
+3. **Collect.** It collects 32 MiB of values, or the values of 1 s if these are less. At 140 million values per second, this takes 30 ms and results in 33 INSERTs per second. A switch with less than 4 million values per second sends one INSERT per second.
 4. **Encode and compress.** All samples of a template become one block. It has the sampling time of each sample, a base for each counter, and a 32-bit offset for each value. The server adds both numbers again, so the values stay exact. If an offset does not fit into 32 bits, a new block starts. Zstd compresses the blocks.
 5. **Send.** Each INSERT is one HTTPS request. The server replies when all tables have the data. Up to 128 INSERTs are in flight at the same time, which is enough for an RTT of 200 ms.
 
-`countersyncd` only sends the names of the counters once per template, before its first values. The existing outputs, such as COUNTERS_DB and OpenTelemetry, work as before.
+`countersyncd` only sends the names of the switch and of the counters once per template, before its first values. The existing outputs, such as COUNTERS_DB and OpenTelemetry, work as before.
 
 #### 2.2.1. No loss
 
@@ -323,7 +328,7 @@ Values are only lost in these cases, and the log shows each of them:
 | The server is slow for a longer time, and the kernel drops messages | `Netlink receive buffer full (ENOBUFS)` |
 | The server cannot be reached, or its disk is full | The number of dropped values, `discarded_points` |
 | An INSERT fails, for example after the timeout of 45 s. It is not repeated, because the server may already have stored it | An error, and `unacked_points` does not return to 0 |
-| `countersyncd` crashes, or does not run, for example during an update | A new `run_id` |
+| `countersyncd` does not run, for example during an update. A crash also loses the values that it has not sent yet, usually those of the last second | A new `run_id` |
 
 A power failure of the server can also lose the last seconds, unless `fsync` is enabled, see [ClickHouse](#42-clickhouse).
 
@@ -343,17 +348,17 @@ A power failure of the server can also lose the last seconds, unless `fsync` is 
 
 | Table | One row is | Kept for | Bytes per value |
 | ----- | ---------- | -------- | --------------: |
-| `layouts` | A template: the names of its counters | always | negligible |
+| `layouts` | A template: the names of its switch and of its counters | always | negligible |
 | `samples` | A block as it arrives | not stored | 0 |
 | `curves` | The values of one counter in a block | 72 hours | 0.50 |
 | `times` | The sampling times of a block | 72 hours | 0.001 |
 | `summaries` | The first, last and highest value and the largest increase of one counter in a block | 72 hours | 0.025 |
 
-For example, a template has two counters, and a block has three samples. `layouts` has the names of the counters (shortened):
+For example, a template has two counters, and a block has three samples. `layouts` has the names of the switch and of the counters (shortened):
 
-| `layout_id` | `fields` |
-| ----------- | -------- |
-| 1 | (Ethernet0, SAI_PORT_STAT_IF_IN_OCTETS), (Ethernet8, SAI_PORT_STAT_IF_IN_OCTETS) |
+| `source` | `layout_id` | `fields` |
+| -------- | ----------- | -------- |
+| switch-1 | 1 | (Ethernet0, SAI_PORT_STAT_IF_IN_OCTETS), (Ethernet8, SAI_PORT_STAT_IF_IN_OCTETS) |
 
 `samples` receives one row for the block. The server has added the bases and offsets, so `counters` has the values, one list per sample:
 
@@ -381,11 +386,21 @@ and one row per counter in `summaries`, with the same `first_ns` and `last_ns`:
 | 1 | 1 | 10 | 35 | 20 | 35 |
 | 1 | 2 | 5 | 6 | 1 | 6 |
 
-All tables also have the columns `source`, which is the switch, and `run_id`, which is new for every start of `countersyncd`. Together with `layout_id`, they identify the layout.
+All tables also have the column `run_id`, which is new for every start of `countersyncd`. Together with `layout_id`, it identifies the layout. Only `layouts` has the name of the switch, so it is sent and stored once, and not with every value. This is how to select a switch without the [views](#33-queries):
+
+```sql
+SELECT count() FROM hft.curves WHERE run_id IN (SELECT run_id FROM hft.layouts WHERE source = 'switch-1');
+```
 
 ### 3.2. Definition
 
-These statements and the [views for queries](#33-queries) are the file `crates/countersyncd/src/actor/clickhouse/tables.sql` of sonic-swss. It was tested with ClickHouse 26.8:
+These statements and the [views for queries](#33-queries) are the file `crates/countersyncd/clickhouse/tables.sql` of sonic-swss. The image of the `hft` container also has it, so a switch can always provide the tables that match its `countersyncd`:
+
+```sh
+docker run --rm --entrypoint cat docker-hft:latest /usr/share/swss/clickhouse/tables.sql
+```
+
+On the server, these commands create the tables. They were tested with ClickHouse 26.8:
 
 ```sh
 clickhouse-client --query "CREATE DATABASE hft"
@@ -396,7 +411,7 @@ clickhouse-client --database hft --queries-file tables.sql
 CREATE TABLE layouts
 (
     source String,
-    run_id String,
+    run_id UUID,
     layout_id UInt64,
     fields Array(Tuple(object_name String, type_name String, stat_name String, type_id UInt32, stat_id UInt32))
 )
@@ -405,8 +420,7 @@ ORDER BY (source, run_id, layout_id);
 
 CREATE TABLE times
 (
-    source String,
-    run_id String,
+    run_id UUID,
     layout_id UInt64,
     block_no UInt64 CODEC(Delta(8), ZSTD(1)),
     first_ns UInt64 CODEC(Delta(8), ZSTD(1)),
@@ -416,7 +430,7 @@ CREATE TABLE times
 )
 ENGINE = MergeTree
 PARTITION BY toStartOfHour(toDateTime(intDiv(last_ns, 1000000000), 'UTC'))
-ORDER BY (source, run_id, layout_id, first_ns)
+ORDER BY (run_id, layout_id, first_ns)
 TTL received + INTERVAL 3 DAY
 SETTINGS ttl_only_drop_parts = 1, merge_with_ttl_timeout = 600, min_free_disk_bytes_to_perform_insert = 10737418240,
     min_bytes_for_wide_part = 536870912, index_granularity_bytes = 1048576, use_primary_key_cache = 1,
@@ -424,8 +438,7 @@ SETTINGS ttl_only_drop_parts = 1, merge_with_ttl_timeout = 600, min_free_disk_by
 
 CREATE TABLE curves
 (
-    source String,
-    run_id String,
+    run_id UUID,
     layout_id UInt64,
     field_position UInt32,
     block_no UInt64 CODEC(Delta(8), ZSTD(1)),
@@ -436,7 +449,7 @@ CREATE TABLE curves
 )
 ENGINE = MergeTree
 PARTITION BY toStartOfHour(toDateTime(intDiv(first_ns, 1000000000), 'UTC'))
-ORDER BY (source, run_id, layout_id, field_position, first_ns)
+ORDER BY (run_id, layout_id, field_position, first_ns)
 TTL received + INTERVAL 3 DAY
 SETTINGS
     ttl_only_drop_parts = 1, merge_with_ttl_timeout = 600,
@@ -447,8 +460,7 @@ SETTINGS
 
 CREATE TABLE summaries
 (
-    source String,
-    run_id String,
+    run_id UUID,
     layout_id UInt64,
     field_position UInt32,
     first_ns UInt64 CODEC(Delta(8), ZSTD(1)),
@@ -461,7 +473,7 @@ CREATE TABLE summaries
 )
 ENGINE = MergeTree
 PARTITION BY toStartOfHour(toDateTime(intDiv(first_ns, 1000000000), 'UTC'))
-ORDER BY (source, run_id, layout_id, field_position, first_ns)
+ORDER BY (run_id, layout_id, field_position, first_ns)
 TTL received + INTERVAL 3 DAY
 SETTINGS ttl_only_drop_parts = 1, merge_with_ttl_timeout = 600, min_free_disk_bytes_to_perform_insert = 10737418240,
     merge_selector_base = 12, max_bytes_to_merge_at_max_space_in_pool = 4294967296,
@@ -469,8 +481,7 @@ SETTINGS ttl_only_drop_parts = 1, merge_with_ttl_timeout = 600, min_free_disk_by
 
 CREATE TABLE samples
 (
-    source String,
-    run_id String,
+    run_id UUID,
     block_no UInt64,
     layout_id UInt64,
     timestamps_ns Array(UInt64),
@@ -482,13 +493,13 @@ ENGINE = Null;
 
 CREATE MATERIALIZED VIEW samples_to_times TO times
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-SELECT source, run_id, layout_id, block_no, timestamps_ns[1] AS first_ns, timestamps_ns[-1] AS last_ns, timestamps_ns
+SELECT run_id, layout_id, block_no, timestamps_ns[1] AS first_ns, timestamps_ns[-1] AS last_ns, timestamps_ns
 FROM samples;
 
 CREATE MATERIALIZED VIEW samples_to_curves TO curves
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT
-    source, run_id, layout_id, position AS field_position, block_no,
+    run_id, layout_id, position AS field_position, block_no,
     timestamps_ns[1] AS first_ns, timestamps_ns[-1] AS last_ns, curve AS values
 FROM samples
 ARRAY JOIN arrayTranspose(counters) AS curve, arrayEnumerate(counters[1]) AS position;
@@ -496,7 +507,7 @@ ARRAY JOIN arrayTranspose(counters) AS curve, arrayEnumerate(counters[1]) AS pos
 CREATE MATERIALIZED VIEW curves_to_summaries TO summaries
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT
-    source, run_id, layout_id, field_position, first_ns, last_ns, values[1] AS first_value, values[-1] AS last_value,
+    run_id, layout_id, field_position, first_ns, last_ns, values[1] AS first_value, values[-1] AS last_value,
     arrayMax(arrayDifference(values)) AS largest_increase, arrayMax(values) AS highest_value, received
 FROM curves;
 ```
@@ -504,6 +515,7 @@ FROM curves;
 | Decision | Reason |
 | -------- | ------ |
 | One row per counter and block | A query only reads the counters that it asks for. An overview of 64 counters for 10 s reads 14 MB instead of 2.7 GB. The values take 0.5 instead of 2.0 bytes, because similar numbers are next to each other |
+| Names of the switch and of the counters in their own table | They are sent and stored once. A query finds its counters there, and then only reads their rows, whether they are from one or from many switches |
 | Sampling times in their own table | All counters of a template have the same sampling times, but each template has its own. One copy per block is exact and takes almost no space |
 | `Delta`, `T64` and `ZSTD(1)` for the values | Neighboring values of a counter are similar. `Delta` stores the increases, and `T64` cuts the high bits that they do not use. With `T64`, the values take 11% less space, and the INSERTs 6% less CPU time |
 | Summaries in their own table | Queries for long ranges only read them. They can also be kept longer than the values |
@@ -517,56 +529,77 @@ FROM curves;
 
 ### 3.3. Queries
 
-Two views hide the tables. Both take the switch, a list of objects, a list of statistics and a range of time in the last 72 hours. The counters can belong to different templates.
+Three views hide the tables. `switches` lists the switches. The other two take a list of switches, a list of objects, a list of statistics and a range of time in the last 72 hours. The counters can belong to different switches and templates.
 
 | View | Result |
 | ---- | ------ |
-| `series` | Every value: `object_name`, `stat_name`, `timestamp_ns`, `value` |
-| `overview` | One row per counter and time step: `object_name`, `stat_name`, `step_start_ns`, `per_second`, `largest_increase`, `highest_value` |
+| `switches` | One row per switch: `source`, which is its name, and the times of its `oldest` and `newest` value |
+| `series` | Every value: `source`, `object_name`, `stat_name`, `timestamp_ns`, `value` |
+| `overview` | One row per counter and time step: `source`, `object_name`, `stat_name`, `step_start_ns`, `per_second`, `largest_increase`, `highest_value` |
 
 ```sql
+-- All switches of this server
+SELECT * FROM hft.switches;
+
 -- Every value of two ports for one second
 SELECT * FROM hft.series(
-    src = 'switch-1', objects = ['Ethernet0', 'Ethernet8'], stats = ['SAI_PORT_STAT_IF_IN_OCTETS'],
+    sources = ['switch-1'], objects = ['Ethernet0', 'Ethernet8'], stats = ['SAI_PORT_STAT_IF_IN_OCTETS'],
     from_ns = 1798070400000000000, to_ns = 1798070401000000000);
 
--- The same ports for ten minutes, in steps of one second
+-- The same ports of two switches for ten minutes, in steps of ten seconds
 SELECT * FROM hft.overview(
-    src = 'switch-1', objects = ['Ethernet0', 'Ethernet8'], stats = ['SAI_PORT_STAT_IF_IN_OCTETS'],
-    from_ns = 1798070400000000000, to_ns = 1798071000000000000, step_ns = 1000000000);
+    sources = ['switch-1', 'switch-2'], objects = ['Ethernet0', 'Ethernet8'], stats = ['SAI_PORT_STAT_IF_IN_OCTETS'],
+    from_ns = 1798070400000000000, to_ns = 1798071000000000000, step_ns = 10000000000);
 ```
 
-`per_second` is the average increase in the step. `largest_increase` is the largest one from a sample to the next, so it still shows bursts that the average hides. Steps should be 1 s or longer. A usual way to work is to find the interesting time with `overview`, and then to read every value around it with `series`.
+To query all switches at once, use `sources = (SELECT groupArray(source) FROM hft.switches)`.
+
+`per_second` is the average increase in the step. `largest_increase` is the largest one from a sample to the next, so it still shows bursts that the average hides. A usual way to work is to find the interesting time with `overview`, and then to read every value around it with `series`.
+
+A block counts for the step in which it starts, so a step should be much longer than a block. At full load, a block has the values of 30 ms, and steps can be as short as 1 s. A switch that sends one INSERT per second needs steps of 10 s or more. In a test, the rate then differed by at most 1.4% from the exact one, and by up to 19% with steps of 1 s.
 
 <details>
-<summary>Definition of both views</summary>
+<summary>Definition of the views</summary>
 
 ```sql
+CREATE VIEW switches AS
+SELECT source, fromUnixTimestamp64Nano(toInt64(min(oldest_ns)), 'UTC') AS oldest,
+    fromUnixTimestamp64Nano(toInt64(max(newest_ns)), 'UTC') AS newest
+FROM
+(
+    SELECT run_id, min(first_ns) AS oldest_ns, max(last_ns) AS newest_ns
+    FROM times
+    GROUP BY run_id
+) AS runs
+INNER JOIN (SELECT DISTINCT source, run_id FROM layouts) AS names USING (run_id)
+GROUP BY source
+ORDER BY source;
+
 CREATE VIEW series AS
 WITH
     wanted AS
     (
-        SELECT run_id, layout_id, toUInt32(position) AS field_position,
+        SELECT source, run_id, layout_id, toUInt32(position) AS field_position,
             field.object_name AS object_name, field.stat_name AS stat_name
         FROM layouts
         ARRAY JOIN fields AS field, arrayEnumerate(fields) AS position
-        WHERE source = {src:String} AND field.object_name IN {objects:Array(String)}
+        -- IN would fail for an empty list, because `source` is a column of the key.
+        WHERE has({sources:Array(String)}, source) AND field.object_name IN {objects:Array(String)}
             AND field.stat_name IN {stats:Array(String)}
     ),
     blocks AS
     (
         SELECT run_id, layout_id, block_no, first_ns, timestamps_ns
         FROM times
-        WHERE source = {src:String} AND (run_id, layout_id) IN (SELECT run_id, layout_id FROM wanted)
+        WHERE (run_id, layout_id) IN (SELECT run_id, layout_id FROM wanted)
             AND first_ns <= {to_ns:UInt64} AND last_ns >= {from_ns:UInt64}
     )
-SELECT object_name, stat_name, timestamp_ns, value
+SELECT source, object_name, stat_name, timestamp_ns, value
 FROM
 (
     SELECT run_id, layout_id, field_position, block_no, values
     FROM curves
-    WHERE source = {src:String}
-        AND (run_id, layout_id, field_position) IN (SELECT run_id, layout_id, field_position FROM wanted)
+    WHERE (run_id, layout_id, field_position) IN (SELECT run_id, layout_id, field_position FROM wanted)
         -- The first of these blocks may start before the range. Without this, ClickHouse would read all older ones.
         AND first_ns >= (SELECT if(count() > 0, min(first_ns), {to_ns:UInt64} + 1) FROM blocks)
         AND first_ns <= {to_ns:UInt64} AND last_ns >= {from_ns:UInt64}
@@ -579,39 +612,41 @@ WHERE timestamp_ns BETWEEN {from_ns:UInt64} AND {to_ns:UInt64};
 CREATE VIEW overview AS
 WITH wanted AS
 (
-    SELECT run_id, layout_id, toUInt32(position) AS field_position,
+    SELECT source, run_id, layout_id, toUInt32(position) AS field_position,
         field.object_name AS object_name, field.stat_name AS stat_name
     FROM layouts
     ARRAY JOIN fields AS field, arrayEnumerate(fields) AS position
-    WHERE source = {src:String} AND field.object_name IN {objects:Array(String)}
+    WHERE has({sources:Array(String)}, source) AND field.object_name IN {objects:Array(String)}
         AND field.stat_name IN {stats:Array(String)}
 )
-SELECT object_name, stat_name, step_start_ns, per_second, largest_increase, highest_value
+SELECT source, object_name, stat_name, step_start_ns, sum(increase) * 1e9 / sum(duration_ns) AS per_second,
+    max(steps.largest_increase) AS largest_increase, max(steps.highest_value) AS highest_value
 FROM
 (
     SELECT run_id, layout_id, field_position,
         intDiv(first_ns, {step_ns:UInt64}) * {step_ns:UInt64} AS step_start_ns,
-        toInt64(argMax(last_value, last_ns) - argMin(first_value, first_ns)) * 1e9
-            / (max(last_ns) - min(first_ns)) AS per_second,
+        toInt64(argMax(last_value, last_ns) - argMin(first_value, first_ns)) AS increase,
+        max(last_ns) - min(first_ns) AS duration_ns,
         max(summaries.largest_increase) AS largest_increase,
         max(summaries.highest_value) AS highest_value
     FROM summaries
-    WHERE source = {src:String}
-        -- Comparing names and numbers separately is faster. It can also match counters of another run with the same
-        -- layout_id, which the JOIN below removes.
-        AND run_id IN (SELECT run_id FROM wanted)
+    WHERE
+        -- Comparing the run and the numbers separately is faster. It can also match counters of another run with the
+        -- same layout_id, which the JOIN below removes.
+        run_id IN (SELECT run_id FROM wanted)
         AND (layout_id, field_position) IN (SELECT layout_id, field_position FROM wanted)
         AND first_ns >=
         (
             SELECT if(count() > 0, min(first_ns), {to_ns:UInt64} + 1)
             FROM times
-            WHERE source = {src:String} AND (run_id, layout_id) IN (SELECT run_id, layout_id FROM wanted)
+            WHERE (run_id, layout_id) IN (SELECT run_id, layout_id FROM wanted)
                 AND first_ns <= {to_ns:UInt64} AND last_ns >= {from_ns:UInt64}
         )
         AND first_ns <= {to_ns:UInt64} AND last_ns >= {from_ns:UInt64}
     GROUP BY run_id, layout_id, field_position, step_start_ns
 ) AS steps
-INNER JOIN wanted USING (run_id, layout_id, field_position);
+INNER JOIN wanted USING (run_id, layout_id, field_position)
+GROUP BY source, object_name, stat_name, step_start_ns;
 ```
 
 </details>
@@ -631,12 +666,12 @@ Only the first two options are required. All of them can be set in the ConfigMap
 | `--clickhouse-password-file` | | | File with the **password** |
 | `--clickhouse-ca-file` | | PEM file | **CA certificate**, in addition to those of the system |
 | `--clickhouse-batch-bytes` | 32 MiB | 1 to 256 MiB | **Batch size**: values per INSERT, 8 bytes each |
-| `--clickhouse-flush-ms` | 100 | 1 to 5,000 | Longest time in ms to collect a batch |
+| `--clickhouse-flush-ms` | 1,000 | 1 to 5,000 | Longest time in ms to collect a batch. A server for [several switches](#57-several-switches-on-one-server) needs a long time, because small INSERTs cost almost as much as large ones |
 | `--clickhouse-in-flight` | 128 | 1 to 256 | **Parallel connections**: limit of INSERTs at the same time, each on its own connection. A near server only gets about 10 |
 | `--clickhouse-zstd-level` | −14 | −131,072 to 22 | **Compression level** of Zstd, which is the only method. Lower is faster, higher is smaller |
 | `--clickhouse-request-timeout-seconds` | 45 | 1 to 900 | Timeout of an INSERT |
 | `--clickhouse-transport-error-policy` | `stop` | `stop`, `drop-and-reconnect` | What to do when the server cannot be reached, is overloaded or has a full disk: end, or drop values and try again. Use `drop-and-reconnect` for permanent operation |
-| `--clickhouse-source` | host name | | Name of the switch in the tables. With several ASICs, each `countersyncd` needs its own |
+| `--clickhouse-source` | host name | | Name of the switch in `layouts`. The MAC address is added to `sonic`, the first host name of every switch. With several ASICs, each `countersyncd` needs its own name |
 | `--clickhouse-database`, `--clickhouse-table`, `--clickhouse-layout-table` | `hft`, `samples`, `layouts` | | Where to insert |
 | `--clickhouse-report-seconds` | 60 | 1 to 3,600 | Interval of the log message with the numbers of stored and dropped values |
 | `--netlink-rcvbuf` | 128 MiB | | Buffer of the netlink socket, for all outputs. Linux doubles it |
@@ -824,7 +859,7 @@ The history decides the size of the disk. It should be at most 80% full:
 
 ### 5.6. Server hardware
 
-Every switch has its own server. At full load, the switch needs this one:
+A switch at full load needs this server for itself:
 
 |                     | Typical | Worst case |
 | ------------------- | ------- | ---------- |
@@ -838,6 +873,41 @@ Every switch has its own server. At full load, the switch needs this one:
 - **RAID.** The export continues when a disk fails. It does not replace a replica: without the server, the history is lost.
 - **Fewer counters.** Everything except the memory grows with the number of values per second. For every 1,000 counters of 100 µs, the server needs 1.1 CPU threads for the INSERTs, 1.4 TB for 72 hours, 24 MB/s of disk writes, and 0.12 Gbit/s.
 - **Other programs.** Do not share the server with other heavy loads. ClickHouse needed 37% more CPU time when another program filled the L3 cache, and 28% more when it used up the memory bandwidth.
+
+### 5.7. Several switches on one server
+
+Switches with fewer counters can share a server. For the INSERTs of all these switches together, it needs about:
+
+|                                    | CPU          | Disk writes | Network   |
+| ---------------------------------- | -----------: | ----------: | --------: |
+| For each million values per second | 0.11 threads |    2.4 MB/s | 12 Mbit/s |
+| For each INSERT per second         | 0.03 threads |    0.6 MB/s |           |
+
+A switch with less than 4 million values per second sends one INSERT per second. The server of setup B stored the generated values of 30 and of 100 switches:
+
+|                                        |       30 switches |       100 switches |
+| -------------------------------------- | ----------------: | -----------------: |
+| Counters of each switch                | 1,536, every 1 ms | 1,536, every 10 ms |
+| Values stored per second, together     |      45.6 million |       15.2 million |
+| INSERTs per second, together           |                30 |                 99 |
+| INSERT confirmed after, median and 99% |   0.07 and 0.13 s |    0.02 and 0.05 s |
+| CPU, of 15 threads                     |               5.7 |                4.6 |
+| Memory of ClickHouse, highest          |            2.2 GB |             1.6 GB |
+| Disk writes                            |           98 MB/s |            88 MB/s |
+
+- **Few INSERTs.** Every INSERT creates new files that the server has to merge, even if it only has a few values. So `countersyncd` collects the values of up to 1 s. When each of the 30 switches sent ten INSERTs per second instead, the merges fell behind. After 90 s, `summaries` had 3,000 files, and the server refused 6% of the INSERTs.
+- **Disk space.** A value takes more space if its counter is sampled less often. It then differs more often from the one before, and a row has fewer values. To measure this, only every 10th or 100th sample of the [recordings](#55-history-and-disk-space) was kept. Bytes per value:
+
+    | Sampling interval | Typical | Worst case |
+    | ----------------- | ------: | ---------: |
+    | 100 µs            |    0.53 |       1.07 |
+    | 1 ms              |    0.81 |       1.55 |
+    | 10 ms             |    1.27 |       2.19 |
+
+- **Fast ports.** A port with 800 Gbit/s leaves the range of the 32-bit offsets after 40 ms, so the values of 1 s become 25 blocks. If all ports are always this busy, the INSERTs take up to 2.5 times the CPU time, and a value takes 2.5 bytes at 1 ms and 5.2 bytes at 10 ms. This was measured with generated values. The recorded ports had up to 97 Gbit/s, and their INSERTs had 1.1 to 1.5 blocks on average.
+- **Queries.** With `overview`, one query for ten of the 30 switches took 0.05 to 0.13 s, and ten queries for one switch each took 0.3 to 0.6 s. With `series`, this was 0.1 to 1.1 s and 0.4 to 1.4 s. The queries had 8 to 512 counters of each switch, and no INSERTs arrived at the same time. `switches` took 1.4 s with three days of 100 switches that have ten templates each, with 4 CPU threads.
+- **Shared history.** All switches of a database keep their values for the same time. If they need different times, use one database for each, with `--clickhouse-database`.
+- **Shared failures.** If the server fails or its disk is full, this affects all of its switches.
 
 ## 6. Test plan
 
@@ -872,7 +942,7 @@ flowchart TB
 | Setup | System under test | Used for |
 | ----- | ----------------- | -------- |
 | A. Testbed | The export of one switch, from the deployment to the stored values | Functional tests, and the performance of the export |
-| B. Database server | ClickHouse with `tables.sql` on a disk | The performance of INSERTs and queries at the same time, compression, disks, and the functional tests F6 to F8 |
+| B. Database server | ClickHouse with `tables.sql` on a disk | The performance of INSERTs and queries at the same time, several switches, compression, disks, and the functional tests F6 to F8 and F29 |
 
 **Setup A** is a standard testbed of sonic-mgmt, with a virtual or a real switch. Everything else runs on its test server:
 
@@ -890,7 +960,7 @@ Only the tests use minikube and the PTF container. The manifest, the commands, t
 | --------- | ------------------- | -------------- | -------------- |
 | Switch | Virtual, with 6 CPU threads and 8 GB of memory | P1 to P3: real, with 16 CPU threads. P4: a development machine. P5: virtual | None |
 | ClickHouse | In the PTF container | P1 to P3: on the test server, with the values in memory. P4 and P5: in the PTF container | On a disk that writes at most 167 MB/s, with 15 CPU threads at 3.4 GHz and 32 GiB of memory. This is about a third of the recommended server |
-| Tables | `tables.sql` | P1 to P3: an earlier version, which takes the same INSERTs. P4 and P5: only the number and the sums of each counter | `tables.sql` |
+| Tables | `tables.sql` | P1 to P3: an earlier version. P4 and P5: only the number and the sums of each counter | `tables.sql` |
 | Options | Defaults, and those of the manifest | Defaults | INSERTs of 4.5 million values, about the same size as with the defaults |
 | Counters | 14,004 in 4 templates | 14,004 in 4 templates | 15,072 in 10 templates |
 | Values per second | 7 million | P1 to P4: up to 150.5 million, which is 7% above the requirement. P5: 56 million | 46.7 million, a third of the requirement |
@@ -901,6 +971,8 @@ Only the tests use minikube and the PTF container. The manifest, the commands, t
 | Users | None | None | 0, 1, 4 or 16. Each sends the next query as soon as the last one has ended |
 | Queries | None | None | Random ports of all templates: 8 to 512 counters, 10 ms to 1 min, every value or overview, latest or earlier values |
 | Limit for queries | None | None | 5 CPU threads, 8 queries at the same time, and 2 GB of memory for each |
+
+Most tests ran before several switches could share a server. The tables then had the name of the switch in every row, and `--clickhouse-flush-ms` was 100 by default. The results still apply: at more than 42 million values per second, a batch is full before 100 ms have passed. With the same values, the tables now take the same space, the INSERTs take the same CPU time, and a query for one switch takes at most 15% longer. F28, F29, P9 and P10 used the final version, and P9 has [its own parameters](#57-several-switches-on-one-server).
 
 ### 6.3. Procedure
 
@@ -935,7 +1007,7 @@ Setup B:
 
 ### 6.4. Functional tests
 
-F6 to F8 are from setup B. The other results are from setup A with a virtual switch and the generator, unless the test names something else. The switch ran a public image, to which the packages and files of `INCLUDE_KUBERNETES=y` were added.
+F6 to F8 and F29 are from setup B. The other results are from setup A with a virtual switch and the generator, unless the test names something else. The switch ran a public image, to which the packages and files of `INCLUDE_KUBERNETES=y` were added.
 
 **Values:**
 
@@ -946,7 +1018,7 @@ F6 to F8 are from setup B. The other results are from setup A with a virtual swi
 | F3  | R2 | The [HFT tests](https://github.com/sonic-net/sonic-mgmt/blob/master/docs/testplan/HFT-test-plan.md) of sonic-mgmt with a real ASIC and the export enabled | 10 of 10 passed, with an earlier version of the export |
 | F4  | R2 | Stop the server for 3 s at 140 million values per second, on a development machine | No loss |
 | F5  | R2 | Unit tests: values that do not fit into a 32-bit offset, new templates, unavailable server, both error policies, limits, shutdown | Passed |
-| F6  | R2, R3 | Compare the results of both views with a recording of ten templates that have different sampling times | 87 million values and 78,485 rows are equal |
+| F6  | R2, R3 | Compare the results of `series` and `overview` with a recording of ten templates that have different sampling times | 87 million values and 78,485 rows are equal |
 | F7  | R4 | Keep values for 10 minutes instead of 72 hours, while more of them arrive for 25 minutes | The tables stop growing after 10 minutes, and no value gets older than 11 minutes. All INSERTs of the 71 billion values succeed at the same rate as before |
 | F8  | R3, R5 | Fill the disk of a small server. Then the same with a virtual switch | The server refuses INSERTs, and stored values can still be read. It accepts INSERTs again after a partition has been deleted, or by itself about 8 minutes after the oldest values have expired. `countersyncd` keeps running, and exports again 17 s after the server has space |
 
@@ -979,6 +1051,13 @@ F6 to F8 are from setup B. The other results are from setup A with a virtual swi
 | F26 | R6 | On the switch, read the Secrets of the cluster as root, with the certificates of SONiC and of the kubelet | With the [rights](#212-data-security) in this document, only the Secret of its own container is readable |
 | F27 | R5, R6 | Replace the certificate of the server while values arrive. Then use one of a new CA, with a new Secret | Same CA: all of the 210 million values are stored. New CA: the values that are sent after the update are stored |
 
+**Several switches:**
+
+| No. | Requirement | Test | Result |
+| --- | ----------- | ---- | ------ |
+| F28 | R7 | Give the switch the host name `sonic` in the tables, and take this back | The values are first stored under `sonic-` and the MAC address, then under the old name. `switches` shows both |
+| F29 | R7 | Setup B with 30 switches. Compare one query for ten of them with a query for each | Both views return the same rows |
+
 ### 6.5. Performance tests
 
 | No. | Requirement | Test | Result |
@@ -991,6 +1070,8 @@ F6 to F8 are from setup B. The other results are from setup A with a virtual swi
 | P6  | R3, R5 | Setup B with 0, 1, 4 and 16 users | The same INSERT rate in all cases, and 3.9 to 7.6 queries per second. The number of files does not grow |
 | P7  | R5 | Setup B with 16 users, without the limit for queries | The same INSERT rate for 6 minutes, but the merges fall behind |
 | P8  | R3, R4 | Queries with more files than 72 hours have (3 days of values and 10 days of summaries), without INSERTs. This test used the tables before `T64` was added | Not slower than with a few minutes |
+| P9  | R7 | Setup B with 30 and with 100 switches | 45.6 and 15.2 million values per second, no loss. 99% of the INSERTs are confirmed within 0.13 and 0.05 s |
+| P10 | R1, R2 | P4 with the final version, and ClickHouse in a container of its own | 150.5 million values per second with 64-bit counters and with mixed widths, no loss |
 
 ### 6.6. Not tested yet
 
@@ -998,8 +1079,9 @@ F6 to F8 are from setup B. The other results are from setup A with a virtual swi
 - Kubernetes and ClickHouse in the PTF container together with a real switch. The functional tests used a virtual switch. In the tests with a real one, `countersyncd` was started by hand, and ClickHouse ran on the test server itself.
 - Queue and buffer counters. The recordings only have port counters. Generated values show the range: a watermark with a new value every 5 ms took 0.14 bytes per value, and the occupancy of a queue that changes with every sample took 1.1 bytes, twice as much as a typical port counter.
 - An RTT of more than 200 ms, and connections that lose packets.
+- Several real switches with one server, and users who query a server while several switches send. The INSERTs of P9 were generated.
 
-The results come from separate scripts. [sonic-mgmt#30193](https://github.com/sonic-net/sonic-mgmt/pull/30193) adds cases that repeat F1, F4, F10 to F16, and F19 to F23 on any testbed, at a low rate.
+The results come from separate scripts. [sonic-mgmt#30193](https://github.com/sonic-net/sonic-mgmt/pull/30193) adds cases that repeat F1, F4, F10 to F16, F19 to F23, and F28 on any testbed, at a low rate. They passed on a virtual switch with the final version of the program, the options and the tables.
 
 ## References <!-- omit in toc -->
 
