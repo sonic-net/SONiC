@@ -102,8 +102,16 @@ dataplane:
 4. `IcmpOrch` creates one SAI ICMP echo session for each entry.
 5. The dataplane sends the heartbeats, watches the replies, and reports `Up` and `Down` with the SAI
    notification. `IcmpOrch` writes the state to STATE_DB, where linkmgrd reads it. When a NORMAL
-   session goes `Down`, the port becomes unhealthy. An RX session that goes `Down` makes a healthy
-   ToR ask the SoC to set the peer's link to standby.
+   session goes `Down`, the port becomes unhealthy. For an RX session that goes `Down`, linkmgrd
+   asks the SoC to set the peer's link to standby, provided that its own port is healthy and in mux
+   mode `auto`.
+
+The GUID tells the two ToRs apart. linkmgrd builds it from the low 16 bits of the ToR's Loopback3
+address and the low 16 bits of the SoC's address. Both ToRs send from the same Loopback2 address, so
+the SoC's replies reach both of them. The low 16 bits of their Loopback3 addresses therefore have to
+differ, because a ToR takes every heartbeat with its own GUID for its own. SONiC's dual ToR testbeds
+meet both conditions: Loopback2 is 10.1.0.36 on both ToRs, and Loopback3 is 10.1.0.38 and 10.1.0.39.
+The software prober has the same conditions.
 
 linkmgrd keeps a small part of the traffic in software: the replies of step 3 and the packets that
 carry commands to the peer (TLV). The dataplane has to pass both to linkmgrd.
@@ -160,7 +168,7 @@ STATE_DB, and linkmgrd would keep using ports that forward nothing (see
 | REQ-1 | Support both session types of linkmgrd: NORMAL sessions, which send and watch, and RX sessions, which only watch. |
 | REQ-2 | Report `Down` when no reply arrives for the detection time, and `Up` on the first reply after that. Report `Down` once for a new session that never gets a reply. |
 | REQ-3 | Consume only the replies that belong to a session. All other packets, including the heartbeats and TLV packets of linkmgrd and its peer, must reach linkmgrd as they do today. |
-| REQ-4 | Run the sessions in every mux state of the port, including standby. |
+| REQ-4 | Keep an installed session running in every mux state of the port, including standby. |
 | REQ-5 | Do not count heartbeats or consumed replies as drops of a port. |
 | REQ-6 | Do not report a false `Down` because VPP's main thread ran late, or because a reply arrived during the time-out. |
 | REQ-7 | Report the offload as supported only if the running VPP can run it. Every mix of old and new VPP and saivpp versions must keep the software prober working. |
@@ -168,11 +176,12 @@ STATE_DB, and linkmgrd would keep using ports that forward nothing (see
 | REQ-9 | Recover from a VPP exit without operator action, within the limits that systemd sets for repeated restarts ([7.12](#712-vpp-exit)). |
 | REQ-10 | Change no SAI header, DB schema, YANG model or CLI, and add no feature to linkmgrd or orchagent. Fixes of their existing defects are separate changes ([7.10](#710-existing-defects-to-fix-first)). |
 | REQ-11 | Add no cost to ports without a session. |
-| REQ-12 | If VPP has exited or does not answer for 2 s, report the ToR's own sessions as `Down` until it answers again, so that its ports do not look healthy. |
+| REQ-12 | If VPP has exited or stops answering, report the ToR's own sessions as `Down` until it answers again, so that its ports do not look healthy. A VPP that stops answering is reported after 2 to 4 s. |
 
 **Exemptions.** The generic HLD aims at detection times below 10 ms. This design allows them, but a
-KVM testbed cannot keep them reliably (see [11.3](#113-detection-and-recovery-time)). REQ-12 is not
-met while a request of orchagent waits for VPP (see [7.7](#77-state-changes-and-resync)).
+KVM testbed cannot keep them reliably (see [11.3](#113-detection-and-recovery-time)). REQ-6 and
+REQ-12 are not met if a request of orchagent is open when VPP stops answering: the `Down` states
+then arrive only after VPP has answered (see [7.7](#77-state-changes-and-resync)).
 
 ---
 
@@ -322,11 +331,11 @@ as in VPP's own BFD implementation, and it sleeps until the next heartbeat or de
 ### 7.4 Receiving Replies
 
 `sonic-ext-icmp-echo-input` is a feature node on the `device-input` arc. The plugin enables it only
-on ports that have a session (REQ-11). It runs before `sonic-ext-capture`, `sonic-ext-host-xc` and
-`ethernet-input`, so a consumed reply passes no VLAN, ACL or CoPP processing. Port mirroring and
-sFlow come after it on the arc as well, so they do not see consumed replies. The mux state does not
-affect the replies (REQ-4), because orchagent installs no ACL that drops the traffic of an
-active-active port in standby
+on ports that have a session (REQ-11). It runs before `sonic-ext-capture`, `sonic-ext-host-xc`,
+`sflow`, `span-input` and `ethernet-input`. A consumed reply therefore passes no VLAN, ACL or CoPP
+processing, and port mirroring and sFlow do not see it. The mux state does not affect the replies
+(REQ-4), because orchagent installs no ACL that drops the traffic of an active-active port in
+standby
 ([active-active HLD, 3.8.4](../dualtor/active_active_hld.md#384-skip-adding-ingress-drop-acl)).
 
 A packet is a reply to a session of the port if it meets all of these conditions:
@@ -486,11 +495,12 @@ change all sessions at once. Each of them sends a single notification for all se
 sends one per session.
 
 **Loss of VPP.** When no event has arrived for 2 s, the event thread sends VPP a ping. VPP counts as
-lost if it closes the connection or sends nothing for another 2 s. A closed connection means that
-VPP has exited, because VPP itself closes only connections that no longer work. The event thread
-then reports every NORMAL session as `Down` (REQ-12). It does so before anything that can wait for
-VPP, such as a new connection. In the prototype, all ports were `unhealthy` 2.6 to 4.5 s after a
-hang or a crash, and within 1.5 s after a kill. This report has six properties:
+lost if it closes the connection or sends nothing for another 2 s, so a hang is reported after 2 to
+4 s. A closed connection means that VPP has exited, because VPP itself closes only connections that
+no longer work. The event thread then reports every NORMAL session as `Down` (REQ-12). It does so
+before anything that can wait for VPP, such as a new connection. In the prototype, all ports were
+`unhealthy` 2.6 to 4.5 s after a hang or a crash, and within 1.5 s after a kill. This report has six
+properties:
 
 - **It bypasses the event queue.** The queue can be stuck behind a thread that polls port counters,
   because that thread holds the API mutex while it waits for VPP. The event thread therefore has its
@@ -507,8 +517,10 @@ hang or a crash, and within 1.5 s after a kill. This report has six properties:
 - **An open request delays it.** syncd handles requests and notifications one at a time. If
   orchagent has a request open when VPP hangs or crashes, or sends one before the report, the report
   stays in syncd until VPP answers or the container exits. A faster way through syncd would not
-  help, because orchagent handles no notification while it waits for the answer
-  ([12](#12-restrictions-and-limitations)).
+  help, because orchagent handles no notification while it waits for the answer. If VPP runs on, the
+  late report still takes all ports through standby, for up to 2 s. This is accepted, because the
+  peer ToR has set these links to standby at the SoCs during the hang: the report makes linkmgrd set
+  them active again at once instead of after up to 10 s ([12](#12-restrictions-and-limitations)).
 
 **Resync.** VPP drops an event when nobody is connected to receive it. saivpp replaces a closed
 connection right after the report. It keeps a silent one, which works again as soon as VPP runs on,
@@ -612,8 +624,10 @@ Four are in saivpp's VPP client, `SaiVppXlate.c`:
   every request needs. The resync of [7.7](#77-state-changes-and-resync) would never start, and
   syncd would stop answering orchagent. With the fix, saivpp reads this connection itself: it never
   waits longer than a time limit, treats a closed connection as an error, and keeps an incomplete
-  message until the rest arrives. It also leaves the request for the speed of a port that comes up
-  to the event queue thread.
+  message until the rest arrives. The request for the speed of a port that comes up moves to the
+  event queue thread. Only the first exchange on a new connection still uses the library's read,
+  which has no time limit. By then, saivpp has reported the loss and holds no lock. A VPP that hangs
+  answers when it runs on, and one that has exited restarts the container ([7.12](#712-vpp-exit)).
 - **Request contexts run out.** The context of a request contains the use count of its slot. The
   count does not wrap at its 24 bits, so after 2^24 uses of a slot, no reply finds its request any
   more. Each counter read of a session is one use. 48 sessions reach the limit after 40 days at the
@@ -645,12 +659,14 @@ The other seven affect the hardware prober on every platform. Two are in orchage
   of a session, `IcmpOrch` keeps the session in its tables although VPP no longer has it. linkmgrd's
   next request then only updates it, so its port stays `unhealthy`. At the next removal, syncd does
   not know the session any more and stops. In the prototype, a hang of 70 s during a removal led to
-  both. With the fix, `IcmpOrch` forgets a session after a failed removal as well, and linkmgrd's
-  next request creates a new one. All 24 ports were `healthy` after each of three such hangs, and
-  syncd kept running. orchagent cannot tell a time-out from a removal that really failed. In the
-  second case, the dataplane keeps the old session without an owner. If it refuses duplicates, it
-  also rejects linkmgrd's next request, and this port stays `unhealthy` until `config reload`. This
-  is the smaller damage: a request for a session that syncd does not know stops syncd for all ports.
+  both. With the fix, `IcmpOrch` also forgets the session if the removal returns
+  `SAI_STATUS_FAILURE`, the status of a time-out, and linkmgrd's next request creates a new one.
+  After any other error it keeps the session, as today. All 24 ports were `healthy` after each of
+  three such hangs, and syncd kept running. A SAI can return this status for a removal that really
+  failed as well. The dataplane then keeps the old session without an owner. If it refuses
+  duplicates, it also rejects linkmgrd's next request, and this port stays `unhealthy` until
+  `config reload`. This is the smaller damage: a request for a session that syncd does not know
+  stops syncd for all ports.
 
 Five are in linkmgrd:
 
@@ -686,6 +702,7 @@ Five are in linkmgrd:
 | The SoC stops replying | The NORMAL session goes `Down` after the detection time |
 | The peer ToR fails | The RX session goes `Down` after the detection time |
 | The port goes down | VPP sends no heartbeats on it, and its sessions go `Down` after the detection time |
+| The default route is lost | Unless the mux mode is `active` or `manual`, linkmgrd removes the NORMAL session until the route is back, just as the software prober stops its heartbeats. The port is `unhealthy` and in standby, and the RX session of the peer ToR goes `Down`. |
 | VPP's main thread is late | The delay does not count as silence of the SoC, and an RX session gets a grace period for queued replies ([7.5](#75-detection-time)). The heartbeats of this ToR leave late as well, however. A delay of more than the detection time minus one interval, 200 ms with the default settings, takes the RX sessions of the peer ToR `Down`, and the peer asks the SoCs to set this ToR's links to standby. VPP logs a warning for such a delay ([9.5](#95-debugging)). |
 | NTP corrects the kernel's clock | With the upstream fix, VPP's time follows gradually, which changes the heartbeat interval by less than 1% ([7.5](#75-detection-time)) |
 | VPP has no free packet buffer | It skips the heartbeat, counts it in `show errors`, and sends the next one on schedule |
@@ -694,7 +711,7 @@ Five are in linkmgrd:
 | The event connection breaks | This counts as a loss of VPP. saivpp reports the ToR's own sessions as `Down`, reconnects and resyncs all states ([7.7](#77-state-changes-and-resync)). |
 | linkmgrd restarts | It writes its NORMAL sessions again. The GUIDs come from IP addresses, so the keys stay the same, and `IcmpOrch` publishes the current states again ([7.10](#710-existing-defects-to-fix-first)). The RX sessions stay, and linkmgrd reads their states from STATE_DB. It does not act on a peer that fails during the restart ([12](#12-restrictions-and-limitations)). |
 | The mux container stops | The sessions stay, so VPP keeps sending heartbeats and the peer ToR sees no failure. `mux.service` sets this ToR's ports to standby, as it does today. |
-| VPP hangs, or its main thread is late by more than 2 to 4 s | saivpp reports the ToR's own sessions as `Down` until VPP runs on, but an open request delays the report ([7.7](#77-state-changes-and-resync)). The peer ToR misses the heartbeats and asks the SoCs to set this ToR's links to standby. Nothing restarts a hung VPP, as today, and after 60 s orchagent gives up on an open request ([12](#12-restrictions-and-limitations)). |
+| VPP hangs, or its main thread is late by more than 2 to 4 s | saivpp reports the ToR's own sessions as `Down` until VPP runs on. An open request delays the report until then ([7.7](#77-state-changes-and-resync)). The peer ToR misses the heartbeats and asks the SoCs to set this ToR's links to standby. Nothing restarts a hung VPP, as today, and after 60 s orchagent gives up on an open request ([12](#12-restrictions-and-limitations)). |
 | VPP exits or crashes | saivpp reports the ToR's own sessions as `Down`, but an open request delays the report ([7.7](#77-state-changes-and-resync)). SONiC then restarts the containers, within the limits of [7.12](#712-vpp-exit). |
 
 On every platform, linkmgrd leaves its sessions in place when it stops, and the dataplane keeps
@@ -757,9 +774,9 @@ of the failure. All times count from the failure:
 
 A crash looks like a hang at first. The kernel writes a core file of VPP, SONiC then collects a
 techsupport dump, and VPP's sockets stay open until both are done. Five more runs on a busy host
-recovered as well, but took longer: 107 to 121 s after three kills, and 272 and 396 s after two
-crashes. None of this delays the peer ToR. Its RX sessions go `Down` when the heartbeats stop, and
-it asks the SoC to set the failed ToR's link to standby.
+recovered as well, but took longer: 107 to 121 s after three kills, 272 s after one crash, and at
+most 396 s after another. None of this delays the peer ToR. Its RX sessions go `Down` when the
+heartbeats stop, and it asks the SoC to set the failed ToR's link to standby.
 
 ### 7.13 Scaling
 
@@ -784,7 +801,7 @@ That is cheap for 48 sessions ([11.2](#112-cpu)); larger numbers have not been m
 | | `vslib/vpp/vppxlate/SaiVppXlate.c`, `SaiVppXlate.h` | Binary API messages, fixes of the VPP client |
 | | `unittest/vslib/TestSwitchVppIcmpEcho.cpp`, `TestSaiVppXlate.c`, `MockVppXlate.cpp`, `MockVppXlate.h` | Unit tests |
 | | `vslib/Makefile.am`, `vslib/BUILD.bazel`, `unittest/vslib/Makefile.am`, `tests/aspell.en.pws` | Build, dictionary of the spelling test |
-| sonic-swss | `orchagent/icmporch.cpp`, `tests/mock_tests/icmporch_ut.cpp` | Two fixes of `IcmpOrch` ([7.10](#710-existing-defects-to-fix-first)) |
+| sonic-swss | `orchagent/icmporch.cpp`, `orchagent/saioffloadsession.h`, `tests/mock_tests/icmporch_ut.cpp` | Two fixes of `IcmpOrch` ([7.10](#710-existing-defects-to-fix-first)) |
 | sonic-linkmgrd | `src/link_prober/LinkProberHw.cpp`, `LinkProberHw.h`, `LinkProberBase.h`, `src/DbInterface.cpp`, `DbInterface.h`, `test/LinkProberHardwareTest.cpp`, `LinkProberHardwareTest.h` | Five fixes of the hardware prober ([7.10](#710-existing-defects-to-fix-first)) |
 | sonic-buildimage | Submodules `platform/vpp`, `src/sonic-sairedis`, `src/sonic-swss` and `src/linkmgrd` | Update |
 | sonic-mgmt | `ansible/vtestbed.yaml`, `ansible/library/generate_golden_config_db.py`, `tests/` | `prober_type` = `hardware` on `dualtor-aa-vpp`, check of the image, `--prober_type` for `dualtor_mgmt`, heartbeat fixture, tests for a VPP that exits or hangs |
@@ -796,9 +813,14 @@ on another one of them:
 2. sonic-sairedis: the four fixes of the VPP client ([7.10](#710-existing-defects-to-fix-first)).
 3. sonic-platform-vpp: restart of the container on a VPP exit.
 4. sonic-platform-vpp: the upstream fix for VPP's clock ([7.5](#75-detection-time)), as a patch
-   until SONiC-VPP moves to a VPP version that has it.
+   until SONiC-VPP moves to VPP 26.10 or later, which has it. VPP's branch `stable/2606` has the fix
+   as well, but SONiC-VPP pins a commit that VPP's master branch got after this branch was split
+   off.
 5. sonic-linkmgrd: the five fixes of the hardware prober
-   ([7.10](#710-existing-defects-to-fix-first)).
+   ([7.10](#710-existing-defects-to-fix-first)). Steps 5 and 6 affect the hardware prober on every
+   platform. Before step 5, the `dualtor-aa-vpp` suite therefore runs on a private image with all
+   changes, three times with each prober, and the `dualtor_io` tests run with the hardware prober on
+   a dual ToR of a hardware platform that has the fixes of steps 5 and 6.
 6. sonic-swss: the two fixes of `IcmpOrch`, after sonic-buildimage has taken step 5. An older
    linkmgrd keeps the RX session of a peer that has changed to the software prober. Each time
    orchagent publishes the state `Down` of this session again, linkmgrd sets the link of the working
@@ -806,8 +828,7 @@ on another one of them:
    ([13.2](#132-system-tests-with-the-prototype)).
 7. sonic-platform-vpp: the `icmp-echo` feature, after sonic-buildimage has taken step 1. Every image
    that passes the check of step 10 then has at least the corrected answer. It also has the clock
-   fix, because the plugin tests of this step fail without step 4. Before this step, the
-   `dualtor-aa-vpp` suite runs on a private image with all changes, three times with each prober.
+   fix, because the plugin tests of this step fail without step 4.
 8. sonic-buildimage: the update of `platform/vpp` with step 7. The offload stays off, because saivpp
    still reports it as not implemented.
 9. sonic-sairedis: the SAI sessions. The capability now follows the running VPP. This code includes
@@ -818,9 +839,10 @@ on another one of them:
 10. sonic-mgmt: the hardware prober on `dualtor-aa-vpp`, with the check of the image, in the scope
     that open item 1 settles ([14](#14-open-items)). sonic-buildimage must have all steps above; it
     takes those of sonic-swss, sonic-linkmgrd and sonic-sairedis with its automatic updates. The
-    private image must have shown no failure that the software prober does not show as well. If the
-    hardware prober causes failures in CI later, `prober_type` = `software` in
-    `ansible/vtestbed.yaml` is the way back.
+    private image must have shown no failure that the software prober does not show as well, and on
+    neither ToR may VPP's main thread have been more than 200 ms late, except in tests that stop VPP
+    ([13.3](#133-sonic-mgmt-tests)). If the hardware prober causes failures in CI later,
+    `prober_type` = `software` in `ansible/vtestbed.yaml` is the way back.
 
 Steps 4 and 7 both change the VPP packages. Each one has to raise the version in `rules/vpp.mk`,
 because the build caches the packages under that version. If both are prepared from the same base,
@@ -835,7 +857,7 @@ on, saivpp does not claim the offload before it has the sessions.
 | Alternative | Reason against it |
 | --- | --- |
 | Only correct the capability answer and keep the software prober | The hardware prober of linkmgrd, `IcmpOrch` and the notification path stay untested on virtual testbeds |
-| Run the sessions in saivpp, on the Linux interfaces of the ports | The replies would also reach linkmgrd, and the dataplane would not take part |
+| Run the sessions in saivpp, on the Linux interfaces of the ports | This needs no change in VPP and tests the same path above saivpp. Every reply would still reach linkmgrd, however, which logs a warning and writes the RX session again for each reply of its peer, 240 times per second with 24 ports at 100 ms. REQ-10 excludes a change of linkmgrd for this, and the dataplane would take no part. |
 | Use VPP's `ping` plugin | It has its own payload and matches replies by the ICMP identifier, while a session needs GUID and cookie |
 | Run the sessions on VPP's worker threads | Sessions would need locks between threads. VPP's BFD uses the main thread as well. |
 | Reconnect after a VPP exit and program all SAI objects again | Every object type of saivpp would need a replay. A container restart uses the existing recovery. |
@@ -901,7 +923,13 @@ No change. The existing settings apply:
 | --- | --- | --- |
 | `MUX_CABLE\|<port>`, `prober_type` | `hardware` or `software`. A change needs `config reload` ([7.8](#78-capability-and-fallback)). | `software` |
 | `MUX_LINKMGR\|LINK_PROBER`, `interval_v4` | Heartbeat interval in ms. `interval_v6` has no effect, because linkmgrd creates no IPv6 session ([7.10](#710-existing-defects-to-fix-first)). | 100 |
+| `MUX_LINKMGR\|LINK_PROBER`, `negative_signal_count` | The detection time of both session types is `interval_v4` times this count. | 3 |
+| `MUX_LINKMGR\|LINK_PROBER`, `positive_signal_count` | After `Up`, linkmgrd waits `interval_v4` times this count before it makes the link active. | 1 |
 | `FLEX_COUNTER_TABLE\|ICMP_SESSION` | Polling of the session counters | Off |
+
+Both ToRs need the same `interval_v4`, with either prober, because a ToR derives the detection time
+for the heartbeats of its peer from its own settings. Existing sessions take a change of
+`interval_v4` at once. For a change of `negative_signal_count`, they need `config reload`.
 
 The generic HLD also describes `self_interval` and `peer_interval` for each port, with a default of
 3 ms for the hardware prober. linkmgrd does not implement them yet, so both probers use
@@ -954,8 +982,11 @@ session 0x6f00000000 on bobm1: up
   the consumed replies.
 - `vppctl show errors` counts "heartbeat replies consumed", "damaged heartbeat replies passed" and
   "heartbeats not sent, no buffers".
-- syncd logs each created session and each state change at level NOTICE, and the loss of VPP as a
-  warning.
+- orchagent logs each state change at level NOTICE with the port, the GUID and the session type, for
+  example `ICMP session state for default|Ethernet4|0x00260003|NORMAL changed from Up to Down`.
+  syncd logs it as well, but only with the object ID of the session. It also logs each created
+  session, and the loss of VPP as a warning. Under route load, rsyslog in the syncd container can
+  drop these messages, because it accepts only 20,000 messages of a process in 5 minutes.
 - VPP logs a warning when it sends heartbeats so late that the peer ToR may have taken this ToR for
   lost ([7.11](#711-failure-handling)), for example
   `main thread 350 ms late: 24 sessions may have timed out at the peer ToR`.
@@ -1042,8 +1073,8 @@ pause. During the runs at 100 / 300 ms, other jobs of the host used less than 3 
 - **A failed peer ToR** is noticed as fast as a failed SoC. When the heartbeats of the peer stopped
   (12 cuts, 100 / 300 ms, no load), its RX session went `Down` 302 ms (301-305) after the last
   reply. The SoC was told to set the peer's link to standby after 304 ms (303-312).
-- **Route programming** is not slower with the offload. Over all runs, it took 1.8 to 2.7 s to add
-  10,000 routes and 1.8 to 2.1 s to delete them, against 2.0 to 3.0 s and 1.8 to 2.7 s with the
+- **Route programming** is not slower with the offload. In three runs each without other load,
+  adding 10,000 routes took 2.2 s (median) and deleting them 1.9 s, against 2.8 s and 2.4 s with the
   software prober.
 
 A KVM host can also delay packets for longer than a short detection time:
@@ -1073,14 +1104,15 @@ detection time. CI should therefore use the default interval of 100 ms.
 - **Short intervals depend on the host.** Heartbeats leave from VPP's main thread, which also
   handles every request of syncd. The peer ToR takes this ToR for failed if the main thread is late
   by more than the detection time minus one interval: 200 ms at 100 / 300 ms, 20 ms at 10 / 30 ms,
-  and 6 ms at 3 / 9 ms. On the KVM DUT, it was up to 47 ms late while syncd programmed routes, which
-  is too much for 10 / 30 ms. Without that load, 10 / 30 ms caused no false state change in 10
-  minutes, while 3 / 9 ms caused dozens in 5 minutes ([11.3](#113-detection-and-recovery-time)).
+  and 6 ms at 3 / 9 ms. On the KVM DUT, it was up to 47 ms late while syncd programmed routes, and
+  up to 54 ms on a busy host, which is too much for 10 / 30 ms. Without that load, 10 / 30 ms caused
+  no false state change in 10 minutes, while 3 / 9 ms caused dozens in 5 minutes
+  ([11.3](#113-detection-and-recovery-time)).
 - **State changes wait for syncd.** While syncd programs a batch of routes, a state change can reach
   STATE_DB some hundred milliseconds late.
 - **linkmgrd decides only once about a lost peer.** When it notices the loss, it sets the link of
-  the peer to standby if this ToR is healthy at that moment. It does not check again later. linkmgrd
-  does this on every platform, with three consequences:
+  the peer to standby if its own port is healthy and in mux mode `auto` at that moment. It does not
+  check again later. linkmgrd does this on every platform, with three consequences:
   - **The peer fails while this ToR is unhealthy.** If this ToR recovers while the peer is still
     down, the SoC may go on using the link to the failed peer. In a test of ten rounds with each
     prober, the SoC never received the command.
@@ -1104,10 +1136,12 @@ detection time. CI should therefore use the default interval of 100 ms.
   crashes, or sends one before saivpp reports the loss, the report waits until VPP answers or the
   container exits. syncd holds one lock while it handles a request or a notification, and orchagent
   itself waits for the answer. The ports then stayed `healthy` during a hang of 30 s, in four of
-  four runs. This changes only what the ToR shows, and no traffic. With either prober, a hung VPP
-  forwards nothing and takes no new routes, and the commands of this ToR to the SoCs do not leave.
-  The software prober showed all 24 ports `unhealthy` within a second, but 23 of them stayed active.
-  In both cases, the peer ToR reacts, because the heartbeats stop.
+  four runs. During the hang, this changes only what the ToR shows, and no traffic. With either
+  prober, a hung VPP forwards nothing and takes no new routes, and the commands of this ToR to the
+  SoCs do not leave. The software prober showed all 24 ports `unhealthy` within a second, but 23 of
+  them stayed active. In both cases, the peer ToR reacts, because the heartbeats stop. Once VPP runs
+  on, the late report takes the ports through standby before they are `healthy` again, 0.7 to 2.0 s
+  after VPP in these runs ([7.7](#77-state-changes-and-resync)).
 - **Nothing restarts a hung VPP.** This is the same as today. orchagent gives up on each request
   after 60 s, logs an error and sends the next one. If VPP runs on later, syncd still completes such
   a request, so orchagent and VPP can disagree about any object:
@@ -1169,12 +1203,13 @@ session. `TestSaiVppXlate.c` covers the VPP client:
 - The offload is not offered if VPP refuses the subscription to the events.
 
 The fixes in linkmgrd and orchagent ([7.10](#710-existing-defects-to-fix-first)) add nine cases to
-`LinkProberHardwareTest.cpp` and three to `icmporch_ut.cpp`. All but one of them fail without the
-fixes. The exception checks that the new timer reports no loss while heartbeats arrive. Two of the
-fixes have no unit test. The one for `interval_v6` needs a Redis server, which linkmgrd's CI does
-not run, so it was checked on the DUT ([13.2](#132-system-tests-with-the-prototype)). A test cannot
-trigger the race between the mux port and the prober on purpose. In one run on the DUT,
-ThreadSanitizer reported five data races between the two in today's linkmgrd and none with the fix.
+`LinkProberHardwareTest.cpp` and four to `icmporch_ut.cpp`. All but two of them fail without the
+fixes. The exceptions check that the new timer reports no loss while heartbeats arrive, and that
+`IcmpOrch` keeps a session whose removal is refused. Two of the fixes have no unit test. The one for
+`interval_v6` needs a Redis server, which linkmgrd's CI does not run, so it was checked on the DUT
+([13.2](#132-system-tests-with-the-prototype)). A test cannot trigger the race between the mux port
+and the prober on purpose. In one run on the DUT, ThreadSanitizer reported five data races between
+the two in today's linkmgrd and none with the fix.
 
 ### 13.2 System Tests with the Prototype
 
@@ -1191,7 +1226,7 @@ last four, which show known limitations:
 | Mux container and linkmgrd restarted, 15 times each | All ports `healthy` 12 s after each restart. Without the fixes, 29 of 720 ports were still `unhealthy` ([7.10](#710-existing-defects-to-fix-first)) |
 | Peer ToR with the software prober stops | linkmgrd reports 12 of 12 losses with the fix, none without it ([7.10](#710-existing-defects-to-fix-first)) |
 | Peer ToR stops while this ToR has the software prober | linkmgrd reports 12 of 12 losses, six with each prober of the peer |
-| linkmgrd restarts while the peer ToR changes to the software prober, then the interval changes twice | linkmgrd removes the old RX sessions, and the SoCs receive no command. With today's linkmgrd and orchagent, they received 46 commands to set the links of the working peer to standby, and 160 with only the fixes of `IcmpOrch` ([7.8](#78-capability-and-fallback)) |
+| linkmgrd restarts while the peer ToR changes to the software prober, then the interval changes twice | linkmgrd removes the old RX sessions, and the SoCs receive no command during the interval changes. With today's linkmgrd and orchagent, they received 46 commands to set the links of the working peer to standby, and 160 with only the fixes of `IcmpOrch` ([7.8](#78-capability-and-fallback)) |
 | Interval changed, then linkmgrd restarted six times | All ports `healthy` after each restart, and orchagent refuses no request. Without the fix, it refused 102 ([7.10](#710-existing-defects-to-fix-first)) |
 | Mux container stopped, sessions deleted from APPL_DB, mux container started | All ports in standby, then no heartbeats on any port, then all ports active again |
 | VPP's time set forward and back by 50 to 1000 ms | No state change and no command to a SoC. After a jump back, the next heartbeat is late by the length of the jump ([7.5](#75-detection-time)) |
@@ -1205,7 +1240,7 @@ last four, which show known limitations:
 | VPP frozen for 30 s, ten times, and twice for 120 s | All ports `unhealthy` after 3.4 to 3.7 s, and `healthy` again 0.7 to 2.2 s after VPP runs on. No restart |
 | VPP frozen for 70 s, three times, while orchagent waits for the removal of a session | All ports `healthy` afterwards, and syncd keeps running. Without the fix, one port stays `unhealthy`, and syncd stops at its next removal ([7.10](#710-existing-defects-to-fix-first)) |
 | Port mirrored to another port | The heartbeats that leave the port are mirrored, the consumed replies are not ([7.4](#74-receiving-replies)) |
-| VPP frozen for 30 s while syncd handles a request, four times | Limitation: the ports stay `healthy` until VPP runs on ([12](#12-restrictions-and-limitations)) |
+| VPP frozen for 30 s while syncd handles a request, four times | Limitation: the ports stay `healthy` until VPP runs on, and then go through standby for up to 2 s ([12](#12-restrictions-and-limitations)) |
 | VPP frozen for 70 s while orchagent waits for a tunnel route, with either prober | Limitation: all ports recover, but VPP keeps a route that orchagent does not know, until `config reload` ([12](#12-restrictions-and-limitations)) |
 | Peer ToR stops while this ToR is unhealthy or restarts linkmgrd | Limitation: with the hardware prober, the SoC receives no command for the link of the peer. The software prober sends it after a restart of linkmgrd ([12](#12-restrictions-and-limitations)) |
 | Replies to both ToRs cut at once, 24 times with each prober | Limitation: in about half of the cuts, linkmgrd sets the link of the peer to standby shortly before its own ([12](#12-restrictions-and-limitations)) |
@@ -1223,26 +1258,42 @@ part of the implementation:
 - Add a case that expects the hardware prober on every branch that has the feature: the API file of
   [7.8](#78-capability-and-fallback) in the image, `ICMP_OFFLOAD_CAPABLE` = `true`, a NORMAL and an
   RX session in state `Up` for every port, and packet counts that grow in
-  `vppctl show sonic-ext icmp-echo`. Without it, a fallback to the software prober would go
-  unnoticed, because `show mux config` shows the configured prober only.
+  `vppctl show sonic-ext icmp-echo`. An RX session that is `Up` also shows that the GUIDs of the two
+  ToRs differ ([4.1](#41-background-existing-sonic-flow-unchanged)). Without this case, a fallback
+  to the software prober would go unnoticed, because `show mux config` shows the configured prober
+  only.
 - Run the `dualtor-aa-vpp` PR checker suite. The modules that depend most on the link prober are
   `dualtor_io/test_heartbeat_failure.py`, `test_link_drop.py`, `test_tor_failure.py`,
   `test_tor_bgp_failure.py` and `test_normal_op.py`, and `dualtor_mgmt/test_server_failure.py` and
-  `test_dualtor_linkmgrd_restart_mux_port_status.py`.
+  `test_dualtor_linkmgrd_restart_mux_port_status.py`. Among them, `test_tor_bgp_failure.py` covers
+  the loss of the default route ([7.11](#711-failure-handling)).
 - Let `--prober_type` work for `dualtor_mgmt` as well. Today only `tests/dualtor_io/conftest.py`
   imports the fixture that applies the option, so the two `dualtor_mgmt` modules above would run
   with the default prober. The fixture also has to check on both ToRs that linkmgrd runs the
   intended prober. With the software prober, APPL_DB has no ICMP echo sessions.
+- Run `test_tor_failure.py` and `test_heartbeat_failure.py` once more with the software prober on
+  only one ToR ([7.8](#78-capability-and-fallback)). The fixture has to learn this, because today it
+  sets both ToRs alike.
+- After each module, read the longest delay of VPP's main thread on both ToRs from
+  `vppctl show sonic-ext icmp-echo`, and look for VPP's warning ([9.5](#95-debugging)). A restart of
+  VPP resets the first, and rsyslog's rate limit can drop the second. Without this check, a false
+  `Down` could go unnoticed, because the helpers of the suite wait up to 60 s for the expected mux
+  state, and some cases accept a disruption of up to 30 s. The two-ToR testbed also runs the private
+  image for some hours without a test, which should cause no state change.
 - Extend the fixture `shutdown_tor_heartbeat` in `tests/common/dualtor/tor_failure_utils.py`. It
   stops the mux container to stop a ToR's heartbeats, but with the hardware prober they go on
   ([7.11](#711-failure-handling)). The fixture also has to delete the ToR's sessions from APPL_DB,
   as `freeze_mux_for_qos` in `tests/qos/qos_sai_base.py` already does. Otherwise
   `test_heartbeat_failure.py` no longer tests a loss of heartbeats.
-- Add a case in which only the heartbeats of one ToR stop. It deletes that ToR's NORMAL sessions
-  from APPL_DB while its mux container runs. The other ToR has to report its RX sessions as `Down`,
-  and the SoC has to receive the command that sets the first ToR's link to standby. A test that
-  stops the mux container cannot show this, because the stop also sets the ToR's own ports to
-  standby.
+- Add a case in which only the heartbeats of one ToR stop. With both ToRs healthy and in mux mode
+  `auto`, it deletes the first ToR's NORMAL sessions from APPL_DB while its mux container runs. The
+  other ToR has to report its RX sessions as `Down` and set the first ToR's link to standby. The
+  case takes this command from linkmgrd's log on the other ToR or from the flap counter of the NIC
+  simulator, because the first ToR sets its link active again within 10 s
+  ([12](#12-restrictions-and-limitations)). At the end, it restarts the mux container of the first
+  ToR, which creates the sessions again, and checks that both ToRs have two sessions `Up` per port
+  and healthy ports. A test that stops the mux container cannot show this, because the stop also
+  sets the ToR's own ports to standby.
 - Add a case that kills VPP. It first resets systemd's start counters. After the kill, it expects
   the containers to restart, and then two sessions per port in state `up` in
   `vppctl show sonic-ext icmp-echo` and all mux ports active and healthy. It does not expect
