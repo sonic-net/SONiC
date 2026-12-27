@@ -117,6 +117,7 @@
 |  | sonic-mgmt-maintainer | Roy Sror | roy-sror | GitHub team membership verified 2026-11-04 |
 |  | sonic-mgmt-maintainer | Perumal Venkatesh | vperumal | GitHub team membership verified 2026-11-04 |
 |  | sonic-mgmt-maintainer | yijingyan2 | yijingyan2 | GitHub team membership verified 2026-11-04 |
+|  | sonic-mgmt-maintainer | Khozema Miyaji (HPE) | kmiyaji91 | Self-nominated on 12/27/2026; pending approval |
 | sonic-fips | sonic-fips-maintainer | Xuhui Miao (Microsoft) | xumia | enabled |
 |  | sonic-fips-maintainer | Qi Luo (Microsoft) | qiluo-msft | GitHub team membership verified 2026-11-04 |
 | sonic-genl-packet | sonic-genl-packet-maintainer | Don Newton (Intel) | donNewtonIntel | enabled |
