@@ -45,6 +45,7 @@
 | 0.2 | 2026-07-24 | Brad House (Nexthop) | Added the Keep verdict. Moved bullseye to immediate removal and deprecated bookworm in its place. Folded Quagga into the GoBGP removal. |
 | 0.3 | 2026-07-24 | Brad House (Nexthop) | Filled in the notification steps of the process, which are the mailing list, the working groups, the TSC for platform removals, and a second round before the branch date. |
 | 0.4 | 2026-08-24 | Brad House (Nexthop) | Moved the standing process, the verdicts, and the rules of thumb into the TSC policy document, and restructured this plan to the HLD template. Led the remove-now list with Nephos so that the platform removals read together. Dropped the FRR config mode candidate, whose premise did not survive a check against the FRR source, and widened 7.2.2 to cover `split` as well as `split-unified` in its place. Spelled out in 7.2.3 that RESTCONF is not affected, and compared both candidate replacements against what the REST API actually writes. Re-derived every candidate against the tree: corrected the Barefoot device folders, the bookworm container list, the DTEL replacement and YANG claims, and the CI statements for Barefoot and Nephos. Turned the file enumerations into lists. |
+| 0.5 | 2026-12-27 | Brad House (Nexthop) | Listed the device folders and runtime code that go with Nephos. Linked the centec move to trixie. Brought the bookworm container list up to date and added the bookworm files outside the base container folders. |
 
 ### 2. Scope
 
@@ -105,7 +106,7 @@ One candidate narrows an existing choice rather than deleting a leaf:
 
 ### 7. High-Level Design
 
-These are built-in SONiC features rather than Application Extensions. The repositories that change are `sonic-buildimage` for the platforms, containers, build rules, and pipeline jobs, `sonic-swss` for the DTEL orchestration agent code, `sonic-utilities` for `db_migrator.py` and the routing CLI, and `sonic-restapi`, which is removed outright in 202711. No new module or interface is introduced, and no sequence diagram applies, because nothing new runs.
+These are built-in SONiC features rather than Application Extensions. The repositories that change are `sonic-buildimage` for the platforms, containers, build rules, and pipeline jobs, `sonic-swss` for the DTEL and Nephos orchestration agent code, `sonic-sairedis` and `sonic-platform-vpp` for the Nephos syncd setup, `sonic-utilities` for `db_migrator.py`, the routing CLI, and the Nephos branch of `fast-reboot`, and `sonic-restapi`, which is removed outright in 202711. No new module or interface is introduced, and no sequence diagram applies, because nothing new runs.
 
 Each candidate below stands on its own. It states what the feature is, why it should go, the paths to remove, and anything to watch out for.
 
@@ -115,7 +116,7 @@ Three of these are platform removals, which are 7.1.1 Nephos, 7.1.2 Barefoot, an
 
 ##### 7.1.1 Nephos platform
 
-The Nephos and MediaTek switch silicon vendor left the market around 2019. The platform is about 2.3 MB across 166 files, and there is no `device/nephos` tree at all, so no shipping device selects it.
+The Nephos and MediaTek switch silicon vendor left the market around 2019. The platform is about 2.3 MB across 166 files. There is no `device/nephos` tree. The devices that select it sit under their own vendors, and they are the seven folders whose `platform_asic` file reads `nephos`.
 
 Nothing builds it, so nothing tests it. There is a `nephos` entry in the default `jobGroups` of `.azure-pipelines/azure-pipelines-build.yml`, but no pipeline instantiates it, so the entry is itself dead wiring. See 7.1.2 for how that is determined, since Barefoot is in the same position.
 
@@ -124,7 +125,18 @@ Every commit touching `platform/nephos/` for years has been a tree-wide sweep ra
 **Remove:**
 
 - `platform/nephos/`
+- `device/accton/x86_64-accton_as7116_54x-r0`
+- `device/cig/x86_64-cig_cs5435_54p-r0`, `x86_64-cig_cs6436_54p-r0`, and `x86_64-cig_cs6436_56p-r0`, which is all of `device/cig/`
+- `device/ingrasys/x86_64-ingrasys_s9130_32x-r0` and `x86_64-ingrasys_s9230_64x-r0`. The rest of `device/ingrasys/` stays, apart from the Tofino folder in 7.1.2.
+- `device/pegatron/x86_64-pegatron_porsche-r0`, which is all of `device/pegatron/`
 - the `nephos` job group in `.azure-pipelines/azure-pipelines-build.yml`
+- the `nephos` branches in `dockers/docker-orchagent/orchagent.sh`, `dockers/docker-pde/syncd_init_common.sh`, and `files/build_templates/per_namespace/syncd.service.j2`
+- in `sonic-swss`, `orchagent/pfc_detect_nephos.lua` and the Nephos handling in `orchagent/orchdaemon.cpp`, `orchagent/aclorch.cpp`, and `orchagent/orch.h`
+- the Nephos branches of `syncd/scripts/syncd_init_common.sh` in `sonic-sairedis` and its copy in `sonic-platform-vpp`, and of `scripts/fast-reboot` in `sonic-utilities`
+
+**Keep:**
+
+- `src/iccpd/` and `mclagsyncd` in `sonic-swss`, which name Nephos only in their header comments
 
 ##### 7.1.2 Barefoot / Tofino platform
 
@@ -307,7 +319,7 @@ jessie, stretch, and buster are pure leftovers, because nothing builds on them. 
 - `docker-syncd-centec` and `docker-saiserver-centec` under `platform/centec-arm64/`
 - `dockers/docker-sonic-sdk/`
 
-The centec containers reach bullseye through `platform/template/docker-syncd-bullseye.mk`, so pointing their `docker-syncd-centec.mk` at the bookworm or trixie template covers four of the five.
+sonic-net/sonic-buildimage#29196 moves all four centec containers to trixie. `docker-sonic-sdk` still needs an owner to move it.
 
 **Remove (bullseye):**
 
@@ -326,11 +338,13 @@ The centec containers reach bullseye through `platform/template/docker-syncd-bul
 
 This should be removed in 202705. Bookworm is Debian 12. Its regular security support ends in 2026, which leaves LTS only, and trixie is the current base. It is a live base with more on it than bullseye has, so it deserves a cycle of notice rather than immediate removal.
 
-Five containers build on bookworm today, and all five move to trixie before the base can go:
+These containers build on bookworm, and all of them move to trixie before the base can go:
 
 - `platform/vs/docker-sonic-vs`, which takes `docker-swss-layer-bookworm` directly. This is the virtual switch image the community tests with, so it is the one to move first and the one most likely to surface problems.
-- `platform/cisco/docker-syncd-cisco` and `platform/cisco/docker-gbsyncd-cisco`, both `FROM docker-config-engine-bookworm`
-- `platform/alpinevs/docker-syncd-vs` and `platform/nokia-vs/docker-syncd-vs`, which reach it through `platform/template/docker-syncd-bookworm.mk`
+- `platform/cisco/docker-syncd-cisco` and `platform/cisco/docker-gbsyncd-cisco`, both `FROM docker-config-engine-bookworm`. `docker-syncd-cisco-rpc` builds on the first and moves with it.
+- `platform/micas-vs/docker-syncd-vs`, which reaches it through `platform/template/docker-syncd-bookworm.mk`
+
+`docker-sonic-mgmt` is on an Ubuntu base, but `rules/docker-sonic-mgmt.mk` registers it in `SONIC_BOOKWORM_DOCKERS`, so it builds in the bookworm slave. It moves to the trixie slave before `sonic-slave-bookworm/` goes.
 
 `docker-syncd-pensando` is not among them, despite what an earlier draft of this plan said. It is already on trixie, through `platform/template/docker-syncd-trixie.mk`.
 
@@ -339,9 +353,18 @@ Five containers build on bookworm today, and all five move to trixie before the 
 - `dockers/docker-base-bookworm/` and `rules/docker-base-bookworm.{mk,dep}`
 - `dockers/docker-config-engine-bookworm/` and `rules/docker-config-engine-bookworm.{mk,dep}`
 - `dockers/docker-swss-layer-bookworm/` and `rules/docker-swss-layer-bookworm.{mk,dep}`
-- `platform/template/docker-syncd-bookworm.mk` and `sonic-slave-bookworm/`
+- `platform/template/docker-syncd-bookworm.mk`, `platform/template/docker-gbsyncd-bookworm.mk`, and `sonic-slave-bookworm/`
 - in `Makefile`, the `bookworm` target and the `NOBOOKWORM` and `BUILD_BOOKWORM` handling
-- the bookworm `SLAVE_DIR` branch in `Makefile.work`
+- the bookworm `SLAVE_DIR` branch in `Makefile.work`, and the `sonic-slave-bookworm` entry in `Makefile.cache`
+- in `slave.mk`, the `BOOKWORM_*_PATH` variables, the `bookworm` target, and the `BLDENV` tests that name it
+- the `BLDENV == bookworm` conditionals in `rules/snmpd.mk` and `rules/sonic-fips.mk`
+- the bookworm protobuf pin in `dockers/docker-ptf/Dockerfile.j2`, which a trixie `docker-ptf` never reaches
+- the bookworm version-freeze files under `files/build/versions-public/`, including the `versions-deb-bookworm*` files in the folders of containers that stay
+- the `sonic-slave-bookworm` and `build-sonic-slave-bookworm` copies under `dockers/docker-sonic-mgmt/files/`
+
+**Keep:**
+
+- `dockers/docker-ptf/openbfdd-patches/broken-build-bookworm.patch`. Despite its name, the trixie `docker-ptf` build applies it to OpenBFDD. Rename it when the bookworm base goes.
 
 ##### 7.2.2 FRR split and split-unified config modes
 
@@ -443,7 +466,7 @@ There is no degradation, and the direction of every change is downward.
 
 - No stall, sleep, or IO operation is added to the boot critical chain. Code is deleted from it, not added.
 - No CPU heavy processing is added. Nothing here renders a template, starts a process, or does work of any kind in the boot path that was not already there.
-- No third party dependency is bumped for a device that ships today. The base image moves in 7.1.10 and 7.2.1 change which Debian base a container is built from, and the containers involved are the centec syncd and saiserver containers and `docker-sonic-sdk`. Those are build time changes, and the platforms that own them validate boot time as part of the move.
+- No third party dependency is bumped for a device that ships today. The base image moves in 7.1.10 and 7.2.1 change which Debian base a container is built from, and the containers involved are the ones listed in those two sections. Those are build time changes, and the platforms that own them validate boot time as part of the move.
 - Nothing here needs to be delayed, because nothing here starts.
 
 ### 11. Memory Consumption
@@ -454,8 +477,8 @@ The features that carried a running process are off by default today, so a devic
 
 ### 12. Restrictions/Limitations
 
-- Bullseye cannot be removed until five containers move off it, which are the centec syncd and saiserver containers under `platform/centec/` and `platform/centec-arm64/`, and `dockers/docker-sonic-sdk/`. That move is a prerequisite of 7.1.10 rather than part of it, and it depends on the platform owners.
-- The same applies to bookworm in 7.2.1, where three syncd containers have to move to trixie first.
+- Bullseye cannot be removed until five containers move off it, which are the centec syncd and saiserver containers under `platform/centec/` and `platform/centec-arm64/`, and `dockers/docker-sonic-sdk/`. That move is a prerequisite of 7.1.10 rather than part of it, and it depends on the platform owners. sonic-net/sonic-buildimage#29196 covers the centec four.
+- The same applies to bookworm in 7.2.1, where the containers listed there have to move to trixie first.
 - gNMI does not fully replace the REST API. It does not cover bulk route programming with per-route partial success (HTTP 207), and it does not cover route expiry. That gap is why 7.2.3 gets the longest runway, and it is not closed by this plan.
 - Removing a feature that is off by default is not proof that nobody runs it. The notification steps in the policy exist for that reason, and a verdict can move to **Keep** at any point before the removal lands.
 
@@ -483,6 +506,6 @@ Each removal is tested in the pull request that performs it, rather than here. T
 
 - Component owner sign-off is outstanding for every candidate. No removal lands without it.
 - The three platform removals need a TSC decision, which is step 4 of the policy.
-- The five bullseye containers and the three bookworm containers need an owner to move them to a newer base, as described in section 12.
+- `docker-sonic-sdk` and the bookworm containers in 7.2.1 need an owner to move them to a newer base. The centec containers move in sonic-net/sonic-buildimage#29196.
 - **FRR config modes were considered and dropped.** An earlier draft proposed removing the `separated` and `split` values of `docker_routing_config_mode` as dead code, on the grounds that FRR 10.5 had dropped per-daemon config files. That is not what happened. FRR still reads per-daemon files, and since FRR 9.0 `mgmtd` reads them on behalf of the daemons that moved to it, which are zebra, staticd, ripd, and ripngd. `separated` is the default that `minigraph.py` sets and it works. The candidate is recorded here so that a later cycle does not repeat the mistake. What survived the check is 7.2.2, which deprecates the two modes where SONiC generates no config at all, and which carries the prerequisite for any later consolidation on `unified`.
 - **swsssdk-py3.** This is the old Python Redis SDK. `swsscommon` replaces it, but code still imports `swsssdk` at runtime, including `sonic-utilities/scripts/dualtor_neighbor_check.py`, `sonic-py-common`, and the vpp container. It cannot be deprecated until those are ported to `swsscommon`, so it is not a candidate in this plan. It is recorded here so that a later cycle picks it up.
