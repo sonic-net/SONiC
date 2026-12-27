@@ -26,6 +26,8 @@
   - [5.5. History and disk space](#55-history-and-disk-space)
   - [5.6. Server hardware](#56-server-hardware)
   - [5.7. Several switches on one server](#57-several-switches-on-one-server)
+  - [5.8. Interruptions](#58-interruptions)
+  - [5.9. Test conditions](#59-test-conditions)
 - [6. Test plan](#6-test-plan)
   - [6.1. Test architecture](#61-test-architecture)
   - [6.2. Parameters](#62-parameters)
@@ -39,9 +41,6 @@
 | Rev | Date       | Author | Change Description |
 | --- | ---------- | ------ | ------------------ |
 | 0.1 | 2026-12-24 | Ze Gan | Initial version    |
-| 0.2 | 2026-12-26 | Ze Gan | New structure. Added the control plane, results with concurrent queries, and the test plan |
-| 0.3 | 2026-12-27 | Ze Gan | One server without a replica for each switch. 72 hours of history, also for the summaries. Smaller values on disk |
-| 0.4 | 2026-12-27 | Ze Gan | Several switches can share a server. Every switch has a unique name, which is stored only once |
 
 ## Definitions/Abbreviations <!-- omit in toc -->
 
@@ -53,7 +52,7 @@
 | Template | The IPFIX template of a stream. It lists the counters that the ASIC samples at the same time |
 | Sample   | The values of all counters of a template at one sampling time |
 | Layout   | The list of counters in a template, as the database stores it |
-| Block    | The samples of one template in one INSERT, about 300 of them at full load |
+| Block    | The samples of one template in one INSERT |
 | Run      | One start of `countersyncd`. The tables have its ID, `run_id` |
 | RTT      | Round-trip time between the switch and the server |
 | PTF      | Packet Test Framework. In a testbed of sonic-mgmt, its container is connected to the ports of the switch |
@@ -66,7 +65,7 @@ One switch with 512 ports samples its counters every 100 µs. How many counters 
 
 | No. | Requirement |
 | --- | ----------- |
-| R1  | **Performance.** Export 140 million values per second from one switch |
+| R1  | **Performance.** Export 140 million values per second from one switch. The rest of this document calls this full load |
 | R2  | **No loss.** Store every value exactly as the ASIC reported it, with its sampling time |
 | R3  | **Insert and query in parallel.** Users query old and new values while more of them arrive |
 | R4  | **History.** Every value of the last 72 hours is available, compressed without loss. The server deletes older ones by itself |
@@ -162,6 +161,7 @@ metadata:
   namespace: sonic
 immutable: true
 data:
+  HFT_CONFIG_FILE: /dev/null  # Ignore old options in /etc/sonic/hft/hft.env of a switch
   COUNTERSYNCD_ENABLE_CLICKHOUSE: "true"
   COUNTERSYNCD_CLICKHOUSE_CA_FILE: /run/hft-clickhouse/ca.crt
   COUNTERSYNCD_CLICKHOUSE_PASSWORD_FILE: /run/hft-clickhouse/password.key
@@ -230,7 +230,7 @@ spec:
 - **Choice of the switches.** SONiC adds the labels `hwsku`, `deployment_type` and `sonic_version` every time it joins. A label that is added by hand gets lost when the switch restarts, because SONiC then deletes its node and joins again. To choose a single switch, use `kubernetes.io/hostname`.
 - **Feature `hft` of SONiC.** It has to stay disabled, which is its default. Otherwise SONiC also starts the container of its own image. This also happens with `config feature owner hft kube`, see [sonic-buildimage#31965](https://github.com/sonic-net/sonic-buildimage/issues/31965). If the feature has been enabled since the last restart of the switch, disable it, and run `sonic-db-cli STATE_DB HDEL "FEATURE|hft" system_state` before the deployment. With this field, a container of Kubernetes never starts `countersyncd`.
 - **Group 400.** This is the group `redis` of SONiC, which `countersyncd` needs to read STATE_DB. Older images have another number. On the switch, `stat -c %g /var/run/redis/redis.sock` shows it.
-- **CPU.** There is no limit, because `countersyncd` lost values in a test in which it could only use a part of the CPUs. The requests are for the full 140 million values per second. Lower them for a switch with fewer counters.
+- **CPU.** There is no limit, because `countersyncd` lost values in a test in which it could only use a part of the CPUs. The requests are for a switch at full load. Lower them for a switch with fewer counters.
 
 #### 2.1.2. Data security
 
@@ -285,7 +285,7 @@ subjects:
 
 **New certificate.** If the same CA has signed the new certificate of the server, nothing changes on the switches. ClickHouse uses it after `SYSTEM RELOAD CONFIG`. A new CA needs a new Secret, like a new password. Replace the certificates of the servers during this update: each container only trusts the old or the new CA, and drops its values until the server has the right certificate.
 
-Every change of the manifest restarts the container. No values are stored during this time, which was 11 s in the test.
+Every change of the manifest restarts the container. No values are stored during this time, see [Interruptions](#58-interruptions).
 
 ### 2.2. Data plane
 
@@ -293,10 +293,10 @@ Every change of the manifest restarts the container. No values are stored during
 flowchart TB
     subgraph switch ["Switch"]
         direction LR
-        module["Kernel module"] -- "IPFIX" --> socket["Netlink socket<br/>256 MiB"] --> countersyncd
+        module["Kernel module"] -- "IPFIX" --> socket["Netlink<br/>socket"] --> countersyncd
         subgraph countersyncd ["countersyncd"]
             direction LR
-            decode("Receive<br/>and decode") --> collect("Collect<br/>32 MiB or 1 s") --> encode("Encode and<br/>compress") --> send("Send<br/>up to 128 at once")
+            decode("Receive<br/>and decode") --> collect("Collect<br/>a batch") --> encode("Encode and<br/>compress") --> send("Send several<br/>at once")
         end
     end
     switch == "HTTPS" ==> server[("ClickHouse")]
@@ -304,22 +304,15 @@ flowchart TB
 
 1. **Kernel module.** The module of the ASIC vendor receives the samples as IPFIX records, and sends them through a generic netlink socket. It is part of the HFT HLD.
 2. **Receive and decode.** `countersyncd` reads the messages, and decodes each counter to a 64-bit number.
-3. **Collect.** It collects 32 MiB of values, or the values of 1 s if these are less. At 140 million values per second, this takes 30 ms and results in 33 INSERTs per second. A switch with less than 4 million values per second sends one INSERT per second.
+3. **Collect.** It collects the values in a batch, because a few large INSERTs cost the server much less than many small ones. A batch is sent when it is full. With few counters, it takes long to fill, so it is sent after a maximum time at the latest.
 4. **Encode and compress.** All samples of a template become one block. It has the sampling time of each sample, a base for each counter, and a 32-bit offset for each value. The server adds both numbers again, so the values stay exact. If an offset does not fit into 32 bits, a new block starts. Zstd compresses the blocks.
-5. **Send.** Each INSERT is one HTTPS request. The server replies when all tables have the data. Up to 128 INSERTs are in flight at the same time, which is enough for an RTT of 200 ms.
+5. **Send.** Each INSERT is one HTTPS request. The server replies when all tables have the data. Several INSERTs are in flight at the same time, so the rate stays the same if the server is far away.
 
 `countersyncd` only sends the names of the switch and of the counters once per template, before its first values. The existing outputs, such as COUNTERS_DB and OpenTelemetry, work as before.
 
 #### 2.2.1. No loss
 
-While the server is slow, the values wait in memory. At 140 million values per second, this is enough for about 4 s:
-
-| Place | Size | Time |
-| ----- | ---- | ---- |
-| INSERTs in flight, compressed | 128 times 32 MiB of values | 3.8 s |
-| Netlink socket | 256 MiB | 0.2 s |
-
-In a test, a server that stopped for 3 s caused no loss. `countersyncd` never needed more than 1.7 GiB of memory.
+While the server is slow, or stops for a moment, the values wait in memory: first in the INSERTs that are in flight, and then in the buffer of the netlink socket. [Switch at full load](#52-switch-at-full-load) shows for how long this is enough.
 
 Values are only lost in these cases, and the log shows each of them:
 
@@ -327,18 +320,20 @@ Values are only lost in these cases, and the log shows each of them:
 | ---- | --- |
 | The server is slow for a longer time, and the kernel drops messages | `Netlink receive buffer full (ENOBUFS)` |
 | The server cannot be reached, or its disk is full | The number of dropped values, `discarded_points` |
-| An INSERT fails, for example after the timeout of 45 s. It is not repeated, because the server may already have stored it | An error, and `unacked_points` does not return to 0 |
-| `countersyncd` does not run, for example during an update. A crash also loses the values that it has not sent yet, usually those of the last second | A new `run_id` |
+| An INSERT fails, for example after a timeout. It is not repeated, because the server may already have stored it | An error, and `unacked_points` does not return to 0 |
+| `countersyncd` does not run, for example during an update. A crash also loses the values that it has not sent yet | A new `run_id` |
 
-A power failure of the server can also lose the last seconds, unless `fsync` is enabled, see [ClickHouse](#42-clickhouse).
+A power failure of the server can also lose the newest values, unless `fsync` is enabled, see [ClickHouse](#42-clickhouse).
 
 #### 2.2.2. Always enabled
 
-- **`countersyncd` ends.** The container ends with it, and Kubernetes starts it again. This took 12 s in the test. If this happens several times, Kubernetes waits longer before each start, up to 5 minutes.
-- **The server cannot be reached, or its disk is full.** With the policy `drop-and-reconnect`, `countersyncd` keeps running. It tries again after up to 1 s, and doubles this delay with every attempt, up to 30 s.
+- **`countersyncd` ends.** The container ends with it, and Kubernetes starts it again. If this happens several times, Kubernetes waits longer before each start.
+- **The server cannot be reached, or its disk is full.** With the policy `drop-and-reconnect`, `countersyncd` keeps running. It tries again, and waits longer after every failed attempt.
 - **The cluster cannot be reached.** The container keeps running, and can also restart.
-- **The switch restarts.** The container starts when the switch has joined the cluster again. By default, SONiC waits 5 minutes before it joins. For an earlier start, reduce `join_latency_on_boot_seconds` in `/etc/sonic/remote_ctr.config.json`.
+- **The switch restarts.** The container starts when the switch has joined the cluster again. By default, SONiC waits for some minutes before it joins. For an earlier start, reduce `join_latency_on_boot_seconds` in `/etc/sonic/remote_ctr.config.json`.
 - **Users run many queries.** Queries only run on the server, and never on the switch. The server limits their CPU threads, memory and number, so that enough remains for the INSERTs, see [ClickHouse](#42-clickhouse). INSERTs have no such limit.
+
+[Interruptions](#58-interruptions) shows how long it took in the tests until values arrived again.
 
 ## 3. Tables in ClickHouse
 
@@ -346,13 +341,15 @@ A power failure of the server can also lose the last seconds, unless `fsync` is 
 
 `countersyncd` only writes to `layouts` and `samples`. `samples` does not store anything itself. It passes every block on to materialized views, which rearrange it: the values of one counter are next to each other in `curves`, the sampling times of a template are in `times`, and a summary of each counter is in `summaries`.
 
-| Table | One row is | Kept for | Bytes per value |
-| ----- | ---------- | -------- | --------------: |
-| `layouts` | A template: the names of its switch and of its counters | always | negligible |
-| `samples` | A block as it arrives | not stored | 0 |
-| `curves` | The values of one counter in a block | 72 hours | 0.50 |
-| `times` | The sampling times of a block | 72 hours | 0.001 |
-| `summaries` | The first, last and highest value and the largest increase of one counter in a block | 72 hours | 0.025 |
+| Table | One row is | Kept |
+| ----- | ---------- | ---- |
+| `layouts` | A template: the names of its switch and of its counters | Always |
+| `samples` | A block as it arrives | Not stored |
+| `curves` | The values of one counter in a block | For the whole history |
+| `times` | The sampling times of a block | For the whole history |
+| `summaries` | The first, last and highest value and the largest increase of one counter in a block | For the whole history |
+
+Almost all of the disk space is for `curves`. The history is a [setting](#42-clickhouse) of the tables.
 
 For example, a template has two counters, and a block has three samples. `layouts` has the names of the switch and of the counters (shortened):
 
@@ -514,22 +511,22 @@ FROM curves;
 
 | Decision | Reason |
 | -------- | ------ |
-| One row per counter and block | A query only reads the counters that it asks for. An overview of 64 counters for 10 s reads 14 MB instead of 2.7 GB. The values take 0.5 instead of 2.0 bytes, because similar numbers are next to each other |
+| One row per counter and block | A query only reads the counters that it asks for, and not all the others that arrived with them. The values also take less space, because similar numbers are next to each other |
 | Names of the switch and of the counters in their own table | They are sent and stored once. A query finds its counters there, and then only reads their rows, whether they are from one or from many switches |
 | Sampling times in their own table | All counters of a template have the same sampling times, but each template has its own. One copy per block is exact and takes almost no space |
-| `Delta`, `T64` and `ZSTD(1)` for the values | Neighboring values of a counter are similar. `Delta` stores the increases, and `T64` cuts the high bits that they do not use. With `T64`, the values take 11% less space, and the INSERTs 6% less CPU time |
+| `Delta`, `T64` and `ZSTD(1)` for the values | Neighboring values of a counter are similar. `Delta` stores the increases, and `T64` cuts the high bits that they do not use. This saves disk space, and also CPU time for the INSERTs |
 | Summaries in their own table | Queries for long ranges only read them. They can also be kept longer than the values |
 | One partition per hour | The server deletes whole files, and queries skip the hours outside their range |
 | Delete by the time of arrival (`received`) | A wrong clock of a switch cannot delete values too early or keep them forever |
 | `index_granularity_bytes`, `use_primary_key_cache` | Read less for a short range, and limit the memory of the index |
-| `merge_selector_base`, files of at most 4 GiB | Fewer rounds of merging. Every value is written 4 to 5 times in total |
+| `merge_selector_base`, limited size of the files | Fewer rounds of merging, so the server writes every value less often |
 | `min_free_disk_bytes_to_perform_insert` | The server refuses INSERTs before the disk is completely full. Without this reserve, it could not even delete a partition |
 | `auto_statistics_types` = '' | A query with a JOIN does not read the statistics of all files first |
 | Views run with the rights of their creator | The account of the switches only needs INSERT on `layouts` and `samples` |
 
 ### 3.3. Queries
 
-Three views hide the tables. `switches` lists the switches. The other two take a list of switches, a list of objects, a list of statistics and a range of time in the last 72 hours. The counters can belong to different switches and templates.
+Three views hide the tables. `switches` lists the switches. The other two take a list of switches, a list of objects, a list of statistics and a range of time. The counters can belong to different switches and templates.
 
 | View | Result |
 | ---- | ------ |
@@ -556,7 +553,7 @@ To query all switches at once, use `sources = (SELECT groupArray(source) FROM hf
 
 `per_second` is the average increase in the step. `largest_increase` is the largest one from a sample to the next, so it still shows bursts that the average hides. A usual way to work is to find the interesting time with `overview`, and then to read every value around it with `series`.
 
-A block counts for the step in which it starts, so a step should be much longer than a block. At full load, a block has the values of 30 ms, and steps can be as short as 1 s. A switch that sends one INSERT per second needs steps of 10 s or more. In a test, the rate then differed by at most 1.4% from the exact one, and by up to 19% with steps of 1 s.
+A block counts for the step in which it starts. So a step should be much longer than a block, otherwise its rate is not exact. A switch with few counters has longer blocks than one at full load, and needs longer steps, see [Query times](#54-query-times).
 
 <details>
 <summary>Definition of the views</summary>
@@ -667,7 +664,7 @@ Only the first two options are required. All of them can be set in the ConfigMap
 | `--clickhouse-ca-file` | | PEM file | **CA certificate**, in addition to those of the system |
 | `--clickhouse-batch-bytes` | 32 MiB | 1 to 256 MiB | **Batch size**: values per INSERT, 8 bytes each |
 | `--clickhouse-flush-ms` | 1,000 | 1 to 5,000 | Longest time in ms to collect a batch. A server for [several switches](#57-several-switches-on-one-server) needs a long time, because small INSERTs cost almost as much as large ones |
-| `--clickhouse-in-flight` | 128 | 1 to 256 | **Parallel connections**: limit of INSERTs at the same time, each on its own connection. A near server only gets about 10 |
+| `--clickhouse-in-flight` | 128 | 1 to 256 | **Parallel connections**: limit of INSERTs at the same time, each on its own connection. The farther away the server is, the more of them are in use |
 | `--clickhouse-zstd-level` | −14 | −131,072 to 22 | **Compression level** of Zstd, which is the only method. Lower is faster, higher is smaller |
 | `--clickhouse-request-timeout-seconds` | 45 | 1 to 900 | Timeout of an INSERT |
 | `--clickhouse-transport-error-policy` | `stop` | `stop`, `drop-and-reconnect` | What to do when the server cannot be reached, is overloaded or has a full disk: end, or drop values and try again. Use `drop-and-reconnect` for permanent operation |
@@ -715,7 +712,7 @@ COUNTERSYNCD_CLICKHOUSE_TRANSPORT_ERROR_POLICY=drop-and-reconnect
 </clickhouse>
 ```
 
-**Limits for queries.** Users get an account that can only read. Its queries together use at most a third of the CPU threads and 48 GB of memory, so that enough remains for the INSERTs. These numbers are for a server with 48 threads and 128 GB of memory. At most 24 queries run at the same time, and the others wait:
+**Limits for queries.** Users get an account that can only read. All queries together only use a part of the CPU threads and of the memory, so that enough remains for the INSERTs. If too many queries arrive at the same time, some of them wait. The settings below are for the [server](#56-server-hardware) of a switch at full load:
 
 ```sql
 CREATE RESOURCE cpu (MASTER THREAD, WORKER THREAD);
@@ -735,13 +732,13 @@ GRANT SELECT ON hft.* TO reader;
 | ------- | ------- | ------- |
 | `TTL` of `curves` | 3 days | **History** of every value. It decides the [disk space](#55-history-and-disk-space) |
 | `TTL` of `times` and `summaries` | 3 days | History of the summaries. `times` has to stay as long as both other tables |
-| `CODEC` of `values` | `Delta, T64, ZSTD(1)` | **Compression on disk.** Higher levels save little: `ZSTD(6)` and `ZSTD(9)` take 3% less space, but two and three times the CPU time to merge files |
+| `CODEC` of `values` | `Delta, T64, ZSTD(1)` | **Compression on disk.** Higher levels of Zstd save little space, but take much more CPU time to merge files |
 | `min_free_disk_bytes_to_perform_insert` | 10 GiB | The server refuses INSERTs when less than this is free, see [Full disk](#55-history-and-disk-space) |
-| `fsync_after_insert`, `fsync_part_directory` | off | A power failure of the server can lose the last seconds, as usual for ClickHouse. Set both to 1 if the disks have a protected write cache |
+| `fsync_after_insert`, `fsync_part_directory` | off | A power failure of the server can lose the newest values, as usual for ClickHouse. Set both to 1 if the disks have a protected write cache |
 
 ## 5. Performance report
 
-All results are with the default parameters. The switch at full load and the server with queries were tested separately, see [Test plan](#6-test-plan).
+All results are with the default parameters. The switch at full load and the server with queries were tested separately, see [Test conditions](#59-test-conditions).
 
 ### 5.1. Summary
 
@@ -785,6 +782,9 @@ In setup A, a generator on the switch took the place of the ASIC, and ClickHouse
 
 - **Disk.** `countersyncd` does not write the values to the disk of the switch.
 - **Network.** The generated values compress less than recorded ones. With recorded port counters, a full switch needs 1.7 Gbit/s on average and 2.4 Gbit/s at peak. This is more than a management port with 1 Gbit/s can carry, so the switch has to reach the server through a front panel port.
+- **Slow server.** The INSERTs in flight hold up to 128 times 32 MiB of values, and the netlink socket holds 256 MiB. At 140 million values per second, this is enough for about 4 s. In a test, a server that stopped for 3 s caused no loss, and `countersyncd` needed at most 1.7 GiB of memory.
+- **Long RTT.** `countersyncd` was started 12 more times with 200 ms more RTT, and did not lose a value either.
+- **Other machines.** A development machine in place of the switch stored 146.5 to 150.5 million values per second, with both kinds of counters and also with the final version. A virtual switch stored 56 million, because its emulated network card is too slow for more. Neither lost a value.
 
 ### 5.3. Server with INSERTs and queries
 
@@ -805,7 +805,7 @@ In setup B, the server had about a third of the recommended hardware and got a t
 
 - **Queries do not slow down the export.** The server stores all values at the rate at which they arrive, and confirms 99% of the INSERTs within 1.2 s.
 - **The limit for queries is necessary.** Every INSERT creates new files, which the server merges in the background. With the limit, there were never more than 120 files, with and without queries. Without it, 16 users slowed down the merges. After 6 minutes, there were 380 files, and their number still grew. ClickHouse delays INSERTs when there are 1,000.
-- **Disk writes.** Large files are only merged every few minutes, so the numbers of short tests differ. In total, the server wrote 2.1 to 2.6 bytes per value. This document calculates with 2.4, which is 340 MB/s at full load.
+- **Disk writes.** Large files are only merged every few minutes, so the numbers of short tests differ. In total, the server wrote 2.1 to 2.6 bytes per value, so every value is written 4 to 5 times. This document calculates with 2.4, which is 340 MB/s at full load.
 - **Full load.** A full server is like three of these, so the [summary](#51-summary) has three times the numbers for 4 users.
 
 ### 5.4. Query times
@@ -833,10 +833,12 @@ Setup B again, while values arrive. The queries ask for the latest values of ran
 - **Earlier values.** They come from the disk. With 4 users, the medians were 0.1 to 1.2 s, and 95% of the queries took less than 2.3 s.
 - **Large results.** Every value of 512 counters took 3 s for 10 s (50 million values), and 11 to 17 s for 1 minute (298 million values). These queries needed less than 1 GB of memory, because the server sends the values while it reads them.
 - **Full history.** Queries are not slower with as many files as 3 days of values and 10 days of summaries have, which is more than the default history. An overview of 64 counters took 0.3 s for one hour and 3.2 s for one day. This was tested before `T64` was added, without INSERTs, and most of the files were in memory.
+- **One row per counter.** An overview of 64 counters for 10 s reads 14 MB. If the table had one row per sample, as the values arrive, this would be 2.7 GB.
+- **Steps of `overview`.** At full load, a block has the values of 30 ms, and steps can be as short as 1 s. A switch that sends one INSERT per second needs steps of 10 s or more. In a test, the rate then differed by at most 1.4% from the exact one, and by up to 19% with steps of 1 s.
 
 ### 5.5. History and disk space
 
-On the disk, a value takes about 0.5 bytes instead of 8, together with its sampling time and its summary. It takes more when the counters change more often, so two recordings of ports were measured. "Typical" has the bytes received, the bytes sent and the drops, and 22% of the values differ from the one before. "Worst case" only has the bytes received on busy ports, and 46% of the values differ.
+On the disk, a value takes about 0.5 bytes instead of 8: 0.50 in `curves`, 0.025 in `summaries` and 0.001 in `times`. It takes more when the counters change more often, so two recordings of ports were measured. "Typical" has the bytes received, the bytes sent and the drops, and 22% of the values differ from the one before. "Worst case" only has the bytes received on busy ports, and 46% of the values differ.
 
 |                                         |  Typical | Worst case |
 | --------------------------------------- | -------: | ---------: |
@@ -853,9 +855,10 @@ The history decides the size of the disk. It should be at most 80% full:
 | 3 days (default) | 3 days       |         20 TB |         25 TB |            40 TB |            50 TB |
 | 10 days         | 10 days       |         64 TB |         81 TB |           130 TB |           163 TB |
 
-- **Deletion.** The server deletes a file when all of its values have expired. A file has values of up to one hour, so they remain up to about one hour longer.
-- **Compression.** The server compresses all values when they arrive, so the last 24 hours take as little space as older ones. Compressing older values once more with `ZSTD(9)` would only save another 3%.
+- **Deletion.** The server deletes a file when all of its values have expired. A file has values of up to one hour, so they remain up to about one hour longer. In a test with a history of 10 minutes, the tables stopped growing after this time, and no value got older than 11 minutes.
+- **Compression.** The server compresses all values when they arrive, so the last 24 hours take as little space as older ones. With one row per sample, a value would take 2.0 bytes. `T64` saves 11% of the space, and 6% of the CPU time for the INSERTs. `ZSTD(6)` and `ZSTD(9)` would only save another 3%, but take two and three times the CPU time to merge files.
 - **Full disk.** When less than 10 GiB are free, the server refuses INSERTs, and `countersyncd` drops the values. All stored values can still be read. The export continues by itself about 8 minutes after the oldest ones have expired, because ClickHouse keeps deleted files for this time. To continue earlier, delete a partition with `ALTER TABLE hft.curves DROP PARTITION`. In a test without this reserve, the disk was completely full, and this command failed.
+- **Other counters.** The recordings only have port counters. Generated values show the range: a watermark with a new value every 5 ms took 0.14 bytes per value, and the occupancy of a queue that changes with every sample took 1.1 bytes.
 
 ### 5.6. Server hardware
 
@@ -909,6 +912,43 @@ A switch with less than 4 million values per second sends one INSERT per second.
 - **Shared history.** All switches of a database keep their values for the same time. If they need different times, use one database for each, with `--clickhouse-database`.
 - **Shared failures.** If the server fails or its disk is full, this affects all of its switches.
 
+### 5.8. Interruptions
+
+These times are from a virtual switch with Kubernetes. Values that arrive while `countersyncd` does not run are lost:
+
+| Event | Result |
+| ----- | ------ |
+| First deployment | `countersyncd` runs after 7 s, and Kubernetes reports the container as ready after 21 s |
+| New password | No values for 11 s |
+| New image, or new option | The rollout takes 26 s |
+| `countersyncd` crashes | It runs again after 12 s. If it soon crashes again, this takes about 30 s |
+| `countersyncd` crashes while the cluster cannot be reached | It runs again after 10 s |
+| The switch restarts | The container is ready after 408 s. With `join_latency_on_boot_seconds` = 30 instead of 300, this takes 134 s |
+| The switch leaves the cluster, and joins again | The container is ready within 40 s after the switch has joined |
+| The full disk of the server has space again | Values arrive again after 17 s |
+
+### 5.9. Test conditions
+
+The [test plan](#6-test-plan) describes both setups. [Several switches](#57-several-switches-on-one-server) has its own numbers.
+
+| | Setup A: switch | Setup B: server |
+| --------- | -------------- | -------------- |
+| Machine | A real switch with 16 CPU threads | 15 CPU threads at 3.4 GHz and 32 GiB of memory. This is about a third of the recommended server |
+| ClickHouse | On the test server, with the values in memory. In the tests with other machines, it only kept the number and the sums of each counter | On a disk that writes at most 167 MB/s |
+| Tables | An earlier version | `tables.sql` |
+| Options | Defaults | INSERTs of 4.5 million values, about the same size as with the defaults |
+| Counters | 14,004 in 4 templates | 15,072 in 10 templates |
+| Values per second | Up to 150.5 million, which is 7% above the requirement | 46.7 million, a third of the requirement |
+| Values in total | 84 billion in more than 9 minutes | 17.9 billion in more than 6 minutes, and twice as many with 16 users |
+| Width of the counters | 64 bits, or 64, 32, 48 and 24 bits in turn | 64 bits |
+| Values that differ from the one before | 41% | 22% |
+| RTT | Local, or 200 ms more | Local |
+| Users | None | 0, 1, 4 or 16. Each sends the next query as soon as the last one has ended |
+| Queries | None | Random ports of all templates: 8 to 512 counters, 10 ms to 1 min, every value or overview, latest or earlier values |
+| Limit for queries | None | 5 CPU threads, 8 queries at the same time, and 2 GB of memory for each |
+
+Most tests ran before several switches could share a server. The tables then had the name of the switch in every row, and `--clickhouse-flush-ms` was 100 by default. The results still apply: at more than 42 million values per second, a batch is full before 100 ms have passed. With the same values, the tables now take the same space, the INSERTs take the same CPU time, and a query for one switch takes at most 15% longer. The tests F28, F29, P9 and P10 used the final version.
+
 ## 6. Test plan
 
 ### 6.1. Test architecture
@@ -956,23 +996,19 @@ Only the tests use minikube and the PTF container. The manifest, the commands, t
 
 ### 6.2. Parameters
 
-| Parameter | A. Functional tests | A. Performance | B. Performance |
-| --------- | ------------------- | -------------- | -------------- |
-| Switch | Virtual, with 6 CPU threads and 8 GB of memory | P1 to P3: real, with 16 CPU threads. P4: a development machine. P5: virtual | None |
-| ClickHouse | In the PTF container | P1 to P3: on the test server, with the values in memory. P4 and P5: in the PTF container | On a disk that writes at most 167 MB/s, with 15 CPU threads at 3.4 GHz and 32 GiB of memory. This is about a third of the recommended server |
-| Tables | `tables.sql` | P1 to P3: an earlier version. P4 and P5: only the number and the sums of each counter | `tables.sql` |
-| Options | Defaults, and those of the manifest | Defaults | INSERTs of 4.5 million values, about the same size as with the defaults |
-| Counters | 14,004 in 4 templates | 14,004 in 4 templates | 15,072 in 10 templates |
-| Values per second | 7 million | P1 to P4: up to 150.5 million, which is 7% above the requirement. P5: 56 million | 46.7 million, a third of the requirement |
-| Values in total | 1.8 to 910 million | P1 to P4: 84 billion in more than 9 minutes. P5: 30 billion in 9 minutes | 17.9 billion in more than 6 minutes, and twice as many with 16 users |
-| Width of the counters | 64 bits | 64 bits, or 64, 32, 48 and 24 bits in turn | 64 bits |
-| Values that differ from the one before | 41% | 41% | 22% |
-| RTT | Local | Local, or 200 ms more | Local |
-| Users | None | None | 0, 1, 4 or 16. Each sends the next query as soon as the last one has ended |
-| Queries | None | None | Random ports of all templates: 8 to 512 counters, 10 ms to 1 min, every value or overview, latest or earlier values |
-| Limit for queries | None | None | 5 CPU threads, 8 queries at the same time, and 2 GB of memory for each |
+| Parameter | Values |
+| --------- | ------ |
+| Deployment | Kubernetes, or SONiC itself |
+| Switch | Virtual, real, or a development machine in its place |
+| Source of the values | The ASIC, the generator, or recorded port counters |
+| Rate | Low in most functional tests, and above the [requirement](#1-requirements) in the performance tests of the export. Setup B gets the same share of the full load as it has of the recommended hardware |
+| Width of the counters | 64 bits, or mixed |
+| RTT | Local, or long |
+| Switches that share a server | One, or many |
+| Users | None, one, or several. Each sends the next query as soon as the last one has ended |
+| Queries | Few or many counters, short or long ranges, every value or an overview, latest or earlier values |
 
-Most tests ran before several switches could share a server. The tables then had the name of the switch in every row, and `--clickhouse-flush-ms` was 100 by default. The results still apply: at more than 42 million values per second, a batch is full before 100 ms have passed. With the same values, the tables now take the same space, the INSERTs take the same CPU time, and a query for one switch takes at most 15% longer. F28, F29, P9 and P10 used the final version, and P9 has [its own parameters](#57-several-switches-on-one-server).
+The performance tests use the default options. Their numbers are in [Test conditions](#59-test-conditions).
 
 ### 6.3. Procedure
 
@@ -980,7 +1016,7 @@ Setup A, once:
 
 1. Deploy the testbed as usual, with a SONiC image that was built with `INCLUDE_KUBERNETES=y`. The public images do not include Kubernetes.
 2. Start minikube with Kubernetes 1.22.2, the version of SONiC, and let the switch join.
-3. Copy the program `clickhouse` into the PTF container, or add it to the PTF image, as for InfluxDB. It is one file of 800 MB. Start it with HTTPS and the certificate of a test CA, and create the tables and the accounts.
+3. Copy the program `clickhouse` into the PTF container, or add it to the PTF image, as for InfluxDB. Start it with HTTPS and the certificate of a test CA, and create the tables and the accounts.
 4. Load the image of the `hft` container into the switch, and deploy it with the [commands](#211-deployment) of this document.
 
 Functional tests:
@@ -991,18 +1027,18 @@ Functional tests:
 
 Performance of the export:
 
-1. Start with empty tables and the default options. The memory of the PTF container is too small for all values of this test. Replace the materialized views by one that only keeps the number, the sum and the time-weighted sum of each counter. Then ClickHouse only needs 4 CPU threads and 3 GB of memory.
-2. The generator sends all counters at a fixed rate for 9 minutes, and counts the messages that the kernel does not accept.
+1. Start with empty tables and the default options. The memory of the PTF container is too small for all values of this test. Replace the materialized views by one that only keeps the number, the sum and the time-weighted sum of each counter.
+2. The generator sends all counters at a fixed rate for several minutes, and counts the messages that the kernel does not accept.
 3. Wait until the server has confirmed the last INSERT. This time counts for the rate of stored values.
 4. For each counter, compare the number, the sum and the time-weighted sum with an independent model of the generator.
-5. Record CPU, memory and network of the switch and of the server every second.
+5. Record CPU, memory and network of the switch and of the server during the test.
 
 Setup B:
 
-1. Fill the tables with four minutes of values, so that there is a history.
+1. Fill the tables with some minutes of values, so that there is a history.
 2. Send the INSERTs on their schedule, while the users query all the time.
 3. Measure how long after its scheduled time each INSERT is confirmed, and how long each query takes.
-4. Record CPU, memory, disk and network of the server every second, and what the merges write until they are finished.
+4. Record CPU, memory, disk and network of the server during the test, and what the merges write until they are finished.
 5. In a separate run, compare the results of queries with the recording.
 
 ### 6.4. Functional tests
@@ -1013,72 +1049,74 @@ F6 to F8 and F29 are from setup B. The other results are from setup A with a vir
 
 | No. | Requirement | Test | Result |
 | --- | ----------- | ---- | ------ |
-| F1  | R2 | Compare each of 1.8 million stored values with the model of the generator | All equal |
+| F1  | R2 | Compare every stored value with the model of the generator | All equal |
 | F2  | R2 | The same for mixed widths, on a development machine | All equal |
-| F3  | R2 | The [HFT tests](https://github.com/sonic-net/sonic-mgmt/blob/master/docs/testplan/HFT-test-plan.md) of sonic-mgmt with a real ASIC and the export enabled | 10 of 10 passed, with an earlier version of the export |
-| F4  | R2 | Stop the server for 3 s at 140 million values per second, on a development machine | No loss |
+| F3  | R2 | The [HFT tests](https://github.com/sonic-net/sonic-mgmt/blob/master/docs/testplan/HFT-test-plan.md) of sonic-mgmt with a real ASIC and the export enabled | All passed, with an earlier version of the export |
+| F4  | R2 | Stop the server for a moment at full load, on a development machine | No loss |
 | F5  | R2 | Unit tests: values that do not fit into a 32-bit offset, new templates, unavailable server, both error policies, limits, shutdown | Passed |
-| F6  | R2, R3 | Compare the results of `series` and `overview` with a recording of ten templates that have different sampling times | 87 million values and 78,485 rows are equal |
-| F7  | R4 | Keep values for 10 minutes instead of 72 hours, while more of them arrive for 25 minutes | The tables stop growing after 10 minutes, and no value gets older than 11 minutes. All INSERTs of the 71 billion values succeed at the same rate as before |
-| F8  | R3, R5 | Fill the disk of a small server. Then the same with a virtual switch | The server refuses INSERTs, and stored values can still be read. It accepts INSERTs again after a partition has been deleted, or by itself about 8 minutes after the oldest values have expired. `countersyncd` keeps running, and exports again 17 s after the server has space |
+| F6  | R2, R3 | Compare the results of `series` and `overview` with a recording of several templates that have different sampling times | All values and rows are equal |
+| F7  | R4 | Shorten the history to some minutes, and send values for much longer | The server deletes the old values, and the tables stop growing. All INSERTs succeed at the same rate as before |
+| F8  | R3, R5 | Fill the disk of a small server. Then the same with a virtual switch | The server refuses INSERTs, and stored values can still be read. It accepts INSERTs again after a partition has been deleted, or by itself after the oldest values have expired. `countersyncd` keeps running, and exports again |
 
 **Operation:**
 
 | No. | Requirement | Test | Result |
 | --- | ----------- | ---- | ------ |
-| F9  | R5 | Deploy with the manifest | `countersyncd` runs after 7 s, and Kubernetes reports the container as ready after 21 s |
-| F10 | R5 | Delete the DaemonSet while values arrive | `countersyncd` first sends what it has collected, and ends within 5 s. All of the 42 million values that it received are stored |
-| F11 | R5 | Kill `countersyncd` twice | It runs again after 12 s. The second time, Kubernetes waits longer, and it takes about 30 s |
-| F12 | R2, R5 | Restart the server, and later stop it for 20 s, while values arrive | `countersyncd` keeps running and reconnects by itself. Its log accounts for all of the 702 million values: stored, dropped or not confirmed |
-| F13 | R5 | Roll out a new image and a new option, and take the option back with `kubectl rollout undo` | The new image and the new option each take about 26 s. The values that are sent after each of the three steps are stored |
-| F14 | R5 | Disconnect the switch from the cluster for 7 minutes. Then kill `countersyncd` | All of the 910 million values are stored. The container also starts again without the cluster, after 10 s |
-| F15 | R5 | Restart the switch | The container starts by itself, and is ready 408 s later. With `join_latency_on_boot_seconds` = 30 instead of 300, this takes 134 s |
+| F9  | R5 | Deploy with the manifest | `countersyncd` runs, and Kubernetes reports the container as ready |
+| F10 | R5 | Delete the DaemonSet while values arrive | `countersyncd` first sends what it has collected, and then ends. All values that it received are stored |
+| F11 | R5 | Kill `countersyncd` twice | It runs again both times. The second time, Kubernetes waits longer |
+| F12 | R2, R5 | Restart the server, and later stop it for some seconds, while values arrive | `countersyncd` keeps running and reconnects by itself. Its log accounts for every value: stored, dropped or not confirmed |
+| F13 | R5 | Roll out a new image and a new option, and take the option back with `kubectl rollout undo` | The values that are sent after each of the three steps are stored |
+| F14 | R5 | Disconnect the switch from the cluster for some minutes. Then kill `countersyncd` | The export goes on without the cluster, and all values are stored. The container also starts again without it |
+| F15 | R5 | Restart the switch | The switch joins the cluster by itself, and the container starts |
 | F16 | R5 | `config reload` on the switch | The container keeps running, and exports again as soon as the templates are in STATE_DB |
-| F17 | R5 | The switch leaves the cluster, and joins again | The container ends as in F10. It is ready again within 40 s after the switch has joined |
-| F18 | R5 | Send the values through a front panel port | All 70 million values are stored, and all of this traffic uses the port |
+| F17 | R5 | The switch leaves the cluster, and joins again | The container ends as in F10. It starts again after the switch has joined |
+| F18 | R5 | Send the values through a front panel port | All values are stored, and all of this traffic uses the port |
 | F19 | R5 | Export without Kubernetes, with `hft.env` | All values are stored |
 
 **Security:**
 
 | No. | Requirement | Test | Result |
 | --- | ----------- | ---- | ------ |
-| F20 | R5, R6 | Change the password while values arrive, then go back to the previous Secret with `kubectl rollout undo` | No INSERT fails. No values are received for 11 s, while the container restarts |
+| F20 | R5, R6 | Change the password while values arrive, then go back to the previous Secret with `kubectl rollout undo` | No INSERT fails. No values are received while the container restarts |
 | F21 | R6 | Search for the password in the process list, the environment of all processes, the container runtime, the databases, the logs, the disk of the switch, and the archive of `show techsupport` | Only in the file in memory |
 | F22 | R6 | Read, change and delete values with the account of the switches, and log in from another network | All refused |
 | F23 | R6 | Use a server whose certificate comes from another CA | No connection, and nothing is stored |
 | F24 | R6 | Use a wrong password, then roll out the right one | `countersyncd` ends with an error, then works again |
 | F25 | R6 | From the switch, connect to the HTTPS port without encryption, and to the other ports of the server | Refused |
 | F26 | R6 | On the switch, read the Secrets of the cluster as root, with the certificates of SONiC and of the kubelet | With the [rights](#212-data-security) in this document, only the Secret of its own container is readable |
-| F27 | R5, R6 | Replace the certificate of the server while values arrive. Then use one of a new CA, with a new Secret | Same CA: all of the 210 million values are stored. New CA: the values that are sent after the update are stored |
+| F27 | R5, R6 | Replace the certificate of the server while values arrive. Then use one of a new CA, with a new Secret | Same CA: all values are stored. New CA: the values that are sent after the update are stored |
 
 **Several switches:**
 
 | No. | Requirement | Test | Result |
 | --- | ----------- | ---- | ------ |
 | F28 | R7 | Give the switch the host name `sonic` in the tables, and take this back | The values are first stored under `sonic-` and the MAC address, then under the old name. `switches` shows both |
-| F29 | R7 | Setup B with 30 switches. Compare one query for ten of them with a query for each | Both views return the same rows |
+| F29 | R7 | Setup B with many switches. Compare one query for several of them with a query for each | Both views return the same rows |
+
+[Interruptions](#58-interruptions) has the times that were measured in F8, F9, F11, F13 to F15, F17 and F20.
 
 ### 6.5. Performance tests
 
-| No. | Requirement | Test | Result |
-| --- | ----------- | ---- | ------ |
-| P1  | R1, R2 | Setup A with a real switch, 64-bit counters | 150.5 million values per second, no loss |
-| P2  | R1, R2 | The same with mixed widths | 150.5 million values per second, no loss |
-| P3  | R1, R2 | The same with 64-bit counters and 200 ms more RTT, and 12 more starts with this RTT | 149.4 million values per second, no loss in any of them |
-| P4  | R1, R2 | Setup A with ClickHouse in the PTF container, and a development machine in place of the switch. 9 minutes each with 64-bit counters and with mixed widths | 150.5 and 146.5 million values per second, no loss |
-| P5  | R1, R2 | Setup A with a virtual switch. 9 minutes with 64-bit counters | 56 million values per second, no loss. At higher rates, its emulated network card is too slow |
-| P6  | R3, R5 | Setup B with 0, 1, 4 and 16 users | The same INSERT rate in all cases, and 3.9 to 7.6 queries per second. The number of files does not grow |
-| P7  | R5 | Setup B with 16 users, without the limit for queries | The same INSERT rate for 6 minutes, but the merges fall behind |
-| P8  | R3, R4 | Queries with more files than 72 hours have (3 days of values and 10 days of summaries), without INSERTs. This test used the tables before `T64` was added | Not slower than with a few minutes |
-| P9  | R7 | Setup B with 30 and with 100 switches | 45.6 and 15.2 million values per second, no loss. 99% of the INSERTs are confirmed within 0.13 and 0.05 s |
-| P10 | R1, R2 | P4 with the final version, and ClickHouse in a container of its own | 150.5 million values per second with 64-bit counters and with mixed widths, no loss |
+| No. | Requirement | Test | Result | Numbers |
+| --- | ----------- | ---- | ------ | ------- |
+| P1  | R1, R2 | Setup A with a real switch above full load, 64-bit counters | No loss | [5.2](#52-switch-at-full-load) |
+| P2  | R1, R2 | The same with mixed widths | No loss | [5.2](#52-switch-at-full-load) |
+| P3  | R1, R2 | The same with 64-bit counters and a long RTT, with many starts | No loss in any of them | [5.2](#52-switch-at-full-load) |
+| P4  | R1, R2 | Setup A with ClickHouse in the PTF container, and a development machine in place of the switch. 64-bit counters, and mixed widths | No loss | [5.2](#52-switch-at-full-load) |
+| P5  | R1, R2 | Setup A with a virtual switch, 64-bit counters | No loss up to the rate that its emulated network card can send | [5.2](#52-switch-at-full-load) |
+| P6  | R3, R5 | Setup B without users, and with more and more of them | The INSERT rate stays the same, and the number of files does not grow | [5.3](#53-server-with-inserts-and-queries), [5.4](#54-query-times) |
+| P7  | R5 | Setup B with many users, without the limit for queries | The INSERT rate stays the same, but the merges fall behind | [5.3](#53-server-with-inserts-and-queries) |
+| P8  | R3, R4 | Queries with more files than the whole history has, without INSERTs | Not slower than with a short history | [5.4](#54-query-times) |
+| P9  | R7 | Setup B with many switches | No loss | [5.7](#57-several-switches-on-one-server) |
+| P10 | R1, R2 | P4 with the final version, and ClickHouse in a container of its own | No loss | [5.2](#52-switch-at-full-load) |
 
 ### 6.6. Not tested yet
 
-- A server with physical disks at the full load, with queries, for at least 24 hours. Its numbers in this document are scaled up from a third of the load. Without queries, an earlier version with other options stored the full load on physical disks for 10 minutes without loss.
+- A server with physical disks at full load, with queries, for a day or longer. Its numbers in this document are scaled up from a smaller test. Without queries, an earlier version with other options stored the full load on physical disks for some minutes without loss.
 - Kubernetes and ClickHouse in the PTF container together with a real switch. The functional tests used a virtual switch. In the tests with a real one, `countersyncd` was started by hand, and ClickHouse ran on the test server itself.
-- Queue and buffer counters. The recordings only have port counters. Generated values show the range: a watermark with a new value every 5 ms took 0.14 bytes per value, and the occupancy of a queue that changes with every sample took 1.1 bytes, twice as much as a typical port counter.
-- An RTT of more than 200 ms, and connections that lose packets.
+- Recordings of queue and buffer counters. Only generated values were measured, see [History and disk space](#55-history-and-disk-space).
+- A longer RTT than in P3, and connections that lose packets.
 - Several real switches with one server, and users who query a server while several switches send. The INSERTs of P9 were generated.
 
 The results come from separate scripts. [sonic-mgmt#30193](https://github.com/sonic-net/sonic-mgmt/pull/30193) adds cases that repeat F1, F4, F10 to F16, F19 to F23, and F28 on any testbed, at a low rate. They passed on a virtual switch with the final version of the program, the options and the tables.
