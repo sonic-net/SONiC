@@ -153,34 +153,36 @@ fe80:1000:2000:3000::1
         container DNS_OPTIONS {
             description "DNS_OPTIONS requires at least one DNS_NAMESERVER to be set.";
 
-            leaf-list search {
-                description "Configure the DNS search suffix list";
-                type inet:host;
-            }
-
-            leaf ndots {
-                description "Sets a threshold for the number of dots which must appear in a name given before an initial absolute query will be made";
-                type uint8 {
-                    range "0..15";
+            container GLOBAL {
+                leaf-list search {
+                    description "Configure the DNS search suffix list";
+                    type inet:host;
                 }
-                default 1;
-            }
 
-            leaf timeout {
-                description "Sets the amount of time in seconds the resolver will wait for a response from a remote name server before retrying the query via a different name server.";
-                type uint8 {
-                    range "1..30";
+                leaf ndots {
+                    description "Sets a threshold for the number of dots which must appear in a name given before an initial absolute query will be made";
+                    type uint8 {
+                        range "0..15";
+                    }
+                    default 1;
                 }
-                default 5;
-            }
 
-            leaf attempts {
-                description "Sets the number of times the resolver will send a query to its name servers before giving up and returning an error to the calling application.";
-                type uint8 {
-                    range "1..5";
+                leaf timeout {
+                    description "Sets the amount of time in seconds the resolver will wait for a response from a remote name server before retrying the query via a different name server.";
+                    type uint8 {
+                        range "1..30";
+                    }
+                    default 5;
                 }
-                default 2;
-            }
+
+                leaf attempts {
+                    description "Sets the number of times the resolver will send a query to its name servers before giving up and returning an error to the calling application.";
+                    type uint8 {
+                        range "1..5";
+                    }
+                    default 2;
+                }
+            } /* end of container GLOBAL */
 
             when "count(../DNS_NAMESERVER/DNS_NAMESERVER_LIST/ip) > 0";
         } /* end of container DNS_OPTIONS */
@@ -199,10 +201,12 @@ Config DB will be extended with the following table:
 		"fe80:1000:2000:3000::1": {}
 	},
 	"DNS_OPTIONS": {
-		"search": [ "d1.example.com", "d2.example.com", "d3.example.com" ],
-		"ndots": 0,
-		"timeout": 1,
-		"attempts": 2
+		"GLOBAL": {
+			"search": [ "d1.example.com", "d2.example.com", "d3.example.com" ],
+			"ndots": 0,
+			"timeout": 1,
+			"attempts": 2
+		}
 	}
 }
 ```
