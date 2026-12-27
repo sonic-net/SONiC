@@ -80,7 +80,7 @@ The resolv-config is systemd service that runs on the host side of SONiC OS. It 
 2. It can be called in the runtime from hostcfgd when the changes are made in the `DNS_NAMESERVER` or `DNS_OPTIONS` table in Config DB.
 3. It can be called by the user using systemctl restart command.
 
-On start, resolv-config service calls resolv-config.sh bash script with no argument. 
+On start, resolv-config service calls resolv-config.sh bash script with the `start` argument. 
 
 #### resolv-config.sh
 
@@ -165,9 +165,11 @@ The YANG model accepts `DNS_OPTIONS` only when at least one nameserver is config
 If the last nameserver is deleted first, `DNS_OPTIONS|GLOBAL` stays in Config DB and the configuration is no longer valid:
 
 - `config apply-patch` rejects every patch that leaves no nameserver configured, including one that only removes `DNS_OPTIONS`.
-- `config reload` without `-f` rejects a `config_db.json` saved in this state.
+- `config reload` rejects a configuration file saved in this state. `config reload -f` with the default file skips the check.
 
 To recover, use separate steps: add a nameserver with `config dns nameserver add`, remove `DNS_OPTIONS`, then delete the nameserver.
+
+[sonic-buildimage#31296](https://github.com/sonic-net/sonic-buildimage/pull/31296) proposes to accept `DNS_OPTIONS` without a static nameserver. This document describes the behavior without that change.
 
 #### YANG model Enhancements 
 
@@ -276,7 +278,7 @@ The feature doesn't require special handling during the config migration.
 
 ### Restrictions/Limitations  
 - Dynamic DNS configuration will not work if management interface uses static IP configuration
-- `DNS_OPTIONS` is applied only with static DNS configuration. It is not combined with the nameservers received from the DHCP server.
+- `DNS_OPTIONS` is applied only with static DNS configuration. It is not combined with the nameservers received from the DHCP server. [sonic-buildimage#31296](https://github.com/sonic-net/sonic-buildimage/pull/31296) proposes to combine them.
 
 ### Testing Requirements/Design  
 
@@ -297,6 +299,8 @@ The `DNS_OPTIONS` cases are proposed in [sonic-mgmt#24997](https://github.com/so
 1. Set `search`, `ndots`, `timeout` and `attempts` one at a time, then all together
 2. Update all four options
 3. Remove `DNS_OPTIONS` and verify that the nameserver remains
+
+Cases 2 and 3 do not restart the resolv-config service, so they also verify that hostcfgd applies the change.
 
 ### Open/Action items - if any 
 N/A
