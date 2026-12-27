@@ -16,14 +16,14 @@
     - [7.1.4 Standalone P4 platform](#714-standalone-p4-platform)
     - [7.1.5 GoBGP and Quagga routing stacks](#715-gobgp-and-quagga-routing-stacks)
     - [7.1.6 Python 2 packages](#716-python-2-packages)
-    - [7.1.7 Kubernetes master](#717-kubernetes-master)
-    - [7.1.8 docker-basic_router](#718-docker-basic_router)
-    - [7.1.9 System Telemetry container](#719-system-telemetry-container)
-    - [7.1.10 End-of-life Debian bases](#7110-end-of-life-debian-bases)
+    - [7.1.7 docker-basic_router](#717-docker-basic_router)
+    - [7.1.8 System Telemetry container](#718-system-telemetry-container)
+    - [7.1.9 End-of-life Debian bases](#719-end-of-life-debian-bases)
   - [7.2 Deprecate now, remove later](#72-deprecate-now-remove-later)
     - [7.2.1 Bookworm base containers](#721-bookworm-base-containers)
     - [7.2.2 FRR split and split-unified config modes](#722-frr-split-and-split-unified-config-modes)
     - [7.2.3 REST API](#723-rest-api)
+    - [7.2.4 Kubernetes master](#724-kubernetes-master)
 - [8. SAI API](#8-sai-api)
 - [9. Configuration and management](#9-configuration-and-management)
   - [9.1 Manifest](#91-manifest)
@@ -46,6 +46,7 @@
 | 0.3 | 2026-07-24 | Brad House (Nexthop) | Filled in the notification steps of the process, which are the mailing list, the working groups, the TSC for platform removals, and a second round before the branch date. |
 | 0.4 | 2026-08-24 | Brad House (Nexthop) | Moved the standing process, the verdicts, and the rules of thumb into the TSC policy document, and restructured this plan to the HLD template. Led the remove-now list with Nephos so that the platform removals read together. Dropped the FRR config mode candidate, whose premise did not survive a check against the FRR source, and widened 7.2.2 to cover `split` as well as `split-unified` in its place. Spelled out in 7.2.3 that RESTCONF is not affected, and compared both candidate replacements against what the REST API actually writes. Re-derived every candidate against the tree: corrected the Barefoot device folders, the bookworm container list, the DTEL replacement and YANG claims, and the CI statements for Barefoot and Nephos. Turned the file enumerations into lists. |
 | 0.5 | 2026-12-27 | Brad House (Nexthop) | Listed the device folders and runtime code that go with Nephos. Linked the centec move to trixie. Brought the bookworm container list up to date and added the bookworm files outside the base container folders. |
+| 0.6 | 2026-12-27 | Brad House (Nexthop) | Moved Kubernetes master from immediate removal to deprecation, as 7.2.4, and renumbered 7.1.8 through 7.1.10. Kept the `KUBERNETES_MASTER` table and its YANG model, which the worker feature uses. Recorded in 7.1.8 that the System Telemetry container is gone from master and 202611, and corrected which table each container reads. |
 
 ### 2. Scope
 
@@ -79,7 +80,7 @@ The verdicts used below, which are **Remove now**, **Deprecate now, remove later
 
 SONiC still ships features that few or no one runs. Some of them are dead. Some broke when a dependency moved on. Some were tied to hardware that no longer exists. Each one still adds packages to the image, findings to every CVE scan, and jobs to CI.
 
-This HLD proposes the first batch to act on. Thirteen candidates are listed. Ten are proposed for removal in 202611, and three are proposed for deprecation now with a named removal release, which is 202705 for two of them and 202711 for the REST API.
+This HLD proposes the first batch to act on. Thirteen candidates are listed. Nine are proposed for removal in 202611, and four are proposed for deprecation now and removal later. The removal release is 202705 for two of those four and 202711 for the REST API, and it is still to be set for Kubernetes master.
 
 ### 5. Requirements
 
@@ -240,7 +241,7 @@ Both packages are gated behind `ENABLE_PY2_MODULES`, which is off for bullseye, 
 - the `REDIS_DUMP_LOAD_PY2` entry in the installer prerequisites in `slave.mk`
 - the `redis_dump_load_py2_wheel_path` export in `slave.mk`, which nothing reads
 
-The `mixed` PTF image goes with them. Setting `SONIC_PTF_ENV_PY_VER=mixed` builds `docker-ptf` with both Python 2 and Python 3 on a buster base, which is the last thing that needs buster mirror handling once 7.1.10 removes buster. The default is `py3`, and nothing in CI builds `mixed`. sonic-mgmt only recognizes an existing `mixed` image so it can run against it, so removing the build option breaks nothing there.
+The `mixed` PTF image goes with them. Setting `SONIC_PTF_ENV_PY_VER=mixed` builds `docker-ptf` with both Python 2 and Python 3 on a buster base, which is the last thing that needs buster mirror handling once 7.1.9 removes buster. The default is `py3`, and nothing in CI builds `mixed`. sonic-mgmt only recognizes an existing `mixed` image so it can run against it, so removing the build option breaks nothing there.
 
 **Remove (mixed PTF):**
 
@@ -249,26 +250,7 @@ The `mixed` PTF image goes with them. Setting `SONIC_PTF_ENV_PY_VER=mixed` build
 - the `py3` conditionals in `dockers/docker-ptf-sai/Dockerfile.j2`, which become unconditional
 - the `mixed` branches in `platform/vs/docker-ptf.mk`, `platform/vs/docker-ptf-sai.mk`, and `platform/vs/libsaithrift-dev.mk`
 
-##### 7.1.7 Kubernetes master
-
-This runs a full Kubernetes control plane on the switch. That includes the apiserver, controller, scheduler, proxy, etcd 3.5.0, coredns 1.8.4, and the dashboard 2.7.0 web UI, along with cloud credential libraries used for backups. Every one of those versions is years past end of life, which makes this the single biggest reduction in CVE surface in this list. It is off by default and has no real CI coverage.
-
-This applies to the master only. The worker feature (`INCLUDE_KUBERNETES`) is a separate feature and should stay. Someone hardened its cluster-join security before this working group existed, which points to a real user.
-
-**Remove:**
-
-- `files/image_config/kubernetes/`, which is `kubernetes_master_entrance.sh`, `kubernetes_master_entrance.service`, and `kubernetes.list`
-- the `INCLUDE_KUBERNETES_MASTER` flag in `rules/config`, and the `MASTER_*` version pins beside it, which are `MASTER_KUBERNETES_VERSION`, `MASTER_KUBERNETES_CONTAINER_IMAGE_VERSION`, `MASTER_PAUSE_VERSION`, `MASTER_COREDNS_VERSION`, `MASTER_ETCD_VERSION`, `MASTER_CRI_DOCKERD`, `MASTER_UI_METRIC_VERSION`, and `MASTER_UI_DASH_VERSION`
-- the `include_kubernetes_master` blocks in `files/build_templates/sonic_debian_extension.j2`
-- `src/sonic-yang-models/yang-models/sonic-kubernetes_master.yang`
-- the `K8S_MASTER_CHANGED` master image build in `.azure-pipelines/azure-pipelines-build.yml`
-
-**Keep:**
-
-- `INCLUDE_KUBERNETES`, which is the worker and a separate feature
-- `src/sonic-ctrmgrd*` and the `ctrmgrd` wrapper, which runs for ordinary feature start and stop rather than only for k8s
-
-##### 7.1.8 docker-basic_router
+##### 7.1.7 docker-basic_router
 
 This is a SAI demo and reference container. It is not wired into any build rule, it never ships in an image, and it is not in CI. Its last real change was in 2020, and nothing uses it.
 
@@ -276,21 +258,26 @@ This is a SAI demo and reference container. It is not wired into any build rule,
 
 - `dockers/docker-basic_router/`
 
-##### 7.1.9 System Telemetry container
+##### 7.1.8 System Telemetry container
 
-This container is off by default, and it is redundant. Both this container and the gnmi container run the same binary, `/usr/sbin/telemetry`, started by `telemetry.sh` and `gnmi-native.sh` respectively. There is no separate gNMI server. The `telemetry` binary is the server, and the name is only historical. Both containers read the same `TELEMETRY|gnmi` config, and the gnmi start script simply adds ZMQ and VRF options on top. There is therefore no functional gap, because Get, Set, Subscribe, and dial-out are identical in both.
+The removal is merged, in sonic-net/sonic-buildimage#30767 for master and sonic-net/sonic-buildimage#31518 for 202611.
+
+This container was off by default in `rules/config`, and it was redundant. It ran the same binary as the gnmi container, `/usr/sbin/telemetry`, started by `telemetry.sh` where gnmi uses `gnmi-native.sh`. There is no separate gNMI server. The `telemetry` binary is the server, and the name is only historical. The settings are the same too. The telemetry container read them from the `TELEMETRY` table, gnmi reads them from the `GNMI` table, and `db_migrator.py` moves them across on upgrade. The gnmi container serves Get, Set, Subscribe, and dial-out, so no functional gap is known.
+
+One difference matters to a device that moves over. `telemetry.sh` turned native gNMI writes off, and the gnmi container leaves them on.
 
 **Remove:**
 
-- `dockers/docker-sonic-telemetry/`
-- `rules/docker-telemetry.mk` and `rules/docker-telemetry.dep`
+- `dockers/docker-sonic-telemetry/`, `dockers/docker-telemetry-watchdog/`, and `dockers/docker-telemetry-sidecar/`
+- `rules/docker-telemetry.{mk,dep}`, `rules/docker-telemetry-watchdog.{mk,dep}`, and `rules/docker-telemetry-sidecar.{mk,dep}`
 - the `INCLUDE_SYSTEM_TELEMETRY` flag in `rules/config`
 
 **Keep:**
 
 - the `telemetry` binary, which is built by sonic-gnmi and run by the gnmi container through `gnmi-native.sh`
+- `src/sonic-yang-models/yang-models/sonic-telemetry.yang`, until `db_migrator.py` has run on upgraded devices
 
-##### 7.1.10 End-of-life Debian bases
+##### 7.1.9 End-of-life Debian bases
 
 Debian 8 (jessie), Debian 9 (stretch), Debian 10 (buster), and Debian 11 (bullseye) are all out of support. Bullseye leaves Debian LTS in August 2026, which is before 202611 ships, so it belongs with the rest rather than in a later cycle. The risk in every case is the same, which is that someone builds a new container on a base that no longer gets security updates.
 
@@ -415,6 +402,30 @@ Neither closes the two gaps. The bulk route PATCH returns `http.StatusMultiStatu
 - the `restapi` feature in `files/build_templates/init_cfg.json.j2`
 - the `INCLUDE_RESTAPI: y` overrides in the broadcom and marvell-prestera-armhf job groups in `azure-pipelines.yml`
 
+##### 7.2.4 Kubernetes master
+
+The removal release is to be set. losha228, who reports the one known use, has been asked for a target release. That use is a VS image built for a VM, and its owners are migrating away from it.
+
+This builds a full Kubernetes control plane into the image. That includes the apiserver, controller, scheduler, proxy, etcd 3.5.0, coredns 1.8.4, and the dashboard 2.7.0 web UI, along with cloud credential libraries used for backups. Every one of those versions is years past end of life, which makes this the single biggest reduction in CVE surface in this list. It is off by default, and the pull request pipeline builds it only when `kubernetes_master_entrance.sh` changes.
+
+The condition for keeping it until the removal is the upgrade in sonic-net/sonic-buildimage#29671, which takes the Kubernetes components to 1.37.0 and moves etcd and coredns to newer versions. It leaves the dashboard at 2.7.0.
+
+This applies to the master only. The worker feature (`INCLUDE_KUBERNETES`) is a separate feature and should stay. Someone hardened its cluster-join security before this working group existed, which points to a real user.
+
+**Remove (release to be set):**
+
+- `files/image_config/kubernetes/`, which is `kubernetes_master_entrance.sh` and `kubernetes_master_entrance.service`
+- the `INCLUDE_KUBERNETES_MASTER` flag and every `MASTER_*` version pin in `rules/config`, and the lines that pass them on in `Makefile.work`, `Makefile.cache`, and `slave.mk`
+- the `INCLUDE_KUBERNETES_MASTER` branch in `build_debian.sh`, and the `include_kubernetes_master` blocks in `files/build_templates/sonic_debian_extension.j2`
+- the references to that flag in `scripts/vs_host_base_state.sh` and `tools/bazel/`
+- the `K8S_MASTER_CHANGED` check in `.azure-pipelines/template-skipvstest.yml`, and the master image build it triggers in `.azure-pipelines/azure-pipelines-build.yml`
+
+**Keep:**
+
+- `INCLUDE_KUBERNETES`, which is the worker and a separate feature
+- `src/sonic-ctrmgrd*` and the `ctrmgrd` wrapper, which runs for ordinary feature start and stop rather than only for k8s
+- the `KUBERNETES_MASTER` table and `src/sonic-yang-models/yang-models/sonic-kubernetes_master.yang`. Despite the name, they belong to the worker. The table holds the address of the API server that `ctrmgrd` joins, and `config kubernetes server` writes it.
+
 ### 8. SAI API
 
 There is no change to the SAI API. Nothing here adds, removes, or modifies a SAI API or object, and silicon vendors have nothing to implement for this plan.
@@ -423,7 +434,7 @@ Two candidates touch SAI adjacent code without changing the interface. 7.1.2 rem
 
 ### 9. Configuration and management
 
-Removing a feature drops its `FEATURE` table entries, its build flags, and any YANG models tied to it. Users who never enabled these features see no CLI change.
+Removing a feature drops its `FEATURE` table entries and its build flags. Users who never enabled these features see no CLI change.
 
 #### 9.1 Manifest
 
@@ -433,10 +444,7 @@ Not applicable. None of these features is a SONiC Application Extension, so ther
 
 No command is added, and no command changes its syntax. The changes are deletions and one default.
 
-YANG models removed with their features:
-
-- `src/sonic-yang-models/yang-models/sonic-kubernetes_master.yang`, with 7.1.7. This is the only YANG model this batch removes.
-- DTEL, with 7.1.3, drops CONFIG_DB tables but no model, because it never had one.
+This batch removes no YANG model. DTEL, with 7.1.3, drops CONFIG_DB tables but no model, because it never had one.
 
 CLI effects:
 
@@ -448,11 +456,10 @@ CLI effects:
 
 Removing the code is only half of it, because a device that upgrades keeps whatever it already had in CONFIG_DB. Every removal that touches configuration therefore has to update `sonic-utilities/scripts/db_migrator.py`, and that update is part of the removal rather than a follow-up. Without it, an upgraded device carries dead `FEATURE` rows and orphaned tables forever, and a table that outlives its YANG model can fail config validation.
 
-The shape of the change is the same each time. Add a new `version_<branch>_<build>` method chained onto the current tail of the version chain, bump `CURRENT_VERSION` to it, which is `version_202605_01` today, and drop the state that is going away with `delete_table` or with entry deletion. What this batch needs:
+The usual shape of the change is this. Add a new `version_<branch>_<build>` method chained onto the current tail of the version chain, bump `CURRENT_VERSION` to it, which is `version_202605_01` today, and drop the state that is going away with `delete_table` or with entry deletion. What this batch needs:
 
-- The `KUBERNETES_MASTER` table, which goes with 7.1.7, along with its YANG model.
 - The DTEL tables, which go with 7.1.3.
-- `FEATURE|telemetry`, which goes with 7.1.9. `FEATURE|gnmi` stays, and the two must not be confused, because the surviving container is the gnmi one.
+- `FEATURE|telemetry` and the `TELEMETRY` table, which go with 7.1.8. The `TELEMETRY` settings move to `GNMI` first. sonic-net/sonic-utilities#5059 does both in the migrator's common operations, so it adds no version method. `FEATURE|gnmi` stays, and the two must not be confused, because the surviving container is the gnmi one.
 - `FEATURE|restapi`, when the REST API is removed in 202711 under 7.2.3, which lands in that release's migrator rather than this one.
 - `DEVICE_METADATA|localhost|docker_routing_config_mode`, when the split modes are removed in 202705 under 7.2.2. A device holding `split` or `split-unified` is migrated to a value that still exists, and this lands in that release's migrator rather than this one.
 
@@ -466,18 +473,18 @@ There is no degradation, and the direction of every change is downward.
 
 - No stall, sleep, or IO operation is added to the boot critical chain. Code is deleted from it, not added.
 - No CPU heavy processing is added. Nothing here renders a template, starts a process, or does work of any kind in the boot path that was not already there.
-- No third party dependency is bumped for a device that ships today. The base image moves in 7.1.10 and 7.2.1 change which Debian base a container is built from, and the containers involved are the ones listed in those two sections. Those are build time changes, and the platforms that own them validate boot time as part of the move.
+- No third party dependency is bumped for a device that ships today. The base image moves in 7.1.9 and 7.2.1 change which Debian base a container is built from, and the containers involved are the ones listed in those two sections. Those are build time changes, and the platforms that own them validate boot time as part of the move.
 - Nothing here needs to be delayed, because nothing here starts.
 
 ### 11. Memory Consumption
 
 No memory is added. Every candidate is a removal, so runtime memory either drops or is unchanged, and image size drops.
 
-The features that carried a running process are off by default today, so a device that never enabled them frees nothing at runtime and simply stops carrying the code. A device that did enable the System Telemetry container (7.1.9) or the Kubernetes master (7.1.7) frees whatever those processes used, and in the telemetry case the same functionality continues in the gnmi container, which is already running the same binary.
+The features that carried a running process are off by default today, so a device that never enabled them frees nothing at runtime and simply stops carrying the code. A device that did enable the System Telemetry container (7.1.8) frees whatever its processes used, and the same functionality continues in the gnmi container, which is already running the same binary. An image built with the Kubernetes master (7.2.4) frees nothing until that is removed.
 
 ### 12. Restrictions/Limitations
 
-- Bullseye cannot be removed until five containers move off it, which are the centec syncd and saiserver containers under `platform/centec/` and `platform/centec-arm64/`, and `dockers/docker-sonic-sdk/`. That move is a prerequisite of 7.1.10 rather than part of it, and it depends on the platform owners. sonic-net/sonic-buildimage#29196 covers the centec four.
+- Bullseye cannot be removed until five containers move off it, which are the centec syncd and saiserver containers under `platform/centec/` and `platform/centec-arm64/`, and `dockers/docker-sonic-sdk/`. That move is a prerequisite of 7.1.9 rather than part of it, and it depends on the platform owners. sonic-net/sonic-buildimage#29196 covers the centec four.
 - The same applies to bookworm in 7.2.1, where the containers listed there have to move to trixie first.
 - gNMI does not fully replace the REST API. It does not cover bulk route programming with per-route partial success (HTTP 207), and it does not cover route expiry. That gap is why 7.2.3 gets the longest runway, and it is not closed by this plan.
 - Removing a feature that is off by default is not proof that nobody runs it. The notification steps in the policy exist for that reason, and a verdict can move to **Keep** at any point before the removal lands.
@@ -490,22 +497,24 @@ Each removal is tested in the pull request that performs it, rather than here. T
 
 - `db_migrator` unit tests cover each table and field this batch drops, starting from a `config_db.json` that still carries them.
 - The `sonic-swss` test suite still passes with `tests/test_dtel.py` and the DTEL orchestration agent code removed.
-- YANG model tests pass with the removed models absent, and no remaining model references them.
+- YANG model tests still pass.
 
 #### 13.2 System Test cases
 
 - Each supported CI platform still builds after the removals.
 - The removed packages no longer appear in the SBOM or the CVE scan, confirmed by an image diff.
 - BGP comes up and programs routes after the routing-stack collapse in 7.1.5, in whichever `docker_routing_config_mode` the device already runs.
-- A `config_db.json` from the previous release migrates cleanly, with no leftover tables for removed features and no config validation errors against the reduced YANG model set.
+- A `config_db.json` from the previous release migrates cleanly, with no leftover tables for removed features and no config validation errors against the YANG models.
 - Every remaining container builds with nothing pointing at a deleted base, and the centec and sonic-sdk containers build on their new base.
 - `show ip bgp` and `clear ip bgp` still work after the routing-stack collapse and the `clear/bgp_frr_v4.py` rename.
 - gNMI still serves Get, Set, Subscribe, and dial-out after the System Telemetry container is removed.
 
 ### 14. Open/Action items
 
-- Component owner sign-off is outstanding for every candidate. No removal lands without it.
+- Component owner sign-off is outstanding for every candidate whose removal has not merged. No further removal lands without it.
+- zbud-msft reports that Microsoft still uses the System Telemetry container (7.1.8), and has been asked what the gnmi container lacks.
 - The three platform removals need a TSC decision, which is step 4 of the policy.
+- Kubernetes master (7.2.4) needs a removal release, which the policy requires for its verdict, and the upgrade in sonic-net/sonic-buildimage#29671 has to merge.
 - `docker-sonic-sdk` and the bookworm containers in 7.2.1 need an owner to move them to a newer base. The centec containers move in sonic-net/sonic-buildimage#29196.
 - **FRR config modes were considered and dropped.** An earlier draft proposed removing the `separated` and `split` values of `docker_routing_config_mode` as dead code, on the grounds that FRR 10.5 had dropped per-daemon config files. That is not what happened. FRR still reads per-daemon files, and since FRR 9.0 `mgmtd` reads them on behalf of the daemons that moved to it, which are zebra, staticd, ripd, and ripngd. `separated` is the default that `minigraph.py` sets and it works. The candidate is recorded here so that a later cycle does not repeat the mistake. What survived the check is 7.2.2, which deprecates the two modes where SONiC generates no config at all, and which carries the prerequisite for any later consolidation on `unified`.
 - **swsssdk-py3.** This is the old Python Redis SDK. `swsscommon` replaces it, but code still imports `swsssdk` at runtime, including `sonic-utilities/scripts/dualtor_neighbor_check.py`, `sonic-py-common`, and the vpp container. It cannot be deprecated until those are ported to `swsscommon`, so it is not a candidate in this plan. It is recorded here so that a later cycle picks it up.
