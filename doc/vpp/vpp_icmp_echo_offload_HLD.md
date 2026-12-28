@@ -50,7 +50,7 @@ master branch.
 - Restart of the syncd container when the VPP process exits on its own, and `Down` states for the
   ToR's own sessions while VPP does not answer.
 - The upstream fix for VPP's clock, which times the heartbeats.
-- Fixes of existing defects that the offload exposes in saivpp, linkmgrd and orchagent
+- Fixes of existing defects that the offload exposes in saivpp, syncd, linkmgrd and orchagent
   ([7.10](#710-existing-defects-to-fix-first)).
 - sonic-mgmt coverage on `dualtor-aa-vpp`.
 
@@ -156,8 +156,9 @@ session `Up` in STATE_DB, and linkmgrd would keep using ports that forward nothi
    becomes a critical process of `docker-syncd-vpp` ([7.12](#712-vpp-exit)). SONiC then recovers as
    it does from a syncd crash.
 5. **Existing defects are fixed first.** saivpp's VPP client gets four fixes, `IcmpOrch` two and
-   linkmgrd's hardware prober six. Two more fixes come from upstream, one for syncd
-   ([7.10](#710-existing-defects-to-fix-first)) and one for VPP's clock ([7.5](#75-detection-time)).
+   linkmgrd's hardware prober six. Two more fixes come from upstream, one for VPP's clock
+   ([7.5](#75-detection-time)) and one for syncd, which is still under review
+   ([7.10](#710-existing-defects-to-fix-first)).
 
 ---
 
@@ -220,7 +221,7 @@ Green marks new code, and the names in parentheses are containers. In VPP, the p
 | `SwitchVpp`, ICMP echo sessions | sonic-sairedis (`vslib/vpp`) | New | SAI object, capability, notification, statistics, resync, report of a lost VPP |
 | `SaiVppXlate` | sonic-sairedis (`vslib/vpp/vppxlate`) | Changed | Messages of the new binary API, detection of a lost VPP, four fixes of the VPP client |
 | Hardware prober of linkmgrd, `IcmpOrch` | sonic-linkmgrd, sonic-swss | Fixed | Eight defects on every platform |
-| `NotificationProcessor` of syncd | sonic-sairedis (`syncd`) | Fixed upstream | One defect on every platform |
+| `NotificationProcessor` of syncd | sonic-sairedis (`syncd`) | Upstream fix pending | One defect on every platform |
 | `SwitchOrch`, CLI | sonic-swss, sonic-utilities | None | As on hardware platforms |
 | `dualtor-aa-vpp` testbed | sonic-mgmt | Changed | Run with `prober_type` = `hardware` |
 
