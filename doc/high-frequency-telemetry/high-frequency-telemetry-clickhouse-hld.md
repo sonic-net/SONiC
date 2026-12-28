@@ -55,10 +55,10 @@
 | Template | The IPFIX template of a stream. It lists the counters that the ASIC samples at the same time |
 | Sample   | The values of all counters of a template at one sampling time |
 | Layout   | The list of counters in a template, as the database stores it |
-| Batch    | The samples that `countersyncd` collects for one INSERT |
-| Block    | Samples of one template in a batch, see [Blocks](#311-blocks) |
+| Batch    | The samples that `countersyncd` collects for one INSERT, from one or more templates |
+| Block    | A group of samples of one template in a batch, see [Blocks](#311-blocks) |
 | Run      | One start of `countersyncd`. The tables have its ID, `run_id` |
-| Part     | The files in which ClickHouse stores the rows of an INSERT. The server merges small parts into larger ones in the background |
+| Part     | Files in which ClickHouse stores some rows of a table. Every INSERT creates new parts, and the server merges small ones into larger ones in the background |
 | RTT      | Round-trip time between the switch and the server |
 | PTF      | Packet Test Framework. In a testbed of sonic-mgmt, its container is connected to the ports of the switch |
 
@@ -335,11 +335,11 @@ flowchart TB
 
 1. **Kernel module.** The module of the ASIC vendor receives the samples as IPFIX records, and sends them through a generic netlink socket. It is part of the HFT HLD.
 2. **Receive and decode.** `countersyncd` reads the messages, and decodes each counter to a 64-bit number. The templates for this are in STATE_DB.
-3. **Collect.** It collects the values in a batch, because a few large INSERTs cost the server much less than many small ones. A batch is sent when it is full. With few counters, it takes long to fill, so it is sent after a maximum time at the latest.
-4. **Encode and compress.** All samples of a template in the batch become one [block](#311-blocks). It has the sampling time of each sample, a base for each counter, and a 32-bit offset for each value. The server adds both numbers again, so the values stay exact. If an offset does not fit into 32 bits, or a sample is older than the one before, a new block starts. Zstd compresses the blocks.
+3. **Collect.** It collects the samples of all templates in a batch, because a few large INSERTs cost the server much less than many small ones. A batch is sent when it is full. With few counters, it takes long to fill, so it is sent after a maximum time at the latest.
+4. **Encode and compress.** The samples of each template in the batch become one or more [blocks](#311-blocks). A block has the sampling time of each sample, a base for each counter, and a 32-bit offset for each value. The server adds both numbers again, so the values stay exact. Zstd compresses the blocks.
 5. **Send.** Each INSERT is one HTTPS request. The server replies when all tables have the data. Several INSERTs are in flight at the same time, which keeps the rate high if the server is far away.
 
-`countersyncd` only sends the names of the switch and of the counters once per template, before its first values, and again after it has lost the connection. The existing outputs, such as COUNTERS_DB and OpenTelemetry, can run at the same time. All outputs share the receiving and decoding, so a slow server also delays the others.
+`countersyncd` only sends the names of the switch and of the counters once per template, before its first values. It repeats them if the template is removed and loaded again, or if the export continues after an error. The existing outputs, such as COUNTERS_DB and OpenTelemetry, can run at the same time. All outputs share the receiving and decoding, so a slow server also delays the others.
 
 #### 2.2.1. No loss
 
@@ -358,12 +358,12 @@ Values can be lost in these cases:
 
 A power failure of the server can also lose the newest values, unless `fsync` is enabled, see [ClickHouse](#42-clickhouse).
 
-**Monitoring.** `countersyncd` regularly logs these numbers. `points` counts the values that the server has confirmed, and has to grow while a stream is enabled. On the server, the view [`switches`](#33-queries) shows the time of the newest value of every switch that has values there, and so also which switches have stopped.
+**Monitoring.** `countersyncd` regularly logs these numbers. `points` counts the values that the server has confirmed, and has to grow while a stream is enabled. `inserts`, `blocks` and `records` count the INSERTs, blocks and samples of these values. On the server, the view [`switches`](#33-queries) shows the time of the newest value of every switch that has values there, and so also which switches have stopped.
 
 #### 2.2.2. Always enabled
 
 - **`countersyncd` ends.** The container ends with it, and Kubernetes starts it again. If this happens several times, Kubernetes waits longer before each start. An error that does not go away by itself, such as a wrong password, also ends `countersyncd`.
-- **The server cannot be reached, or its disk is full.** With the policy `drop-and-reconnect`, `countersyncd` keeps running. It tries again, and waits longer after every failed attempt.
+- **The server cannot be reached, or its disk is full.** With the policy `drop-and-reconnect`, `countersyncd` keeps running. It tries again, and waits longer after every failed attempt, up to 30 s.
 - **The cluster cannot be reached.** The container keeps running, and can also restart.
 - **The switch restarts.** The container starts when the switch has joined the cluster again. By default, SONiC waits for some minutes before it joins. For an earlier start, reduce `join_latency_on_boot_seconds` in `/etc/sonic/remote_ctr.config.json`. In the tests with a virtual switch, this also worked after a warm and a fast reboot.
 - **Users run many queries.** Queries only run on the server, and never on the switch. The server limits the CPU time of all queries together, the memory of each query, and how many run at the same time, see [ClickHouse](#42-clickhouse). The INSERTs have no such limits. In the [tests](#53-server-with-inserts-and-queries), the queries did not slow down the export.
@@ -394,11 +394,22 @@ There are three ways to store these six values in a table:
 
 The tables use the last way. [History and disk space](#55-history-and-disk-space) compares the three with numbers.
 
-One row per counter needs several samples at once. So `countersyncd` collects a **batch** of samples for a [short time](#41-countersyncd), and sends it with one INSERT. Different templates can have different sampling times, so each template has its own **block** in the batch. If some values change very fast, it has more than one, see [Data plane](#22-data-plane).
+New samples arrive all the time. But an INSERT always creates new rows, and never adds values to a row that is already stored. So the history of a counter consists of many rows, and each of them has the values of a short time. For this, `countersyncd` divides the samples into **blocks**. A block is a group of samples of one template, in the order in which they arrive. Samples of other templates can arrive in between. Each block becomes one row for every counter of the template, and one list of times for all of them.
+
+`countersyncd` collects the samples of all templates for a [short time](#41-countersyncd), and sends this **batch** with one INSERT. A new block starts in these cases:
+
+| A new block starts | Reason |
+| ------------------ | ------ |
+| In every INSERT | The server stores the values of an INSERT in new rows |
+| For every template | It has its own counters, and can have its own sampling times |
+| Before a value that differs too much from the first one of its counter in the block | The switch sends 32-bit offsets instead of 64-bit values, so it has less to compress and to send. Within a block, a counter can increase by about 4 billion, or decrease by 268 million |
+| Before a sample that is older than the last one | Queries find a block by its first and its last time. A sample is older if the clock of the switch was set back |
+
+The second INSERT of the [example](#313-example) shows all four cases.
 
 #### 3.1.2. Tables
 
-`countersyncd` only writes to two tables. The names of a template go to `layouts`, before its first block. The blocks go to `samples`, which does not store anything itself. Materialized views, which are queries that the server runs for every INSERT, rearrange each block and write it to the other three tables. So the switch sends every value only once, and needs no CPU time to rearrange them.
+`countersyncd` only writes to two tables. The names of a template go to `layouts`, before its first block. The blocks go to `samples`, which does not store anything itself. Materialized views, which are queries that the server runs for every INSERT, rearrange each block and write it to the other three tables. So the switch sends every value only once, and the server does the work to rearrange them.
 
 ```mermaid
 flowchart LR
@@ -417,7 +428,7 @@ flowchart LR
 | `curves` | The values of one counter in a block | For the whole history |
 | `summaries` | The first, last and highest value and the largest increase of one counter in a block | For the whole history |
 
-Almost all of the disk space is for `curves`. The history is a [setting](#42-clickhouse) of the tables.
+With typical values, almost all of the disk space is for `curves`. If the blocks only have a few samples, `summaries` also needs much space. The history is a [setting](#42-clickhouse) of the tables.
 
 #### 3.1.3. Example
 
@@ -470,13 +481,26 @@ The view [`series`](#33-queries) does this for the users.
 
 For a counter that only increases, the first and the last value and their times give the average rate. The other two show what happened in between: the queue was almost empty at both times, but 90 bytes waited in it for a moment.
 
+**More blocks.** The second INSERT has a block for each of the four [cases](#311-blocks). Between 400 and 500, Ethernet0 receives 5 billion bytes. After 530, the clock of the switch is set back:
+
+| `block_no` | `layout_id` | `timestamps_ns` | `counters` | Reason for a new block |
+| ---------- | ----------- | --------------- | ---------- | ---------------------- |
+| 4294967296 | 1 | [400] | [[40, 6]] | New INSERT |
+| 4294967297 | 1 | [500, 600] | [[5000000040, 7], [5000000060, 7]] | Ethernet0 has increased by 5 billion |
+| 4294967298 | 2 | [430, 530] | [[0], [20]] | Other template |
+| 4294967299 | 2 | [480] | [[5]] | 480 is older than 530 |
+
+- **Number of a block.** The upper 32 bits of `block_no` are the number of the INSERT, and the lower 32 bits are the number of the block in it. Both begin with 0, so the second INSERT begins with 2^32 = 4294967296. First come all blocks of one template, then those of the next one.
+- **Bases and offsets.** They are the columns `origins` and `offsets32` in the [definition](#32-definition). The base of a counter is its first value in the block minus 2^28, so that later values can also be smaller. In block 4294967297, the base of Ethernet0 is 5000000040 - 268435456 = 4731564584, and its offsets are 268435456 and 268435476. For a first value below 2^28, the base wraps around at 2^64, as usual for unsigned 64-bit numbers. The server adds in the same way, so the values stay exact.
+- **Rows.** As for the first INSERT, each block has one row in `times`, and one row per counter in `curves` and `summaries`. So the six values of Ethernet0 from both INSERTs are in three rows of `curves`: [10, 30, 35], [40] and [5000000040, 5000000060].
+
 These columns are in several tables:
 
 | Column | Meaning |
 | ------ | ------- |
 | `run_id` | The start of `countersyncd` that sent the block, not shown above. The numbers of the templates and blocks begin again with every start, so they are only unique together with it |
-| `layout_id` | The number of the template. `countersyncd` assigns it, so it is not the ID in the IPFIX messages. After a lost connection, a template gets a new number, and its counters are then in two layouts. The views combine them |
-| `block_no` | The number of the block. It connects the values in `curves` with their times in `times`. The upper 32 bits are the number of the INSERT |
+| `layout_id` | The number of the template. `countersyncd` assigns it, so it is not the ID in the IPFIX messages. A template gets a new number if it is removed and loaded again, for example by `config reload`, or if the export continues after an error. Its counters are then in several layouts, and the views combine them |
+| `block_no` | The number of the block. It connects the values in `curves` with their times in `times` |
 | `first_ns`, `last_ns` | The first and the last sampling time of the block, in ns since 1970. Queries use them to find the blocks in their range |
 | `received` | When the server received the block, not shown above. The server deletes old blocks by this time |
 
@@ -610,14 +634,14 @@ FROM curves;
 | -------- | ------ |
 | One row per counter and block | See [Blocks](#311-blocks) |
 | Names of the switch and of the counters in their own table | They are not repeated with every value. A query first finds its counters there, and can then skip almost all other rows, whether its counters are from one or from many switches |
-| Sampling times in their own table | All counters of a template have the same sampling times, but each template has its own. One copy per block is exact and takes almost no space |
-| `Delta`, `T64` and `ZSTD(1)` for the values | Neighboring values of a counter are similar. `Delta` stores the increases, and `T64` cuts the high bits that they do not use. This saves disk space, and also CPU time for the INSERTs |
+| Sampling times in their own table | All counters of a template have the same sampling times, but each template has its own. So one exact copy per block is enough |
+| `Delta`, `T64` and `ZSTD(1)` for the values | Neighboring values of a counter are similar. `Delta` stores the differences between them, and `T64` cuts the high bits that these do not use. This saves disk space, and also CPU time for the INSERTs |
 | Summaries in their own table | For a long range, `overview` reads them instead of the values. They can also be kept longer than the values, together with `times` |
-| One partition per hour | The server deletes whole parts, and queries skip the hours outside their range |
+| One partition per hour | The server deletes whole parts, and queries skip the hours outside their range. `times` uses the hour in which a block ends, so a query can skip there all hours before its range. The other tables use the hour in which a block starts |
 | Delete by the time of arrival (`received`) | A wrong clock of a switch cannot delete values too early or keep them forever |
 | `index_granularity_bytes`, `use_primary_key_cache` | ClickHouse always reads groups of rows. Smaller groups mean less to read for a short range. The cache limits the memory of the index |
 | `merge_selector_base`, limited size of the parts | Fewer rounds of merging, so the server writes every value less often |
-| `min_free_disk_bytes_to_perform_insert` | The server refuses INSERTs before the disk is completely full. Without this reserve, it could not even delete a partition |
+| `min_free_disk_bytes_to_perform_insert` | The server refuses new values before the disk is completely full. Without this reserve, it could not even delete a partition |
 | `auto_statistics_types` = '' | A query with a JOIN does not read the statistics of all parts first |
 | Views run with the rights of their creator | The account of the switches only needs INSERT on `layouts` and `samples` |
 
@@ -651,8 +675,8 @@ To query all switches at once, use `sources = (SELECT groupArray(source) FROM hf
 A usual way to work is to find the interesting time with `overview`, and then to read every value around it with `series`.
 
 - **`per_second`** is the average increase per second in the step. It is only useful for counters that increase, and can be wrong if the counter started again from 0 in this step.
-- **`largest_increase`** is the largest one from a sample to the next, so it still shows bursts that the average hides. It does not include the increase between two blocks.
-- **Steps.** `overview` uses all blocks that overlap the range, and each of them as a whole. A block counts for the step in which it starts, so the first step can start before `from_ns`. A step should be much longer than a block, otherwise its rate is not exact. A switch with few counters has longer blocks than one at full load, and needs longer steps, see [Query times](#54-query-times).
+- **`largest_increase`** is the largest one from a sample to the next, so it still shows bursts that the average hides. It does not include the increase between two blocks. In the [example](#313-example), it is 20 for Ethernet0, because the increase of 5 billion starts a new block.
+- **Steps.** `overview` uses all blocks that overlap the range, and each of them as a whole. A block counts for the step in which it starts, so the first step can start before `from_ns`, and a step in which no block starts has no row. A step should be much longer than a block, otherwise its rate is not exact. A switch with few counters has longer blocks than one at full load, and needs longer steps, see [Query times](#54-query-times).
 - **Latest values.** The times and the values of a block can appear at different moments. So a query for the latest values can find nothing or only a part of them, although `newest` already has their time. Repeat such a query a moment later.
 
 <details>
@@ -848,7 +872,7 @@ GRANT SELECT ON hft.* TO reader;
 | `TTL` of `curves` | 3 days | **History** of every value. It decides the [disk space](#55-history-and-disk-space) |
 | `TTL` of `times` and `summaries` | 3 days | History of the summaries. `times` has to stay as long as both other tables |
 | `CODEC` of `values` | `Delta, T64, ZSTD(1)` | **Compression on disk.** Higher levels of Zstd save little space, but take much more CPU time to merge parts |
-| `min_free_disk_bytes_to_perform_insert` | 10 GiB | The server refuses INSERTs when less than this is free, see [Full disk](#55-history-and-disk-space) |
+| `min_free_disk_bytes_to_perform_insert` | 10 GiB | The server refuses new values when less than this is free, see [Full disk](#55-history-and-disk-space) |
 | `fsync_after_insert`, `fsync_part_directory` | off | A power failure of the server can lose the newest values, as usual for ClickHouse. Set both to 1 if the disks have a protected write cache |
 
 The history can also be changed later, for example to 10 days. This is also valid for the values that are still stored:
@@ -967,7 +991,7 @@ Setup B again, while values arrive. The queries ask for the latest values of ran
 - **Earlier values.** Most of these queries also read from the disk. With 4 users, the medians were 0.1 to 1.2 s, and 95% of the queries took less than 2.3 s.
 - **Large results.** Every value of 512 counters took 3 s for 10 s (50 million values), and 11 to 17 s for 1 minute (298 million values), without sending them to the user. Sending can take much longer: in a separate test with 4 CPU threads and without INSERTs, the result for 1 minute took 4 s without sending, and 28 s with all columns over HTTPS (20 GB). So it helps to select only the necessary columns. All these queries needed less than 1 GB of memory.
 - **Full history.** Queries are not slower with as many parts as 3 days of values and 10 days of summaries have, which is more than the default history. An overview of 64 counters took 0.3 s for one hour and 3.2 s for one day. This was tested before `T64` was added, without INSERTs, and most of the data was in memory.
-- **Steps of `overview`.** At full load, a block has the values of 30 ms, and steps can be as short as 1 s. A switch that sends one INSERT per second needs steps of 10 s or more. In a test, the rate then differed by at most 1.4% from the exact one, and by up to 19% with steps of 1 s.
+- **Steps of `overview`.** With the default options, a block at full load has the values of about 30 ms or less, so steps can be as short as 1 s. If a switch sends one INSERT per second, a block can have the values of a whole second, so use steps of 10 s or more. In a test with such blocks, the rate then differed by at most 1.4% from the exact one, and by up to 19% with steps of 1 s.
 
 ### 5.5. History and disk space
 
@@ -990,18 +1014,18 @@ The history decides the size of the disk. It should be at most 80% full:
 
 - **Deletion.** The server deletes a part when all of its values have expired. A part has values of up to one hour, so some of them can remain about one hour longer. A test had a history of 10 minutes, partitions of 20 s, and `merge_with_ttl_timeout` = 60. The tables stopped growing after 10 minutes. The age of the oldest values was checked every minute, and was always less than 11 minutes.
 - **Compression.** The server compresses all values when they arrive, so the last 24 hours take as little space as older ones. `T64` saves 11% of the space, and 6% of the CPU time for the INSERTs. `ZSTD(6)` and `ZSTD(9)` would only save another 3%, but take two and three times the CPU time to merge parts.
-- **Full disk.** When less than 10 GiB are free, the server refuses INSERTs, and `countersyncd` drops the values. All stored values can still be read. In a test, the export continued by itself about 8 minutes after the oldest values had expired, because ClickHouse keeps deleted parts for some time. To continue earlier, delete the oldest partition, see [ClickHouse](#42-clickhouse). In a test without the reserve of 10 GiB, the disk was completely full, and this was not possible.
+- **Full disk.** When less than 10 GiB are free, the server refuses new values, and `countersyncd` drops them. All stored values can still be read. In a test, the export continued by itself about 8 minutes after the oldest values had expired, because ClickHouse keeps deleted parts for some time. To continue earlier, delete the oldest partition, see [ClickHouse](#42-clickhouse). In a test without the reserve of 10 GiB, the disk was completely full, and this was not possible.
 - **Other counters.** The recordings only have port counters. Generated values show the range: a watermark with a new value every 5 ms took 0.14 bytes per value, and the occupancy of a queue that changes with every sample took 1.1 bytes.
 
-**One row per counter and block.** [Blocks](#311-blocks) explains why the tables use this way. For these numbers, the same 154 million values were stored in three ways, each with suitable codecs. They are recordings of 15,072 port counters, combined into one template, and 25% of the values differ from the one before. The query asks for every value of 4 counters for 0.6 s. It reads more than that, because ClickHouse always reads groups of rows:
+**One row per counter and block.** [Blocks](#311-blocks) explains why the tables use this way. For these numbers, the same 77 million values were stored in three ways, each with suitable codecs. They are recordings of 7,536 port counters, and 25% of the values differ from the one before. The test combined them into one template, which cannot have many more counters, because an IPFIX message has at most 64 KB. The query asks for every value of 4 counters for 0.6 s. It reads more than that, because ClickHouse always reads groups of rows:
 
 | One row per       |         Rows | Disk space per value | CPU time per value, INSERTs | Read by the query |
 | ----------------- | -----------: | -------------------: | --------------------------: | ----------------: |
-| Value             |  154 million |            2.4 bytes |                       67 ns |            2.2 MB |
-| Sample            |       10,200 |            1.2 bytes |                       20 ns |            748 MB |
-| Counter and block |  1.0 million |            0.6 bytes |                       29 ns |            3.6 MB |
+| Value             |   77 million |            2.4 bytes |                       66 ns |            2.2 MB |
+| Sample            |       10,200 |            1.0 bytes |                       19 ns |            384 MB |
+| Counter and block |  0.5 million |            0.6 bytes |                       28 ns |            3.6 MB |
 
-The last line includes `times` and `summaries`. `summaries` has as many rows as `curves`. The CPU time is without the merges.
+With one row per sample, the query reads less if the template has fewer counters. The last line includes `times` and `summaries`. `summaries` has as many rows as `curves`. The CPU time is without the merges.
 
 ### 5.6. Server hardware
 
@@ -1029,7 +1053,7 @@ Switches with fewer counters can share a server. For the INSERTs of all these sw
 | For each million values per second | 0.11 threads |    2.4 MB/s |
 | For each INSERT per second         | 0.03 threads |    0.6 MB/s |
 
-A switch with less than 4 million values per second sends one INSERT per second. The server of setup B stored the generated values of 30 and of 100 switches:
+With the default options, a switch with less than 4 million values per second sends about one INSERT per second. The server of setup B stored the generated values of 30 and of 100 switches:
 
 |                                        |       30 switches |       100 switches |
 | -------------------------------------- | ----------------: | -----------------: |
@@ -1043,7 +1067,7 @@ A switch with less than 4 million values per second sends one INSERT per second.
 | Network, received                      |       0.74 Gbit/s |        0.25 Gbit/s |
 
 - **Few INSERTs.** Every INSERT creates new parts that the server has to merge, even if it only has a few values. So `countersyncd` collects the values of up to 1 s. When each of the 30 switches sent ten INSERTs per second instead, the merges fell behind. After 90 s, `summaries` had 3,000 parts, and the server refused 6% of the INSERTs.
-- **Disk space and network.** A value takes more space if its counter is sampled less often. It then differs more often from the one before, and a row has fewer values. To measure this, only the first sample of every 1 ms or 10 ms of the [recordings](#55-history-and-disk-space) was kept. The disk space is per value, and the network for each million values per second:
+- **Disk space and network.** A value takes more space if its counter is sampled less often, because it then differs more often from the one before. With an interval of 10 ms, a row also has fewer values. To measure this, only the first sample of every 1 ms or 10 ms of the [recordings](#55-history-and-disk-space) was kept. The disk space is per value, and the network for each million values per second:
 
     | Sampling interval | Disk, typical | Disk, busy ports | Network, typical | Network, busy ports |
     | ----------------- | ------------: | ---------------: | ---------------: | ------------------: |
@@ -1051,7 +1075,7 @@ A switch with less than 4 million values per second sends one INSERT per second.
     | 1 ms              |    0.81 bytes |       1.55 bytes |        15 Mbit/s |           22 Mbit/s |
     | 10 ms             |    1.27 bytes |       2.19 bytes |        21 Mbit/s |           26 Mbit/s |
 
-- **Fast ports.** A port with 800 Gbit/s leaves the range of the 32-bit offsets after about 40 ms, and then needs a new block. In a test with generated values for such ports, the values of 1 s became 25 blocks, the INSERTs took up to 2.5 times the CPU time, and a value took 2.5 bytes at 1 ms and 5.2 bytes at 10 ms. In the recordings, the ports had up to 97 Gbit/s, and the values of 1 s became 1.1 to 1.5 blocks on average.
+- **Fast ports.** A port with 800 Gbit/s leaves the range of the 32-bit offsets after about 40 ms, and then needs a new [block](#311-blocks). In a test with generated values for such ports, the values of 1 s became 25 blocks. A value took 2.5 bytes at 1 ms and 5.2 bytes at 10 ms. At 10 ms, this was twice the disk space, and 2.5 times the CPU time of the server, of a single block with 64-bit values. In the recordings, the ports had up to 97 Gbit/s, and the values of 1 s became 1.1 to 1.5 blocks on average.
 - **Queries.** One query for ten of the 30 switches was faster than ten queries one after the other. With `overview`, it took 0.05 to 0.1 s instead of 0.4 to 0.6 s. With `series`, this was 0.1 to 5.2 s instead of 0.5 to 5.7 s, for results of 5 MB to 3.4 GB. These are medians, for 8 to 512 counters of each switch. `switches` took 1.0 s with 259 million blocks. This is as much as 100 switches send in three days, with ten templates each and one block per template and second. These tests used 4 to 6 CPU threads, and no INSERTs arrived at the same time.
 - **Shared history.** All switches of a database keep their values for the same time. If they need different times, use one database for each, with `--clickhouse-database`.
 - **Shared failures.** If the server fails or its disk is full, this affects all of its switches.
@@ -1083,6 +1107,7 @@ The [test plan](#6-test-plan) describes both setups. [Several switches](#57-seve
 | Tables | An earlier version | `tables.sql` before the change for several switches |
 | Connection | HTTPS | HTTP on the same machine, so without the CPU time for TLS |
 | Options | Defaults | INSERTs of 4.5 million values, about the same size as with the defaults |
+| Blocks | From `countersyncd` | From a script, which chooses the bases and the ends of the blocks in another way. In a test with parts of the recordings, the total size of the INSERTs differed by less than 1% |
 | Counters | 14,004 in 4 templates | 15,072 in 10 templates |
 | Sampling interval | 100 µs, but sent every 93 µs | About 100 µs, but replayed 3.2 times slower |
 | Values per second | Up to 150.5 million, which is 7% above the requirement | 46.7 million, a third of the requirement |
@@ -1201,7 +1226,7 @@ F6, F7 and F30 are from setup B, and F8 is from both. The other results are from
 | F2  | R2 | The same for mixed widths, on a development machine | All equal |
 | F3  | R2 | The [HFT tests](https://github.com/sonic-net/sonic-mgmt/blob/master/docs/testplan/HFT-test-plan.md) of sonic-mgmt with a real ASIC and the export enabled | All passed, with an earlier version of the export |
 | F4  | R2 | Stop the server for a moment at full load, on a development machine. This server only confirms the INSERTs | No loss |
-| F5  | R2 | Unit tests: values that do not fit into a 32-bit offset, new templates, unavailable server, both error policies, limits, shutdown | Passed |
+| F5  | R2 | Unit tests: values that do not fit into a 32-bit offset, sampling times that go back, new templates, unavailable server, both error policies, limits, shutdown | Passed |
 | F6  | R2, R3 | Compare the results of `series` and `overview` with recordings of several templates that have different sampling times | All values and rows are equal |
 | F7  | R4 | Shorten the history to some minutes, and send values for much longer | The server deletes the old values, and the tables stop growing. All INSERTs succeed at the same rate as before |
 | F8  | R3, R5 | Fill the disk of a small server. In another test, let the server of a virtual switch refuse INSERTs as with a full disk | The server refuses INSERTs, and stored values can still be read. It accepts INSERTs again after a partition has been deleted, or by itself after the oldest values have expired. `countersyncd` keeps running, and exports again |
