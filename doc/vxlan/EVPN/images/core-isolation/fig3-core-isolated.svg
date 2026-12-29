@@ -1,0 +1,121 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="550" viewBox="0 0 1800 550" font-family="Helvetica, Arial, sans-serif">
+<title>Figure 3. Core isolated</title>
+<defs>
+<marker id="ab" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1f4e9a"/></marker>
+<marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#c00000"/></marker>
+<marker id="ak" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#222222"/></marker>
+</defs>
+<rect width="1800" height="550" fill="#ffffff"/>
+<text x="10" y="20" font-size="14" text-anchor="start" fill="#222222" font-weight="bold">(a) leaf1 loses both tracked sessions</text>
+<rect x="170" y="50" width="140" height="50" rx="8" fill="#ffffff" stroke="#222222" stroke-width="1.5"/>
+<text x="240.0" y="71.5" font-size="12" text-anchor="middle" font-weight="bold" fill="#222222">spine1</text>
+<text x="240.0" y="86.5" font-size="12" text-anchor="middle" fill="#222222">AS 64500</text>
+<rect x="450" y="50" width="140" height="50" rx="8" fill="#ffffff" stroke="#222222" stroke-width="1.5"/>
+<text x="520.0" y="71.5" font-size="12" text-anchor="middle" font-weight="bold" fill="#222222">spine2</text>
+<text x="520.0" y="86.5" font-size="12" text-anchor="middle" fill="#222222">AS 64501</text>
+<rect x="40" y="230" width="180" height="72" rx="8" fill="#d0d0d0" stroke="#222222" stroke-width="1.5"/>
+<text x="130.0" y="255.0" font-size="12" text-anchor="middle" font-weight="bold" fill="#222222">leaf1</text>
+<text x="130.0" y="270.0" font-size="12" text-anchor="middle" fill="#222222">AS 64496, VTEP 192.0.2.1</text>
+<text x="130.0" y="285.0" font-size="12" text-anchor="middle" fill="#222222">PortChannel1: held</text>
+<rect x="290" y="230" width="180" height="72" rx="8" fill="#ffffff" stroke="#222222" stroke-width="1.5"/>
+<text x="380.0" y="255.0" font-size="12" text-anchor="middle" font-weight="bold" fill="#222222">leaf2</text>
+<text x="380.0" y="270.0" font-size="12" text-anchor="middle" fill="#222222">AS 64497, VTEP 192.0.2.2</text>
+<text x="380.0" y="285.0" font-size="12" text-anchor="middle" fill="#222222">PortChannel1: up</text>
+<rect x="540" y="230" width="180" height="72" rx="8" fill="#ffffff" stroke="#222222" stroke-width="1.5"/>
+<text x="630.0" y="255.0" font-size="12" text-anchor="middle" font-weight="bold" fill="#222222">leaf3</text>
+<text x="630.0" y="270.0" font-size="12" text-anchor="middle" fill="#222222">AS 64498, VTEP 192.0.2.3</text>
+<text x="630.0" y="285.0" font-size="12" text-anchor="middle" fill="#222222">No local ES</text>
+<rect x="165" y="440" width="180" height="50" rx="8" fill="#ffffff" stroke="#222222" stroke-width="1.5"/>
+<text x="255.0" y="461.5" font-size="12" text-anchor="middle" font-weight="bold" fill="#222222">host1 (LACP bond)</text>
+<text x="255.0" y="476.5" font-size="12" text-anchor="middle" fill="#222222">00:00:5e:00:53:10</text>
+<rect x="540" y="440" width="180" height="50" rx="8" fill="#ffffff" stroke="#222222" stroke-width="1.5"/>
+<text x="630.0" y="461.5" font-size="12" text-anchor="middle" font-weight="bold" fill="#222222">host2</text>
+<text x="630.0" y="476.5" font-size="12" text-anchor="middle" fill="#222222">00:00:5e:00:53:20</text>
+<polyline points="150.7,230.0 225.6,100.0" fill="none" stroke="#222222" stroke-width="1.5"/>
+<polyline points="161.1,230.0 236.0,100.0" fill="none" stroke="#222222" stroke-width="1.5" stroke-dasharray="2,4"/>
+<path d="M190.55339695217407,157.0 L206.55339695217407,173.0 M206.55339695217407,157.0 L190.55339695217407,173.0" stroke="#c00000" stroke-width="3"/>
+<polyline points="203.5,230.0 469.0,100.0" fill="none" stroke="#222222" stroke-width="1.5"/>
+<polyline points="220.0,231.9 489.4,100.0" fill="none" stroke="#222222" stroke-width="1.5" stroke-dasharray="2,4"/>
+<path d="M346.7076760550274,157.97222083720573 L362.7076760550274,173.97222083720573 M362.7076760550274,157.97222083720573 L346.7076760550274,173.97222083720573" stroke="#c00000" stroke-width="3"/>
+<polyline points="353.6,230.0 258.3,100.0" fill="none" stroke="#222222" stroke-width="1.5"/>
+<polyline points="364.8,230.0 269.5,100.0" fill="none" stroke="#222222" stroke-width="1.5" stroke-dasharray="2,4"/>
+<polyline points="406.4,230.0 501.7,100.0" fill="none" stroke="#222222" stroke-width="1.5"/>
+<polyline points="417.5,230.0 512.8,100.0" fill="none" stroke="#222222" stroke-width="1.5" stroke-dasharray="2,4"/>
+<polyline points="556.5,230.0 291.0,100.0" fill="none" stroke="#222222" stroke-width="1.5"/>
+<polyline points="577.0,230.0 310.0,99.3" fill="none" stroke="#222222" stroke-width="1.5" stroke-dasharray="2,4"/>
+<polyline points="609.3,230.0 534.4,100.0" fill="none" stroke="#222222" stroke-width="1.5"/>
+<text x="596.5" y="193.5" font-size="11" fill="#222222">link</text>
+<polyline points="619.7,230.0 544.8,100.0" fill="none" stroke="#222222" stroke-width="1.5" stroke-dasharray="2,4"/>
+<text x="573.2" y="135.0" font-size="11" fill="#222222">EVPN</text>
+<polyline points="239.3,440.0 152.6,302.0" fill="none" stroke="#222222" stroke-width="1.5"/>
+<polyline points="270.7,440.0 357.4,302.0" fill="none" stroke="#222222" stroke-width="1.5"/>
+<polyline points="630.0,302.0 630.0,440.0" fill="none" stroke="#222222" stroke-width="1.5"/>
+<text x="255" y="508" font-size="10" text-anchor="middle" fill="#222222">ES 03:00:00:5e:00:53:01:00:00:01 on PortChannel1</text>
+<polyline points="257.6,438.3 342.2,303.7" fill="none" stroke="#1f4e9a" stroke-width="4" marker-end="url(#ab)"/>
+<text x="305.9" y="367.0" font-size="11" fill="#1f4e9a">traffic</text>
+<polyline points="392.7,228.4 485.6,101.6" fill="none" stroke="#1f4e9a" stroke-width="4" marker-end="url(#ab)"/>
+<polyline points="521.5,101.7 594.4,228.3" fill="none" stroke="#1f4e9a" stroke-width="4" marker-end="url(#ab)"/>
+<polyline points="642.0,304.0 642.0,438.0" fill="none" stroke="#1f4e9a" stroke-width="4" marker-end="url(#ab)"/>
+<text x="790" y="20" font-size="14" text-anchor="start" fill="#222222" font-weight="bold">(b) Both spines stop EVPN</text>
+<rect x="950" y="50" width="140" height="50" rx="8" fill="#ffffff" stroke="#222222" stroke-width="1.5"/>
+<text x="1020.0" y="71.5" font-size="12" text-anchor="middle" font-weight="bold" fill="#222222">spine1</text>
+<text x="1020.0" y="86.5" font-size="12" text-anchor="middle" fill="#222222">AS 64500</text>
+<rect x="1230" y="50" width="140" height="50" rx="8" fill="#ffffff" stroke="#222222" stroke-width="1.5"/>
+<text x="1300.0" y="71.5" font-size="12" text-anchor="middle" font-weight="bold" fill="#222222">spine2</text>
+<text x="1300.0" y="86.5" font-size="12" text-anchor="middle" fill="#222222">AS 64501</text>
+<rect x="820" y="230" width="180" height="72" rx="8" fill="#d0d0d0" stroke="#222222" stroke-width="1.5"/>
+<text x="910.0" y="255.0" font-size="12" text-anchor="middle" font-weight="bold" fill="#222222">leaf1</text>
+<text x="910.0" y="270.0" font-size="12" text-anchor="middle" fill="#222222">AS 64496, VTEP 192.0.2.1</text>
+<text x="910.0" y="285.0" font-size="12" text-anchor="middle" fill="#222222">PortChannel1: held</text>
+<rect x="1070" y="230" width="180" height="72" rx="8" fill="#d0d0d0" stroke="#222222" stroke-width="1.5"/>
+<text x="1160.0" y="255.0" font-size="12" text-anchor="middle" font-weight="bold" fill="#222222">leaf2</text>
+<text x="1160.0" y="270.0" font-size="12" text-anchor="middle" fill="#222222">AS 64497, VTEP 192.0.2.2</text>
+<text x="1160.0" y="285.0" font-size="12" text-anchor="middle" fill="#222222">PortChannel1: held</text>
+<rect x="1320" y="230" width="180" height="72" rx="8" fill="#ffffff" stroke="#222222" stroke-width="1.5"/>
+<text x="1410.0" y="255.0" font-size="12" text-anchor="middle" font-weight="bold" fill="#222222">leaf3</text>
+<text x="1410.0" y="270.0" font-size="12" text-anchor="middle" fill="#222222">AS 64498, VTEP 192.0.2.3</text>
+<text x="1410.0" y="285.0" font-size="12" text-anchor="middle" fill="#222222">No local ES</text>
+<rect x="945" y="440" width="180" height="50" rx="8" fill="#ffffff" stroke="#222222" stroke-width="1.5"/>
+<text x="1035.0" y="461.5" font-size="12" text-anchor="middle" font-weight="bold" fill="#222222">host1 (LACP bond)</text>
+<text x="1035.0" y="476.5" font-size="12" text-anchor="middle" fill="#222222">00:00:5e:00:53:10</text>
+<rect x="1320" y="440" width="180" height="50" rx="8" fill="#ffffff" stroke="#222222" stroke-width="1.5"/>
+<text x="1410.0" y="461.5" font-size="12" text-anchor="middle" font-weight="bold" fill="#222222">host2</text>
+<text x="1410.0" y="476.5" font-size="12" text-anchor="middle" fill="#222222">00:00:5e:00:53:20</text>
+<polyline points="930.7,230.0 1005.6,100.0" fill="none" stroke="#222222" stroke-width="1.5"/>
+<polyline points="941.1,230.0 1016.0,100.0" fill="none" stroke="#222222" stroke-width="1.5" stroke-dasharray="2,4"/>
+<path d="M970.5533969521741,157.0 L986.5533969521741,173.0 M986.5533969521741,157.0 L970.5533969521741,173.0" stroke="#c00000" stroke-width="3"/>
+<polyline points="983.5,230.0 1249.0,100.0" fill="none" stroke="#222222" stroke-width="1.5"/>
+<polyline points="1000.0,231.9 1269.4,100.0" fill="none" stroke="#222222" stroke-width="1.5" stroke-dasharray="2,4"/>
+<path d="M1126.7076760550274,157.97222083720573 L1142.7076760550274,173.97222083720573 M1142.7076760550274,157.97222083720573 L1126.7076760550274,173.97222083720573" stroke="#c00000" stroke-width="3"/>
+<polyline points="1133.6,230.0 1038.3,100.0" fill="none" stroke="#222222" stroke-width="1.5"/>
+<polyline points="1144.8,230.0 1049.5,100.0" fill="none" stroke="#222222" stroke-width="1.5" stroke-dasharray="2,4"/>
+<path d="M1089.127374130714,157.0 L1105.127374130714,173.0 M1105.127374130714,157.0 L1089.127374130714,173.0" stroke="#c00000" stroke-width="3"/>
+<polyline points="1186.4,230.0 1281.7,100.0" fill="none" stroke="#222222" stroke-width="1.5"/>
+<polyline points="1197.5,230.0 1292.8,100.0" fill="none" stroke="#222222" stroke-width="1.5" stroke-dasharray="2,4"/>
+<path d="M1237.190201355845,157.0 L1253.190201355845,173.0 M1253.190201355845,157.0 L1237.190201355845,173.0" stroke="#c00000" stroke-width="3"/>
+<polyline points="1336.5,230.0 1071.0,100.0" fill="none" stroke="#222222" stroke-width="1.5"/>
+<polyline points="1357.0,230.0 1090.0,99.3" fill="none" stroke="#222222" stroke-width="1.5" stroke-dasharray="2,4"/>
+<path d="M1215.4773095628807,156.6303432653584 L1231.4773095628807,172.6303432653584 M1231.4773095628807,156.6303432653584 L1215.4773095628807,172.6303432653584" stroke="#c00000" stroke-width="3"/>
+<polyline points="1389.3,230.0 1314.4,100.0" fill="none" stroke="#222222" stroke-width="1.5"/>
+<polyline points="1399.7,230.0 1324.8,100.0" fill="none" stroke="#222222" stroke-width="1.5" stroke-dasharray="2,4"/>
+<path d="M1354.2183184181426,157.0 L1370.2183184181426,173.0 M1370.2183184181426,157.0 L1354.2183184181426,173.0" stroke="#c00000" stroke-width="3"/>
+<polyline points="1019.3,440.0 932.6,302.0" fill="none" stroke="#222222" stroke-width="1.5"/>
+<polyline points="1050.7,440.0 1137.4,302.0" fill="none" stroke="#222222" stroke-width="1.5"/>
+<polyline points="1410.0,302.0 1410.0,440.0" fill="none" stroke="#222222" stroke-width="1.5"/>
+<text x="1035" y="508" font-size="10" text-anchor="middle" fill="#222222">ES 03:00:00:5e:00:53:01:00:00:01 on PortChannel1</text>
+<text x="1035" y="540" font-size="11" text-anchor="middle" fill="#c00000">host1 has no active link: all its traffic is lost (section 12)</text>
+<rect x="1580" y="60" width="210" height="134" fill="#fafafa" stroke="#999999" stroke-width="1.5"/>
+<text x="1685.0" y="131.0" font-size="12" text-anchor="middle" fill="#222222"></text>
+<text x="1590" y="77" font-size="12" text-anchor="start" fill="#222222" font-weight="bold">Legend</text>
+<polyline points="1590.0,98.0 1635.0,98.0" fill="none" stroke="#222222" stroke-width="1.5"/>
+<text x="1645" y="102" font-size="11" text-anchor="start" fill="#222222">Physical link</text>
+<polyline points="1590.0,120.0 1635.0,120.0" fill="none" stroke="#222222" stroke-width="1.5" stroke-dasharray="2,4"/>
+<text x="1645" y="124" font-size="11" text-anchor="start" fill="#222222">BGP l2vpn evpn session</text>
+<polyline points="1590.0,142.0 1635.0,142.0" fill="none" stroke="#1f4e9a" stroke-width="4" marker-end="url(#ab)"/>
+<text x="1645" y="146" font-size="11" text-anchor="start" fill="#222222">Host traffic</text>
+<rect x="1598" y="157" width="30" height="14" fill="#d0d0d0" stroke="#222222" stroke-width="1.5"/>
+<text x="1613.0" y="168.0" font-size="12" text-anchor="middle" fill="#222222"></text>
+<text x="1645" y="168" font-size="11" text-anchor="start" fill="#222222">Held ES port (grey)</text>
+<path d="M1604,178 L1620,194 M1620,178 L1604,194" stroke="#c00000" stroke-width="3"/>
+<text x="1645" y="190" font-size="11" text-anchor="start" fill="#222222">Failed session or link</text>
+</svg>

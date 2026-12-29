@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="440" viewBox="0 0 1000 440" font-family="Helvetica, Arial, sans-serif">
+<title>Figure 5. From session state to host1</title>
+<defs>
+<marker id="ab" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1f4e9a"/></marker>
+<marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#c00000"/></marker>
+<marker id="ak" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#222222"/></marker>
+</defs>
+<rect width="1000" height="440" fill="#ffffff"/>
+<rect x="40" y="40" width="220" height="80" rx="8" fill="#ffffff" stroke="#222222" stroke-width="1.5"/>
+<text x="150.0" y="69.0" font-size="12" text-anchor="middle" font-weight="bold" fill="#222222">1. bgpd</text>
+<text x="150.0" y="84.0" font-size="12" text-anchor="middle" fill="#222222">counts tracked sessions</text>
+<text x="150.0" y="99.0" font-size="12" text-anchor="middle" fill="#222222">and tracked sessions up</text>
+<rect x="350" y="40" width="220" height="80" rx="8" fill="#ffffff" stroke="#222222" stroke-width="1.5"/>
+<text x="460.0" y="69.0" font-size="12" text-anchor="middle" font-weight="bold" fill="#222222">2. ZAPI</text>
+<text x="460.0" y="84.0" font-size="12" text-anchor="middle" fill="#222222">both counts, on connect</text>
+<text x="460.0" y="99.0" font-size="12" text-anchor="middle" fill="#222222">and on every change</text>
+<rect x="660" y="40" width="220" height="80" rx="8" fill="#ffffff" stroke="#222222" stroke-width="1.5"/>
+<text x="770.0" y="69.0" font-size="12" text-anchor="middle" font-weight="bold" fill="#222222">3. zebra</text>
+<text x="770.0" y="84.0" font-size="12" text-anchor="middle" fill="#222222">sets or clears</text>
+<text x="770.0" y="99.0" font-size="12" text-anchor="middle" fill="#222222">EVPN_CORE_TRACK_DOWN</text>
+<rect x="40" y="190" width="220" height="80" rx="8" fill="#ffffff" stroke="#222222" stroke-width="1.5"/>
+<text x="150.0" y="219.0" font-size="12" text-anchor="middle" font-weight="bold" fill="#222222">4. Linux kernel</text>
+<text x="150.0" y="234.0" font-size="12" text-anchor="middle" fill="#222222">protodown on the members</text>
+<text x="150.0" y="249.0" font-size="12" text-anchor="middle" fill="#222222">of PortChannel1 (O-15)</text>
+<rect x="350" y="190" width="220" height="80" rx="8" fill="#ffffff" stroke="#222222" stroke-width="1.5" stroke-dasharray="6,4"/>
+<text x="460.0" y="219.0" font-size="12" text-anchor="middle" font-weight="bold" fill="#222222">5. SONiC</text>
+<text x="460.0" y="234.0" font-size="12" text-anchor="middle" fill="#222222">kernel protodown →</text>
+<text x="460.0" y="249.0" font-size="12" text-anchor="middle" fill="#222222">ASIC port state (O-1)</text>
+<rect x="660" y="190" width="220" height="80" rx="8" fill="#ffffff" stroke="#222222" stroke-width="1.5"/>
+<text x="770.0" y="219.0" font-size="12" text-anchor="middle" font-weight="bold" fill="#222222">6. ASIC and host1</text>
+<text x="770.0" y="234.0" font-size="12" text-anchor="middle" fill="#222222">link down for host1;</text>
+<text x="770.0" y="249.0" font-size="12" text-anchor="middle" fill="#222222">LACP moves flows to leaf2</text>
+<polyline points="260.0,80.0 350.0,80.0" fill="none" stroke="#222222" stroke-width="1.5" marker-end="url(#ak)"/>
+<polyline points="570.0,80.0 660.0,80.0" fill="none" stroke="#222222" stroke-width="1.5" marker-end="url(#ak)"/>
+<polyline points="770.0,120.0 770.0,140.0 150.0,140.0 150.0,190.0" fill="none" stroke="#222222" stroke-width="1.5" marker-end="url(#ak)"/>
+<polyline points="260.0,230.0 350.0,230.0" fill="none" stroke="#222222" stroke-width="1.5" stroke-dasharray="6,4" marker-end="url(#ak)"/>
+<polyline points="570.0,230.0 660.0,230.0" fill="none" stroke="#222222" stroke-width="1.5" stroke-dasharray="6,4" marker-end="url(#ak)"/>
+<text x="40" y="300" font-size="11" text-anchor="start" fill="#222222">Steps 1 to 5 run on leaf1. Steps 1 to 3 are proposed. Step 4 exists for kernel bonds. Step 5 is missing in upstream SONiC.</text>
+<rect x="40" y="315" width="210" height="90" fill="#fafafa" stroke="#999999" stroke-width="1.5"/>
+<text x="145.0" y="364.0" font-size="12" text-anchor="middle" fill="#222222"></text>
+<text x="50" y="332" font-size="12" text-anchor="start" fill="#222222" font-weight="bold">Legend</text>
+<polyline points="50.0,353.0 95.0,353.0" fill="none" stroke="#222222" stroke-width="1.5" marker-end="url(#ak)"/>
+<text x="105" y="357" font-size="11" text-anchor="start" fill="#222222">Exists or proposed</text>
+<polyline points="50.0,375.0 95.0,375.0" fill="none" stroke="#222222" stroke-width="1.5" stroke-dasharray="6,4" marker-end="url(#ak)"/>
+<text x="105" y="379" font-size="11" text-anchor="start" fill="#222222">Needs the missing step</text>
+<rect x="58" y="390" width="30" height="14" fill="#ffffff" stroke="#222222" stroke-width="1.5" stroke-dasharray="6,4"/>
+<text x="73.0" y="401.0" font-size="12" text-anchor="middle" fill="#222222"></text>
+<text x="105" y="401" font-size="11" text-anchor="start" fill="#222222">Step missing upstream</text>
+</svg>
