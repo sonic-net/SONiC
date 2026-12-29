@@ -22,6 +22,7 @@
 | Rev | Date       | Author   | Change Description |
 |-----|------------|----------|--------------------|
 | 0.1 | 2026-12-01 | sridhartalari | Initial version    |
+| 0.2 | 2026-12-29 | sridhartalari | Neighbor flush for both families, constant-time warm-restart reconcile, and rejection of autostate on a VNI-mapped VLAN. |
 
 ### 2. Scope
 
@@ -60,6 +61,8 @@ Many deployments expect the classic switch behavior called autostate. With autos
 - `disabled` (default): the VLAN interface stays up regardless of its members. This is the same as current SONiC behavior.
 - `enabled`: the VLAN interface goes down when all member ports are down or the VLAN has no members. It comes back up when any member port comes up.
 
+[sonic-net/SONiC#2657](https://github.com/sonic-net/SONiC/pull/2657) (closed, not merged) proposed the same field with values `enable`/`disable`, default `enable`, consumed by the port orchestrator. This design uses `enabled`/`disabled`, defaults to `disabled`, and is applied only by vlanmgrd on the host.
+
 ### 5. Requirements
 
 #### 5.1. Functional requirements
@@ -68,11 +71,12 @@ Many deployments expect the classic switch behavior called autostate. With autos
 2. Autostate is `disabled` by default. VLANs without the attribute behave exactly as they do today, so existing configurations need no migration.
 3. With autostate enabled, the `VlanX` kernel interface:
    - is operationally down when the VLAN has no members or all members are operationally down.
-   - is operationally up when at least one member is operationally up. Members can be physical ports or PortChannels.
+   - is operationally up when at least one member is operationally up. Members are physical ports or PortChannels.
+   - does not apply to a VLAN mapped to a VNI. vxlanmgrd adds the VXLAN netdev to that VLAN and sets it up, and the kernel counts that port as an up member, so `VlanX` would stay up with every front-panel member down. Enabling autostate on such a VLAN is rejected. See [Section 12](#12-restrictionslimitations).
 4. Autostate can be changed at runtime, in both directions, without deleting and recreating the VLAN. The VLAN's IP addresses and other attributes are not disturbed.
 5. Autostate can be set when the VLAN is created, or later on an existing VLAN.
 6. The configuration is persisted in CONFIG_DB, so it survives `config save` / `config reload` and reboots.
-7. The CLI validates the VLAN ID range and the VLAN's existence. The YANG model rejects invalid values.
+7. The CLI validates the VLAN ID range and the VLAN's existence, and rejects `enabled` when the VLAN is mapped to a VNI. The YANG model rejects invalid values.
 8. `show vlan brief` displays the configured autostate of each VLAN.
 9. Docker warm restart of swss must not disrupt existing VLAN interfaces.
 
@@ -85,7 +89,7 @@ Many deployments expect the classic switch behavior called autostate. With autos
 
 ### 6. Architecture Design
 
-The existing SONiC architecture is unchanged. The feature adds one CONFIG_DB attribute, which flows through the existing path: CLI → CONFIG_DB → vlanmgrd → Linux kernel. No new daemons, containers or DB tables are introduced.
+The existing SONiC architecture is unchanged. The feature adds one CONFIG_DB attribute, which flows through the existing path: CLI -> CONFIG_DB -> vlanmgrd -> Linux kernel. No new daemons, containers or DB tables are introduced.
 
 ```mermaid
 flowchart LR
@@ -94,7 +98,7 @@ flowchart LR
     CDB --> VM["vlanmgrd<br/>(swss container)"]
     VM -->|"ip link / bridge vlan"| K["Linux kernel<br/>Bridge, dummy, VlanX"]
     K -->|"netlink: VlanX oper up/down"| Z["zebra / bgpd<br/>(bgp container)"]
-    Z -->|"connected route add/withdraw"| F["fpmsyncd → APPL_DB → orchagent → ASIC"]
+    Z -->|"connected route add/withdraw"| F["fpmsyncd -> APPL_DB -> orchagent -> ASIC"]
     SHOW["show vlan brief"] --> CDB
 ```
 
@@ -141,6 +145,11 @@ The design therefore does not toggle the flag. Instead it works as follows:
               /sbin/ip link add link Bridge up name Vlan<X> address <mac> type vlan id <X> bridge_binding on"
 ```
 
+After the device exists, vlanmgrd sets neighbor eviction. The writes are part of creation, before vlanmgrd returns, so they are in place before `VlanX` can lose carrier:
+
+- **Autostate disabled:** write `0` to `/proc/sys/net/ipv4/conf/Vlan<X>/arp_evict_nocarrier`, as today. The interface does not lose carrier.
+- **Autostate enabled:** write `1` to both `/proc/sys/net/ipv4/conf/Vlan<X>/arp_evict_nocarrier` and `/proc/sys/net/ipv6/conf/Vlan<X>/ndisc_evict_nocarrier`. `ndisc_evict_nocarrier` defaults to `1` and SONiC does not otherwise set it; the write makes the choice explicit. On carrier loss the kernel flushes IPv4 and IPv6 neighbors. neighsyncd deletes the corresponding APPL_DB `NEIGH_TABLE` entries, and orchagent removes the ASIC host entries. The neighbors are not restored when `VlanX` comes back up; they are relearned.
+
 **Host VLAN removal (`removeHostVlan`).** This also removes any `dummy` membership:
 
 ```
@@ -149,14 +158,24 @@ The design therefore does not toggle the flag. Instead it works as follows:
                 /sbin/bridge vlan del vid <X> dev Bridge self; }"
 ```
 
-**Runtime change (`setHostVlanAutostate(vlan_id, enabled)`).** Both directions are idempotent, so the same function is used for reconciliation:
+**Runtime change (`setHostVlanAutostate(vlan_id, enabled)`).** Both directions are idempotent, so the same function is used for reconciliation. When enabling, the sysctls are set to `1` before `dummy` is removed, so the carrier drop flushes both neighbor families. When disabling, `arp_evict_nocarrier` is restored to `0` after `dummy` is added:
 
 ```
-enabled:  /bin/bash -c "/sbin/bridge vlan del vid <X> dev dummy 2>/dev/null || true"
+enabled:  echo 1 > /proc/sys/net/ipv4/conf/Vlan<X>/arp_evict_nocarrier
+          echo 1 > /proc/sys/net/ipv6/conf/Vlan<X>/ndisc_evict_nocarrier
+          /bin/bash -c "/sbin/bridge vlan del vid <X> dev dummy 2>/dev/null || true"
 disabled: /sbin/bridge vlan add vid <X> dev dummy
+          echo 0 > /proc/sys/net/ipv4/conf/Vlan<X>/arp_evict_nocarrier
 ```
 
-**`bridge_binding` detection (`isHostVlanBridgeBound(vlan_id)`).** This runs `ip -d link show dev Vlan<X>` and checks the output for the `BRIDGE_BINDING` flag. It is used during docker warm restart to tell VLANs created by this code apart from VLANs created by an older vlanmgrd.
+**Warm-restart snapshot.** On master, the docker warm-restart path runs no command per VLAN: vlanmgrd only inserts the key into `m_vlans`. This design reads the host state once, at the start of that path, and reconciles from the parsed sets:
+
+```
+ip -d -j link show type vlan
+bridge -j vlan show dev dummy
+```
+
+The first command lists every VLAN device, including whether it has `bridge_binding`. The second lists the VLAN IDs programmed on `dummy`. `isHostVlanBridgeBound` is a lookup in the first set, not a per-VLAN `ip link show`. A `bridge vlan add` or `bridge vlan del` runs only when `dummy` membership disagrees with the configured autostate. The two reads run whether or not autostate is used. They replace up to two process spawns per VLAN (up to 8188 processes for 4094 VLANs).
 
 **State tracking.** vlanmgrd keeps two in-memory sets:
 
@@ -165,11 +184,13 @@ disabled: /sbin/bridge vlan add vid <X> dev dummy
 
 **`doVlanTask` flow for `SET VLAN|VlanX`:**
 
+The docker warm-restart path loads the two snapshots above once, before this per-VLAN flow.
+
 ```mermaid
 flowchart TD
     A["SET VLAN|VlanX<br/>parse autostate == enabled"] --> B{"STATE_DB has VlanX<br/>and not in m_vlans?<br/>(docker warm restart)"}
-    B -- yes --> C{"isHostVlanBridgeBound?"}
-    C -- yes --> D["setHostVlanAutostate()<br/>reconcile dummy membership"]
+    B -- yes --> C{"VlanX in the<br/>bridge_binding snapshot?"}
+    C -- yes --> D["reconcile dummy from snapshot<br/>bridge command only if mismatched"]
     C -- no --> E["add to m_unboundVlans<br/>WARN if autostate enabled"]
     D --> F["record in m_vlans / m_autostateVlans<br/>skip further processing"]
     E --> F
@@ -202,13 +223,15 @@ sequenceDiagram
     participant Z as zebra
 
     U->>CLI: config vlan autostate 100 enabled
-    CLI->>CLI: validate VLAN ID (2-4094) and that Vlan100 exists
+    CLI->>CLI: validate VLAN ID (2-4094), that Vlan100 exists, and that it is not in VXLAN_TUNNEL_MAP
     CLI->>CDB: HSET VLAN|Vlan100 autostate enabled
     CDB-->>VM: SET VLAN|Vlan100
+    VM->>K: set arp_evict_nocarrier and ndisc_evict_nocarrier to 1
     VM->>K: bridge vlan del vid 100 dev dummy
     K->>K: recompute Vlan100 carrier from real members
     alt all members down / no members
         K-->>Z: RTM_NEWLINK Vlan100 oper down
+        K->>K: flush IPv4 and IPv6 neighbors
         Z->>Z: withdraw connected subnet
     else at least one member up
         K-->>Z: Vlan100 stays up
@@ -234,7 +257,7 @@ sequenceDiagram
 - The kernel must support `VLAN_FLAG_BRIDGE_BINDING` (Linux 5.5 and later). Kernels through 6.12 honor the flag only at VLAN device creation, as described in [Section 7.2](#72-linux-mechanism).
 - iproute2 must support `ip link add ... type vlan ... bridge_binding on` and show the `BRIDGE_BINDING` flag in `ip -d link show`. Debian trixie iproute2 (6.15) does both.
 - The design does not depend on runtime `bridge_binding` toggling, so it works the same on kernels before and after the upstream change.
-- `arp_evict_nocarrier` remains set to 0 on `VlanX`, as today, so a VLAN going down under autostate does not flush its neighbor entries.
+- Neighbor eviction follows autostate. For `disabled`, `arp_evict_nocarrier` stays `0`, as today, and the interface does not lose carrier. For `enabled`, both `arp_evict_nocarrier` and `ndisc_evict_nocarrier` are `1` before `VlanX` can lose carrier. Carrier loss flushes IPv4 and IPv6 neighbors together, so a retained IPv4 host entry does not keep pointing into the down VLAN after its subnet is withdrawn. Coming back up does not restore the neighbors.
 
 #### 7.8. Behavioral and timing notes
 
@@ -247,7 +270,7 @@ sequenceDiagram
 - There are no new processes, timers or polling.
 - VLAN creation: the optional `dummy` step is chained into the existing `bash -c` command, so creation spawns no additional processes.
 - Runtime autostate change: one `bridge` command per change.
-- Docker warm restart: one `ip -d link show` and at most one `bridge` command per retained VLAN. See [Section 10](#10-warmboot-and-fastboot-design-impact).
+- Docker warm restart: two JSON reads at the start of the path (`ip -d -j link show type vlan` and `bridge -j vlan show dev dummy`), then one `bridge` command only for each VLAN whose `dummy` membership disagrees with CONFIG_DB. On master this path runs no command. The two reads are new work on every swss docker warm restart. See [Section 10](#10-warmboot-and-fastboot-design-impact).
 - The supported number of VLANs (up to 4094) is unchanged.
 
 #### 7.10. Docker and build dependencies
@@ -311,9 +334,11 @@ config vlan [-n <namespace>] autostate <vid> <enabled|disabled>
 Behavior:
 
 - The command writes `autostate` to `VLAN|Vlan<vid>` in CONFIG_DB (`mod_entry`, so the other VLAN fields are preserved).
+- `enabled` is rejected when any `VXLAN_TUNNEL_MAP` entry has `vlan` equal to `Vlan<vid>`. `disabled` is still accepted on that VLAN.
 - Errors:
   - `Invalid VLAN ID <vid> (2-4094)`
   - `Vlan<vid> does not exist`
+  - `Vlan<vid> is mapped to a VNI; autostate cannot be enabled`
   - `Invalid value for "<mode>"` (click choice validation)
   - `Invalid ConfigDB. Error: ...` (YANG validation failure)
 
@@ -346,10 +371,10 @@ Scripts that parse `show vlan brief` by column position may need updating for th
 
 ##### 9.2.3. YANG model
 
-`sonic-vlan.yang` gets a new revision and a new leaf in `VLAN_LIST`:
+`sonic-vlan.yang` gets a new revision and a new leaf in `VLAN_LIST`. The new revision is listed first, and its date is later than the current master revision (`2026-12-02` at the time of this writing):
 
 ```yang
-revision 2026-11-30 {
+revision 2026-12-29 {
     description "Add VLAN autostate";
 }
 
@@ -395,18 +420,17 @@ Downward compatibility:
 
 ### 10. Warmboot and Fastboot Design Impact
 
-**Docker warm restart of swss.** Linux VLAN devices are retained, and vlanmgrd rebuilds its in-memory state from CONFIG_DB and STATE_DB without recreating them. For each retained VLAN, vlanmgrd:
+**Docker warm restart of swss.** Linux VLAN devices are retained, and vlanmgrd rebuilds its in-memory state from CONFIG_DB and STATE_DB without recreating them. On master this path only inserts each existing VLAN into `m_vlans` and runs no command. With autostate, vlanmgrd first reads host state once, with `ip -d -j link show type vlan` and `bridge -j vlan show dev dummy`. For each retained VLAN it then:
 
-1. Checks `bridge_binding` with `ip -d link show dev VlanX`.
-2. If the flag is set, reconciles the `dummy` membership with the configured autostate. This is a no-op when they already match, so there is no disruption.
-3. If the flag is not set (the VLAN was created by an older vlanmgrd, for example after an in-place swss upgrade), leaves the device unchanged and logs a warning if autostate is enabled. Recreating the device would delete its IP addresses and disrupt traffic, which is not acceptable during warm restart. The VLAN keeps its always-up behavior until it is recreated by a VLAN delete and add, `config reload`, or a cold or warm reboot.
+1. If `bridge_binding` is absent from the snapshot (the VLAN was created by an older vlanmgrd, for example after an in-place swss upgrade), leaves the device unchanged and logs a warning if autostate is enabled. Recreating the device would delete its IP addresses and disrupt traffic, which is not acceptable during warm restart. The VLAN keeps its always-up behavior until it is recreated by a VLAN delete and add, `config reload`, or a cold or warm reboot.
+2. If `bridge_binding` is set, compares `dummy` membership in the snapshot with the configured autostate. When they already match, it runs no command, so there is no disruption. When they differ, including when autostate changed in CONFIG_DB while vlanmgrd was down, it runs one `bridge vlan add` or `bridge vlan del`.
 
 **System warm reboot / fast reboot.** The kernel restarts, so all VLAN devices are created again by vlanmgrd with `bridge_binding` and the configured autostate. Autostate does not change the data plane: ASIC forwarding and SAI objects are untouched, so warm reboot data-plane downtime is unaffected. A VLAN with autostate enabled whose members are still coming up after boot stays down until a member is up. This is the intended behavior.
 
 ### Warmboot and Fastboot Performance Impact
 
-- **Stalls, sleeps or I/O in the boot critical chain:** none added. VLAN creation runs the same single shell command, with one optional chained `bridge` step. During docker warm restart, vlanmgrd runs one `ip -d link show` and at most one `bridge` command per retained VLAN. This cost scales with the number of VLANs and is small compared to the existing per-VLAN processing. It applies whether or not autostate is used, because the `dummy` membership must be reconciled in both directions.
-- **CPU-heavy processing:** none. There is no template rendering or additional parsing beyond a substring check.
+- **Stalls, sleeps or I/O in the boot critical chain:** none added to VLAN creation. Creation runs the same single shell command, with one optional chained `bridge` step, plus the neighbor-eviction sysctl writes. During docker warm restart, vlanmgrd runs two commands at the start of the path, `ip -d -j link show type vlan` and `bridge -j vlan show dev dummy`, then one `bridge` command only for each VLAN whose `dummy` membership disagrees with CONFIG_DB. On master this path runs no command per VLAN. The two reads, and any mismatch updates, are new work. The reads run whether or not autostate is used. The cost does not grow by a process spawn per VLAN. [Test 12](#132-system-test-cases) records the measured time for 4094 VLANs.
+- **CPU-heavy processing:** none beyond parsing those two JSON snapshots once. There is no template rendering and no per-VLAN `ip link show`.
 - **Third-party dependencies:** no updates.
 - **Can the feature be delayed:** autostate is applied inline with VLAN creation in vlanmgrd. No separate service exists to delay.
 - **Expected degradation:** negligible. No change to data-plane downtime.
@@ -429,6 +453,7 @@ Downward compatibility:
 6. With autostate disabled, the kernel bridge floods the VLAN's broadcast and unknown-unicast traffic to `dummy`, which discards it. This affects the CPU slow path only.
 7. The CLI accepts VLAN IDs 2-4094 only, consistent with the other `config vlan` commands.
 8. `show vlan brief` has one additional column, so scripts that parse it positionally may need to be updated.
+9. A VLAN mapped to a VNI does not go down under autostate. vxlanmgrd puts the VXLAN netdev on `Bridge`, adds it to the VLAN, and sets it up. The kernel counts any port in that VLAN that is admin up and oper up, the same rule that keeps `VlanX` up through `dummy`, so the VXLAN port keeps `VlanX` up with every front-panel member down. `config vlan autostate <vid> enabled` is rejected while any `VXLAN_TUNNEL_MAP` entry has `vlan` equal to `Vlan<vid>`. Adding a VNI map later, onto a VLAN that already has autostate enabled, is not rejected by this command, and that VLAN stays up.
 
 ### 13. Testing Requirements/Design
 
@@ -453,6 +478,7 @@ The full sonic-yang-models test suite passes (928 tests).
 | `test_config_vlan_autostate_with_nonexist_vlan` | Fails with `Vlan<id> does not exist`. | Pass |
 | `test_config_vlan_autostate_with_invalid_vlan_id` | Fails with `Invalid VLAN ID`. | Pass |
 | `test_config_vlan_autostate_with_invalid_mode` | Rejects values other than `enabled` / `disabled`. | Pass |
+| `test_config_vlan_autostate_vni_mapped` | `enabled` fails when `VXLAN_TUNNEL_MAP` contains `Vlan<id>`. `disabled` is accepted. | To be written |
 | `test_show_vlan_brief_autostate` | `show vlan brief` displays the configured value, with `disabled` by default. | Pass |
 | Existing `show vlan brief` tests | 13 expected tables in `vlan_test.py` and `multi_asic_vlan_test.py` updated for the new column. | Pass |
 
@@ -462,6 +488,8 @@ The full sonic-yang-models test suite passes (928 tests).
 |------|-------------|--------|
 | `test_VlanAutostate` | VLAN created with `BRIDGE_BINDING`. Default: `dummy` is a member and the VLAN stays up with all members down. Enabled: `dummy` removed and the VLAN goes down. A member up brings the VLAN up, and that member going down brings it down. Disabled again: the VLAN comes back up. Removal leaves no `dummy` membership. | Written, not yet run |
 | `test_VlanCreatedWithAutostate` | VLAN created with autostate enabled and no members is down. Adding an up member brings it up. Removing the only member brings it down. | Written, not yet run |
+
+`test_VlanMgrdWarmRestart` in `tests/test_warm_reboot.py` already restarts vlanmgrd warm. It is extended with one VLAN whose autostate is enabled, one whose autostate is disabled, and one whose autostate is changed in CONFIG_DB while vlanmgrd is down. After the warm restart, `dummy` membership matches CONFIG_DB and the VLAN devices are not recreated.
 
 **vlanmgrd command verification:** the exact commands generated by vlanmgrd were run in a Linux network namespace with the same topology (`Bridge` with `vlan_filtering`, up `dummy`, veth members). Verified cases:
 
@@ -485,21 +513,24 @@ To be run on a SONiC image, with physical ports and PortChannel members:
 | 4 | PortChannel as the only member; bring LAG members down and up. | `VlanX` follows the PortChannel oper state. |
 | 5 | Disable autostate while all members are down. | `VlanX` comes up. |
 | 6 | Create a VLAN with autostate enabled and no members. | `VlanX` is down. |
-| 7 | BGP neighbor on the VLAN subnet; enable autostate and shut all members. | The BGP session goes down as soon as the interface goes down. |
+| 7a | Static single-hop eBGP neighbor (TTL 1) on the VLAN subnet; enable autostate and shut all members. | The BGP session goes down when zebra reports the interface down. |
+| 7b | Dynamic `BGP_PEER_RANGE` peer on the VLAN subnet (`ebgp-multihop 255`, no `fast-convergence`); enable autostate and shut all members. | The session stays up until the configured hold timer expires. In frrcfgd mode, `fast_external_failover` set to `false` also disables the interface-down path, so a single-hop peer in that mode waits for the hold timer too. |
 | 8 | `config save` and `config reload` with autostate configured. | The setting persists and the oper state matches. |
 | 9 | Cold reboot with autostate configured. | The setting persists and the oper state matches. |
-| 10 | `systemctl restart swss` (docker warm restart) with mixed autostate VLANs. | No VLAN interface flaps; settings are preserved. |
+| 10 | Docker warm restart with mixed autostate VLANs. Record whether `WARM_RESTART_ENABLE_TABLE\|swss` or `\|system` exists, run `config warm_restart enable swss`, then `systemctl restart swss`. Restore the previous key afterwards, and delete it if it was absent, because `config warm_restart disable` writes `false`. | Compare `ip -d link show type vlan` and `bridge vlan show dev dummy` before and after. No `VlanX` flaps; `dummy` membership and autostate settings are unchanged. A restart without the warm-restart enable key is a cold start: swss flushes APPL_DB, vlanmgrd recreates `Bridge` and every `VlanX`, and this row does not pass. |
 | 11 | Warm reboot with autostate VLANs. | No additional data-plane disruption beyond the warm-reboot baseline; settings are applied after reboot. |
-| 12 | Scale: 4094 VLANs, half with autostate enabled. | Config loads; no vlanmgrd errors; toggling works. |
+| 12 | Scale: 4094 VLANs, half with autostate enabled, including a swss docker warm restart. | Config loads; no vlanmgrd errors; toggling works. Record the measured vlanmgrd reconcile time for 4094 VLANs. |
 | 13 | Regression: existing sonic-mgmt VLAN and SVI tests. | Pass. |
+| 14 | Autostate-enabled VLAN with an IPv4 neighbor and an IPv6 neighbor; shut all members, then bring one member up. | After `VlanX` goes down, both neighbors are gone from `show arp`, `show ndp`, and APPL_DB `NEIGH_TABLE`. After `VlanX` comes back up, they are not restored until they are relearned. |
+| 15 | VLAN present in `VXLAN_TUNNEL_MAP`; run `config vlan autostate <vid> enabled`, then shut all front-panel members. | The command is rejected. `VlanX` stays up. |
 
-A sonic-mgmt test covering cases 1-6 and 10 is proposed.
+`tests/vlan/test_autostate_disabled.py` in sonic-mgmt already covers case 1: the VLAN interface stays up with all members shut. Cases 2-6 extend that test instead of adding a second test of the same behavior. Case 10 is included in that extension.
 
 ### 14. Open/Action items - if any
 
 1. Run the DVS tests (`test_VlanAutostate`, `test_VlanCreatedWithAutostate`) on a docker-sonic-vs build.
 2. Validate on hardware, including PortChannel members and BGP interaction ([Section 13.2](#132-system-test-cases)).
-3. Add a sonic-mgmt test case.
+3. Extend sonic-mgmt `tests/vlan/test_autostate_disabled.py` for cases 2-6 and 10 in [Section 13.2](#132-system-test-cases).
 4. Submit the sonic-swss, sonic-utilities, and sonic-buildimage changes. Update the `src/sonic-swss` and `src/sonic-utilities` submodule pointers in sonic-buildimage after the swss and utilities changes merge.
 5. Decide whether to publish the VLAN operational state to STATE_DB in a follow-up.
 6. Once kernels with runtime `bridge_binding` support (around 6.14 and later) are used, consider whether older VLANs could be migrated without being recreated.
