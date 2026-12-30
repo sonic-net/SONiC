@@ -1,6 +1,6 @@
 # SONiC NPU MDIO access support and gbsyncd docker enhancement HLD
 
-#### Rev 0.3
+#### Rev 0.8
 
 ## Table of Content 
   * [List of Tables](#list-of-tables)
@@ -12,6 +12,7 @@
   * [Requirements](#requirements)
   * [Architecture Design](#architecture-design)
   * [High-Level Design](#High-Level-Design)
+  * [MDIO access library resolution in gbsyncd](#mdio-access-library-resolution-in-gbsyncd)
   * [SAI API](#SAI-API)
   * [Configuration and management](#Configuration-and-management)
   * [Restrictions/Limitations](#restrictionslimitations)
@@ -20,6 +21,7 @@
 ## List of Tables
 - [Table 1: Abbreviations](#table-1-abbreviations)
 - [Table 2: References](#table-2-references)
+- [Table 3: APPL_DB _GEARBOX_TABLE PHY fields for MDIO access](#table-3-appl_db-_gearbox_table-phy-fields-for-mdio-access)
 
 ### Revision
 | Rev  |    Date    |       Author      | Change Description                              |
@@ -31,6 +33,7 @@
 | 0.5  | 09/13/2022 |   Jiahua Wang     | Define PHY MDIO access function names           |
 | 0.6  | 09/27/2022 |   Jiahua Wang     | VendorPaiDll class inheriting VendorSai class   |
 | 0.7  | 09/28/2022 |   Jiahua Wang     | Change to VendorPai class, add paiInstance      |
+| 0.8  | 12/07/2026 |   bining-nexthop  | MDIO access library resolved from APPL_DB by hwinfo |
 
 ### About this Manual
 
@@ -89,6 +92,8 @@ The same gearbox\_config.json file already has the information of the PAI librar
 The informationn of PHY device using clause 22 mdio can also be added to the gearbox\_config.json file. It will help to decide the mdio access mode at runtime.
 
 ![syncd gbsyncd MDIO IPC](images/MDIO-IPC.png)
+
+Note: the MDIO access library selection is implemented as described in [MDIO access library resolution in gbsyncd](#mdio-access-library-resolution-in-gbsyncd), which supersedes the VendorPai/paiInstance mechanism below for that purpose.
 
 A new syncd class VendorPai is used by gbsyncd instance to handle PAI. The VendorPai class has inheritance from the VendorSai class. The syncd class VendorSai currently only links SAI/PAI library with the SAI/PAI library path determined at syncd build time. The new VendorPai class can have the PAI library path as one of the arguments for its constructor. The MDIO access library path can be another arguments for the constructor of the VendorPai class. Both the PAI library and the MDIO access library can be dynamically linked by syncd in gbsyncd docker at run time.
 
@@ -259,6 +264,34 @@ The VendorPai::create() function can set the correct MDIO access functions for P
 	...
 	}
 
+### MDIO access library resolution in gbsyncd
+
+This section describes the implemented flow that hands a PHY SAI its MDIO access callbacks. It replaces the VendorPai/paiInstance mechanism above for selecting the MDIO access library: syncd does not parse "gearbox\_config.json" and needs no new command line option.
+
+orchagent creates each PHY switch with SAI\_SWITCH\_ATTR\_SWITCH\_HARDWARE\_INFO set to the PHY's "hwinfo", and with SAI\_SWITCH\_ATTR\_REGISTER\_READ and SAI\_SWITCH\_ATTR\_REGISTER\_WRITE. Those two pointers are addresses in orchagent's process and cannot be called in gbsyncd, so syncd replaces them as follows.
+
+1. gearsyncd parses each "phys" entry of "gearbox\_config.json" and publishes "phy\_access\_lib\_name" and "mdio\_cl22\_only" (when present) to APPL\_DB "\_GEARBOX\_TABLE:phy:&lt;phy\_id&gt;", next to "hwinfo". gearsyncd remains the only reader of "gearbox\_config.json".
+2. On the first PHY switch create, syncd in gbsyncd reads every "phy:&lt;phy\_id&gt;" entry of "\_GEARBOX\_TABLE" and maps each "hwinfo" to its library and clause. orchagent creates PHY switches only after gearsyncd has published "GearboxConfigDone", so the table is complete by then.
+3. For each switch create, syncd looks up SAI\_SWITCH\_ATTR\_SWITCH\_HARDWARE\_INFO in that map. It opens the library with dlopen() once per library, resolves "mdio\_read"/"mdio\_write" (or "mdio\_read\_cl22"/"mdio\_write\_cl22" when "mdio\_cl22\_only" is "true") with dlsym(), and passes those pointers to the PHY SAI in place of the ones received.
+4. The same replacement runs for the switch create of warm restart and of hard reinit. It does not run for a SET of SAI\_SWITCH\_ATTR\_REGISTER\_READ or SAI\_SWITCH\_ATTR\_REGISTER\_WRITE: as for every pointer attribute, syncd passes NULL there.
+
+#### Table 3: APPL_DB _GEARBOX_TABLE PHY fields for MDIO access
+
+| **Field**             | **Key**                       | **Value**                                                        |
+|-----------------------|-------------------------------|------------------------------------------------------------------|
+| hwinfo                | \_GEARBOX\_TABLE:phy:&lt;phy\_id&gt; | Hardware info string; matched against SAI\_SWITCH\_ATTR\_SWITCH\_HARDWARE\_INFO |
+| phy\_access\_lib\_name | \_GEARBOX\_TABLE:phy:&lt;phy\_id&gt; | Absolute path of the MDIO access library, under /usr/lib/ (optional) |
+| mdio\_cl22\_only      | \_GEARBOX\_TABLE:phy:&lt;phy\_id&gt; | "true" or "false"; "true" selects the clause 22 functions (optional, default "false") |
+
+Path rules: syncd runs as root in gbsyncd, so it loads a library only if "phy\_access\_lib\_name" is an absolute path that resolves (after symbolic links and "..") to a file under /usr/lib/. syncd logs an error and loads nothing for any other value.
+
+Failure handling:
+
+- No "phy\_access\_lib\_name" for the PHY: this is the normal case on platforms whose PHY SAI does its own MDIO access. syncd passes NULL for both pointers and logs at INFO level.
+- A configured library is refused by the path rules, fails to load, or lacks the functions for the configured clause: syncd passes NULL for both pointers and logs an error. The PHY SAI decides whether a create without callbacks fails.
+
+syncd never closes a library it has opened, since the PHY SAI may call through the pointers until it shuts down.
+
 ### SAI API 
 
 When a switch platform with external PHY is connected to the MDIO bus from the switch NPU, the external PHY is accessed through the SAI and syncd. The existing SAI switch api already has mdio access functions switch\_mdio\_read and switch\_mdio\_write defined, but it does not distinguish the Clause 45 mdio from the Clause 22 mdio. New mdio access functions switch\_mdio\_cl22\_read and switch\_mdio\_cl22\_write are added to the SAI switch api to handle the Clause 22 mdio only.
@@ -282,7 +315,7 @@ For backward compatibility of the SAI API before above change, the Clause 22 mdi
 	+sai_mdio_access_clause22=1
 
 ### Configuration and management 
-Each device with external PHY should have a configuration file gearbox_config.json. One JSON key "lib\_name" has the value of the PAI library name. We add 2 more JSON keys. One new JSON key "phy\_access\_lib\_name" has the value of the mdio access library name. The other new JSON key "mdio\_cl22\_only" indicates the PHY device using clause 22 mdio.
+Each device with external PHY should have a configuration file gearbox_config.json. One JSON key "lib\_name" has the value of the PAI library name. We add 2 more JSON keys. One new JSON key "phy\_access\_lib\_name" has the value of the mdio access library name. The other new JSON key "mdio\_cl22\_only" indicates the PHY device using clause 22 mdio. gearsyncd publishes both keys to APPL\_DB, see [Table 3](#table-3-appl_db-_gearbox_table-phy-fields-for-mdio-access).
 
 gearbox_config.json:
 
@@ -318,6 +351,8 @@ The 4 new methods added to the VendorSai class and its parent class SaiInterface
 	virtual sai_status_t switchMdioCl22Write(...);
 
 Hence the MockableSaiInterface class and its parent class DummySaiInterface will override the above 4 methods.
+
+The MDIO access library resolution has syncd unit tests that publish "\_GEARBOX\_TABLE" entries and load stub libraries: library selection per hwinfo, clause 22 selection, the path rules, a hardware info string with a terminating NUL, missing libraries and missing symbols, and a PHY switch create and a SET sent through syncd. A gearsyncd test in sonic-swss checks that both keys reach APPL\_DB.
 
 #### System Test cases
 On a system with the external PHY connected to NPU mdio bus, we can use 'socat' simulating the IPC client as an interactive command line shell to access the PHY mdio registers, e.g.
