@@ -56,6 +56,7 @@
 |  | sonic-sairedis-maintainer | mramezani95 | mramezani95 | GitHub team membership verified 2026-11-04 |
 |  | sonic-sairedis-maintainer | Saikrishna Arcot (Microsoft) | saiarcot895 | GitHub team membership verified 2026-11-04 |
 |  | sonic-sairedis-maintainer | yue-fred-gao | yue-fred-gao | GitHub team membership verified 2026-11-04 |
+|  | sonic-sairedis-maintainer | Justin Wong (Arista) | justin-wong-ce | Requested on 12/15/2026 |
 | sonic-snmpagent | sonic-snmpagent-maintainer | Suvarna Meenakshi (Microsoft) | SuvarnaMeenakshi | enabled |
 | sonic-swss | sonic-swss-maintainer | Guohan Lu (Microsoft) | lguohan | added |
 |  | sonic-swss-maintainer | Prince Sunny (Microsoft) | prsunny | added |
