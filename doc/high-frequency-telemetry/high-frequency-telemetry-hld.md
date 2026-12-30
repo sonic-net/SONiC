@@ -55,7 +55,7 @@
 
 ## 2. Scope
 
-This document outlines the high-level design of high frequency telemetry, focusing primarily on the internal aspects of SONiC rather than external telemetry systems.
+This document outlines the high-level design of high frequency telemetry, focusing primarily on the internal aspects of SONiC rather than external telemetry systems. For storing every counter value on a server and querying it there, see [End-to-end solution with ClickHouse](high-frequency-telemetry-clickhouse-hld.md).
 
 ## 3. Definitions/Abbreviations
 
