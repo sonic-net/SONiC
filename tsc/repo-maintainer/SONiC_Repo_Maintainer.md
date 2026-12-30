@@ -41,6 +41,7 @@
 |  | sonic-platform-daemons-maintainer | Kebo Liu (Nvidia) | keboliu | enabled |
 |  | sonic-platform-daemons-maintainer | Junchao Chen (Nvidia) | Junchao-Mellanox | Request on 08/25/2026 |
 |  | sonic-platform-daemons-maintainer | Bobby McGonigle (Nexthop) | bobby-nexthop | Request on 8/27/2026 |
+|  | sonic-platform-daemons-maintainer | Marty Lok (Nokia) | mlok-nokia | Request on 10/21/2026 |
 |  | sonic-platform-daemons-maintainer | Judy Joseph (Microsoft) | judyjoseph | GitHub team membership verified 2026-11-04 |
 | sonic-platform-pdk-pde | sonic-platform-pdk-pde-maintainer | Geans Pin (BRCM) | geans-pin | enabled |
 |  | sonic-platform-pdk-pde-maintainer | Vamsi Punati(Google) | vamsipunati | GitHub team membership verified 2026-11-04 |
@@ -81,6 +82,7 @@
 |  | sonic-gnmi-maintainer | Ronan Mac Fhlannchadha (Nexthop) | ronan-nexthop | Self-nominated on 11/12/2026; pending approval |
 |  | sonic-gnmi-maintainer | Bhagatram Janarthanan (Google) | bhagatgit | GitHub team membership verified 2026-11-04 |
 | sonic-utilities | sonic-utilities-maintainer | Qi Luo (Microsoft) | qiluo-msft | enabled |
+|  | sonic-utilities-maintainer | Marty Lok (Nokia) | mlok-nokia | Requested on 10/21/2026 | 
 | sonic-wpa-supplicant | sonic-wpa-supplicant-maintainer | Ze Gan (Microsoft) | Pterosaur | enabled |
 | sonic-buildimage | sonic-buildimage-maintainer | Guohan Lu (Microsoft) | lguohan | enabled |
 |  | sonic-buildimage-maintainer | Ying Xie (Microsoft) | yxieca | enabled |
@@ -91,6 +93,7 @@
 |  | sonic-buildimage-maintainer | Prasanth Veettil (BRCM) | Prasanth-KV | Approved on 5/3/2023 and enabled |
 |  | sonic-buildimage-maintainer | Anand Mehra (Cisco) | anamehra | Requested on 09/28/2026 |
 |  | sonic-buildimage-maintainer | Brad House (Nexthop) | bhouse-nexthop | Request on 7/13/2026 |
+|  | sonic-buildimage-maintainer | Marty Lok (Nexthop) | mlok-nokia | Request on 10/21/2026 |
 |  | sonic-nexthop-maintainer | Gordon Martinez-Piedra (Nexthop) | gordon-nexthop | Requested on 8/24/2026 |
 |  | sonic-nexthop-maintainer | Lotus Fenn (Nexthop) | lotus-nexthop | Requested on 8/24/2026 |
 |  | sonic-buildimage-maintainer | Rita Hui (Microsoft) | rlhui | enabled |
